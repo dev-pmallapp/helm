@@ -924,6 +924,51 @@ mod tests {
         assert_jit_matches_interpreter(0xD344FC00, 0x4005a7, &init, "LSR X0, X0, #4");
     }
 
+    // Regression coverage for the phase-1 postmortem (issue #669): the
+    // dynasm backend's W-register (sf=0) bitfield/divide codegen is a
+    // separate implementation from the stencil baseline tier's
+    // width-unsafe template reuse (see `needs_sf_reject` in
+    // `stencil/data/aarch64.rs`), but had no W-form differential coverage
+    // of its own -- garbage in the upper 32 bits of an operand register
+    // must never leak into a W-form result.
+
+    #[test]
+    fn jit_vs_interp_ubfm_lsr_w0_w0_4() {
+        let mut init = InitState::default();
+        init.x[0] = 0xFFFF_FFFF_0000_FF00;
+        assert_jit_matches_interpreter(0x5304_7C00, 0x4005a7, &init, "LSR W0, W0, #4");
+    }
+
+    #[test]
+    fn jit_vs_interp_sbfm_asr_x0_x0_4() {
+        let mut init = InitState::default();
+        init.x[0] = 0x8000_0000_0000_00F0;
+        assert_jit_matches_interpreter(0x9344_FC00, 0x4005a7, &init, "ASR X0, X0, #4");
+    }
+
+    #[test]
+    fn jit_vs_interp_sbfm_asr_w0_w0_4() {
+        let mut init = InitState::default();
+        init.x[0] = 0xFFFF_FFFF_8000_00F0;
+        assert_jit_matches_interpreter(0x1304_7C00, 0x4005a7, &init, "ASR W0, W0, #4");
+    }
+
+    #[test]
+    fn jit_vs_interp_sdiv_w_form() {
+        let mut init = InitState::default();
+        init.x[1] = 0xFFFF_FFFF_0000_0064; // dividend = 100, garbage upper bits
+        init.x[2] = 0xFFFF_FFFF_0000_0007; // divisor = 7, garbage upper bits
+        assert_jit_matches_interpreter(0x1AC2_0C20, 0x6008, &init, "SDIV W0, W1, W2");
+    }
+
+    #[test]
+    fn jit_vs_interp_udiv_w_form() {
+        let mut init = InitState::default();
+        init.x[1] = 0xFFFF_FFFF_0000_00C8; // dividend = 200, garbage upper bits
+        init.x[2] = 0xFFFF_FFFF_0000_0003; // divisor = 3, garbage upper bits
+        assert_jit_matches_interpreter(0x1AC2_0820, 0x7008, &init, "UDIV W0, W1, W2");
+    }
+
     #[test]
     fn jit_vs_interp_eor_x0_all_ones() {
         let mut init = InitState::default();

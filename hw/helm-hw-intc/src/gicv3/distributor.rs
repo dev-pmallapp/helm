@@ -810,4 +810,63 @@ mod tests {
             assert_eq!(gicd.read(off, 8), val);
         }
     }
+
+    // ── Full-region conformance sweep ────────────────────────────────
+    //
+    // Regression coverage for the phase-1 postmortem (issue #669): the
+    // original GICv3 distributor needed ~5 follow-up commits (IGRPMODR,
+    // NSACR, IROUTER compact alias, PIDR4-7, word-0 RAZ/WI, extended
+    // offset ranges) to reach clean RAZ/WI coverage after a real guest
+    // boot exercised offsets nobody had tested. This walks the entire
+    // 64KB GICD region so a future gap fails a test before merge instead
+    // of surfacing mid-boot.
+
+    /// Offset ranges (inclusive, word-aligned) holding real per-register
+    /// storage -- everything else in the 64KB region must RAZ/WI per ARM
+    /// IHI0069.
+    const DOCUMENTED_RANGES: &[(u64, u64)] = &[
+        (0x0000, 0x0000), // GICD_CTLR
+        (0x0004, 0x0004), // GICD_TYPER
+        (0x0008, 0x0008), // GICD_IIDR
+        (0x0084, 0x00FC), // GICD_IGROUPRn, words 1-7
+        (0x0104, 0x017C), // GICD_ISENABLERn, words 1-31
+        (0x0184, 0x01FC), // GICD_ICENABLERn, words 1-31
+        (0x0204, 0x027C), // GICD_ISPENDRn, words 1-31
+        (0x0284, 0x02FC), // GICD_ICPENDRn, words 1-31
+        (0x0304, 0x037C), // GICD_ISACTIVERn, words 1-31
+        (0x0384, 0x03FC), // GICD_ICACTIVERn, words 1-31
+        (0x0400, 0x07FC), // GICD_IPRIORITYRn
+        (0x0800, 0x0BFF), // GICD_IROUTER compact alias
+        (0x0C00, 0x0CFC), // GICD_ICFGRn
+        (0x6000, 0x7FF8), // GICD_IROUTER
+        (0xFD0, 0xFFC),   // PIDR4-7/PIDR0-3/CIDR0-3, 4KB-page mirror
+        (0xFFD0, 0xFFFC), // same, 64KB-page mirror
+    ];
+
+    #[test]
+    fn full_region_sweep_no_panic_and_undocumented_raz() {
+        let (mut gicd, _) = make_gicd(256);
+        let region_size = Device::region_size(&gicd);
+        assert_eq!(region_size, 0x1_0000, "GICD region must be 64KB");
+
+        let mut offset = 0u64;
+        while offset < region_size {
+            let documented = DOCUMENTED_RANGES
+                .iter()
+                .any(|&(lo, hi)| offset >= lo && offset <= hi);
+
+            // No offset in the 64KB region may panic on read or write.
+            let _ = gicd.read(offset, 4);
+            gicd.write(offset, 4, 0xFFFF_FFFF);
+
+            if !documented {
+                assert_eq!(
+                    gicd.read(offset, 4),
+                    0,
+                    "undocumented offset {offset:#x} must RAZ, and its write must be WI"
+                );
+            }
+            offset += 4;
+        }
+    }
 }
