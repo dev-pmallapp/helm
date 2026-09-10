@@ -284,6 +284,7 @@ mod tests {
     const GICR_WAKER: u64 = 0x0014;
     const GICR_PIDR2: u64 = 0xFFE8;
     const GICR_PIDR2_LOW: u64 = 0x0FE8;
+    const SGI_IGRPMODR0: u64 = 0x10D00;
 
     fn make_gicr() -> (Gicv3Redistributor, Arc<Mutex<GicV3SharedState>>) {
         let (_gicd, gicr, _line, shared) = build_gicv3(128);
@@ -301,6 +302,23 @@ mod tests {
         assert_ne!(typer_lo & (1 << 4), 0, "Last bit");
         assert_eq!(typer_lo & (1 << 3), 0, "DirectLPI must stay clear");
         assert_eq!(typer_lo & 1, 0, "PLPIS must stay clear");
+    }
+
+    #[test]
+    fn igrpmodr0_raz_wi_when_non_secure() {
+        let (mut gicr, shared) = make_gicr();
+
+        // Secure world (the default) can program GICR_IGRPMODR0.
+        gicr.write(SGI_IGRPMODR0, 4, 0xFFFF_FFFF);
+        assert_eq!(gicr.read(SGI_IGRPMODR0, 4), 0xFFFF_FFFF);
+
+        // Reset, then verify a Non-secure CPU gets RAZ/WI per IHI0069H §9.9.9.
+        gicr.write(SGI_IGRPMODR0, 4, 0);
+        shared.lock().unwrap().set_current_is_secure(false);
+        gicr.write(SGI_IGRPMODR0, 4, 0xFFFF_FFFF);
+        assert_eq!(gicr.read(SGI_IGRPMODR0, 4), 0, "must read as zero to NS");
+        shared.lock().unwrap().set_current_is_secure(true);
+        assert_eq!(gicr.read(SGI_IGRPMODR0, 4), 0, "the earlier NS write must not have landed");
     }
 
     #[test]

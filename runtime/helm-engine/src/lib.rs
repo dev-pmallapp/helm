@@ -2338,6 +2338,19 @@ impl<T: TimingModel> HelmEngine<T> {
             let vcpu = &mut machine.vcpus[vcpu_idx];
             (&mut vcpu.arch, &mut vcpu.fs)
         };
+        // Keep the GIC's view of CPU security state in sync so NS/S access
+        // control (GICD_IGROUPRn, GICC_CTLR) evaluates against the real
+        // current world instead of always treating the CPU as Secure.
+        let current_is_secure = a64.current_el == 3 || (a64.scr_el3 & 1 == 0);
+        match machine.gic.as_ref() {
+            Some(HelmGic::V2(shared)) => {
+                shared.lock().unwrap().set_current_is_secure(current_is_secure)
+            }
+            Some(HelmGic::V3(shared)) => {
+                shared.lock().unwrap().set_current_is_secure(current_is_secure)
+            }
+            None => {}
+        }
         // This CPU was selected to run — clear WFI idle state.
         fs_state.wfi_idle = false;
 

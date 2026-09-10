@@ -181,10 +181,9 @@ pub struct GicV3SharedState {
     /// true = Secure world (EL3 or SCR_EL3.NS=0), false = Non-Secure.
     ///
     /// Defaults to `true` so boot firmware in Secure world can program security
-    /// registers correctly.
-    ///
-    /// TODO: wire from FS step loop using `a64.current_el == 3 ||
-    /// (a64.scr_el3 & 1 == 0)` before each sys_mem read/write.
+    /// registers correctly. Kept in sync by the FS step loop
+    /// (`HelmEngine::step`), which calls `set_current_is_secure()` from
+    /// `a64.current_el == 3 || (a64.scr_el3 & 1 == 0)` before every step.
     pub current_is_secure: bool,
     /// Aggregate IRQ raise / ack counters. `Clone`-cheap
     /// PerfCounter handles, ZST when `helm-stats/stats` is off so

@@ -118,11 +118,9 @@ pub struct GicSharedState {
     /// true = Secure, false = Non-Secure (EL0/1/2 with SCR_EL3.NS=1 or no EL3).
     ///
     /// Defaults to `true` (Secure) so that boot firmware running in Secure world
-    /// can program GICD_IGROUPRn correctly. The FS step loop should call
-    /// `set_current_is_secure()` before each MMIO dispatch to keep this accurate.
-    ///
-    /// TODO: wire this from the FS step loop using `a64.current_el == 3 ||
-    /// (a64.scr_el3 & 1 == 0)` before each sys_mem read/write.
+    /// can program GICD_IGROUPRn correctly. Kept in sync by the FS step loop
+    /// (`HelmEngine::step`), which calls `set_current_is_secure()` from
+    /// `a64.current_el == 3 || (a64.scr_el3 & 1 == 0)` before every step.
     pub current_is_secure: bool,
     #[cfg(feature = "probe")]
     pub probes: GicProbes,

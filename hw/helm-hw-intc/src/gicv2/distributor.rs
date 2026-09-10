@@ -465,6 +465,23 @@ mod tests {
     }
 
     #[test]
+    fn igroupr_write_ignored_and_read_masked_when_non_secure() {
+        let (mut gicd, _giccs, _lines, shared) = super::super::build_gicv2_mp(128, 1);
+
+        // Secure world (the default) can program GICD_IGROUPR0.
+        gicd.write(0x080, 4, 0xFFFF_FFFF);
+        assert_eq!(gicd.read(0x080, 4), 0xFFFF_FFFF);
+
+        // Reset, then verify a Non-secure CPU can neither write nor read it back.
+        gicd.write(0x080, 4, 0);
+        shared.lock().unwrap().set_current_is_secure(false);
+        gicd.write(0x080, 4, 0xFFFF_FFFF);
+        assert_eq!(gicd.read(0x080, 4), 0xFFFF_FFFF); // RAZ-as-all-1s to NS, not the real value
+        shared.lock().unwrap().set_current_is_secure(true);
+        assert_eq!(gicd.read(0x080, 4), 0); // the earlier NS write above never landed
+    }
+
+    #[test]
     fn private_ppi_state_is_banked_per_cpu() {
         let (mut gicd, mut giccs, _lines, shared) = super::super::build_gicv2_mp(128, 2);
 
