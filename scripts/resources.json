@@ -105,7 +105,7 @@
       "source": {
         "type": "file",
         "url": "https://l4re.org/download/snapshots/pre-built-images/arm64/l4re_hello-2_arm_virt.elf",
-        "sha256": "066d2752efa329dfb06e9c0d64b92c974af39f81e2c83bbd29b40eca7038080d",
+        "sha256": "cff9a4a9473266cc0959582d5735dff69b8066ebbda4f42c29c4ba1913254aa4",
         "dest": "aarch64/boot/l4re/l4re_hello-2_arm_virt.elf"
       }
     },

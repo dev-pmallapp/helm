@@ -8,5 +8,9 @@ description = "Firmware-facing MMIO devices (fw_cfg)"
 workspace = true
 
 [dependencies]
+helm-core.workspace    = true
 helm-devices.workspace = true
 helm-stats.workspace   = true
+
+[dev-dependencies]
+helm-memory.workspace  = true

@@ -320,6 +320,7 @@ impl MemInterface for HelmAddressSpace {
             );
             let dev = &mut self.devices[dev_idx];
             dev.write(offset, size, val);
+            dev.service_dma(&mut self.ram);
             Ok(())
         } else {
             self.ram.write(addr, size, val, ty)

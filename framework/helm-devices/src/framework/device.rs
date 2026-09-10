@@ -10,6 +10,8 @@
 
 use std::any::Any;
 
+use helm_core::MemInterface;
+
 use super::transaction::Transaction;
 
 /// Extract a sub-word value from a naturally-aligned 32-bit word.
@@ -145,6 +147,18 @@ pub trait Device: Send + Any {
     /// The default implementation is a no-op -- devices that do not respond
     /// to any named signal do not need to override this method.
     fn signal(&mut self, _name: &str, _val: u64) {}
+
+    /// Perform any guest-memory-mapped transaction the device's last
+    /// [`write()`](Device::write) call queued (e.g. fw_cfg's DMA interface,
+    /// where a single register write hands the device the physical address
+    /// of a guest-memory descriptor it must read, act on, and write a
+    /// completion status back to).
+    ///
+    /// Called once by the address-space dispatcher immediately after every
+    /// `write()`, with RAM-level access to guest physical memory. The
+    /// default implementation is a no-op -- only devices that need this
+    /// pattern (currently `fw_cfg`) override it.
+    fn service_dma(&mut self, _mem: &mut dyn MemInterface) {}
 
     /// Handle a bus transaction with full context (FS mode with timing).
     ///
