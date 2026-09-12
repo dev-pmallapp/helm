@@ -684,6 +684,65 @@ impl HelmSystem {
             .map_or(0, |s| s.elr_el1)
     }
 
+    #[getter]
+    fn esr_el2(&self) -> u32 {
+        self.sim
+            .as_ref()
+            .and_then(|s| s.a64_state())
+            .map_or(0, |s| s.esr_el2)
+    }
+
+    #[getter]
+    fn far_el2(&self) -> u64 {
+        self.sim
+            .as_ref()
+            .and_then(|s| s.a64_state())
+            .map_or(0, |s| s.far_el2)
+    }
+
+    #[getter]
+    fn elr_el2(&self) -> u64 {
+        self.sim
+            .as_ref()
+            .and_then(|s| s.a64_state())
+            .map_or(0, |s| s.elr_el2)
+    }
+
+    /// IPA (bits 47:12, as architecturally encoded in bits 39:4) of the most
+    /// recent stage-2 abort. Pair with `esr_el2` to tell a stage-2 fault from a
+    /// stage-1 one when debugging an EL2 payload.
+    #[getter]
+    fn hpfar_el2(&self) -> u64 {
+        self.sim
+            .as_ref()
+            .and_then(|s| s.a64_state())
+            .map_or(0, |s| s.hpfar_el2)
+    }
+
+    #[getter]
+    fn hcr_el2(&self) -> u64 {
+        self.sim
+            .as_ref()
+            .and_then(|s| s.a64_state())
+            .map_or(0, |s| s.hcr_el2)
+    }
+
+    #[getter]
+    fn vttbr_el2(&self) -> u64 {
+        self.sim
+            .as_ref()
+            .and_then(|s| s.a64_state())
+            .map_or(0, |s| s.vttbr_el2)
+    }
+
+    #[getter]
+    fn vtcr_el2(&self) -> u64 {
+        self.sim
+            .as_ref()
+            .and_then(|s| s.a64_state())
+            .map_or(0, |s| s.vtcr_el2)
+    }
+
     // ── Counters and status ──────────────────────────────────────────────────
 
     #[getter]

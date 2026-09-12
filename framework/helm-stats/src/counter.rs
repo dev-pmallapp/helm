@@ -22,7 +22,7 @@ mod live {
 
     /// Lock-free monotonic 64-bit counter.
     /// `Clone` is cheap (Arc bump); the inner atomic is shared.
-    #[derive(Clone, Default)]
+    #[derive(Clone, Debug, Default)]
     pub struct PerfCounter(Arc<AtomicU64>);
 
     impl PerfCounter {
@@ -59,7 +59,7 @@ mod live {
 #[cfg(not(feature = "stats"))]
 mod noop {
     /// ZST no-op counter. All methods are inlined empty bodies.
-    #[derive(Clone, Copy, Default)]
+    #[derive(Clone, Copy, Debug, Default)]
     pub struct PerfCounter;
 
     impl PerfCounter {

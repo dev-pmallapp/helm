@@ -17,7 +17,7 @@
 use crate::{PerfCounter, StatsProducer, StatsScope};
 
 /// Aggregate I/O-style runtime counters for one device.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct IoStats {
     /// Bytes transmitted (device -> external world).
     pub tx_bytes: PerfCounter,

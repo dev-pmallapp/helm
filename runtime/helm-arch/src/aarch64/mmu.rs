@@ -684,19 +684,37 @@ fn translate_inner(
                 return Ok(result);
             }
         }
-        let ipa = if sctlr_el1 & 1 == 0 || tge_el0 {
-            va
+        let (ipa, stage1_perms) = if sctlr_el1 & 1 == 0 || tge_el0 {
+            (va, Stage1Permissions::BYPASS)
         } else {
             if let Some(tlb_mut) = tlb.as_deref_mut() {
                 tlb_mut.note_stage1_walk();
             }
-            translate_stage1_el1_no_tlb(va, tcr_el1, ttbr0_el1, ttbr1_el1, current_el, access, mem)?
-                .pa
+            let s1 = translate_stage1_el1_no_tlb(
+                va, tcr_el1, ttbr0_el1, ttbr1_el1, current_el, access, mem,
+            )?;
+            (
+                s1.pa,
+                Stage1Permissions {
+                    ap: s1.ap,
+                    pxn: s1.pxn,
+                    uxn: s1.uxn,
+                },
+            )
         };
         if let Some(tlb_mut) = tlb.as_deref_mut() {
             tlb_mut.note_stage2_walk();
         }
-        let result = walk_stage2_and_check(va, ipa, vtcr_el2, vttbr_el2, current_el, access, mem)?;
+        let result = walk_stage2_and_check(
+            va,
+            ipa,
+            vtcr_el2,
+            vttbr_el2,
+            current_el,
+            access,
+            stage1_perms,
+            mem,
+        )?;
         // Cache the combined translation tagged with both the stage-2 VMID
         // and the IPA that produced it, so:
         //   * a subsequent access with the same stage-1 TTBR + stage-2 VMID
@@ -796,6 +814,28 @@ fn translate_stage1_el1_no_tlb(
     walk(va, table_base, start_level, access, mem, current_el, ha)
 }
 
+/// Stage-1 permissions as seen by a combined stage-1 + stage-2 translation.
+///
+/// When stage 1 is bypassed (`SCTLR_EL1.M = 0`, or EL0 under `HCR_EL2.TGE = 1`)
+/// there is no stage-1 descriptor to restrict the access, so the identity value
+/// grants EL0 read/write/execute and lets stage 2 be the only restriction.
+#[derive(Debug, Clone, Copy)]
+struct Stage1Permissions {
+    ap: u8,
+    pxn: bool,
+    uxn: bool,
+}
+
+impl Stage1Permissions {
+    /// Permissions for a bypassed stage 1: `AP = 0b01` is "EL0 accessible,
+    /// read/write" in the encoding `check_permissions` consumes.
+    const BYPASS: Self = Self {
+        ap: 0b01,
+        pxn: false,
+        uxn: false,
+    };
+}
+
 fn walk_stage2_and_check(
     va: u64,
     ipa: u64,
@@ -803,6 +843,7 @@ fn walk_stage2_and_check(
     vttbr_el2: u64,
     current_el: u8,
     access: MmuAccess,
+    stage1: Stage1Permissions,
     mem: &mut impl MemInterface,
 ) -> Result<TranslateResult, MmuFault> {
     let cfg = Stage2Config::parse(vtcr_el2);
@@ -821,12 +862,25 @@ fn walk_stage2_and_check(
         return Err(stage2_fault(va, ipa, walk.level, FaultKind::Permission));
     }
 
+    // The combined result is cached in the TLB, and the TLB hit path re-runs
+    // `check_permissions()` on the cached `ap` / `pxn` / `uxn`. Returning the
+    // zeroed stage-1 encoding here would make every cached stage-2 entry read
+    // as "no EL0 access" (`ap & 1 == 0`), so the first EL0 access to a page
+    // would walk and succeed while every later one took a bogus level-3
+    // permission fault. Fold the two stages into one stage-1-shaped encoding
+    // so the re-check sees the real effective permissions:
+    //   * `AP[0]`  — EL0 may access: stage 1 allows it and stage 2 is readable
+    //   * `AP[1]`  — read-only: either stage says so
+    //   * `UXN`    — EL0 execute-never: either stage says so
+    //   * `PXN`    — EL1 execute-never: either stage says so
+    let el0_access = stage1.ap & 0b01 != 0 && walk.perms.readable;
+    let read_only = stage1.ap & 0b10 != 0 || !walk.perms.writable;
     Ok(TranslateResult {
         pa: walk.pa,
         attr_idx: walk.attr_idx,
-        ap: 0,
-        pxn: false,
-        uxn: false,
+        ap: u8::from(el0_access) | (u8::from(read_only) << 1),
+        pxn: stage1.pxn || !walk.perms.el1_executable,
+        uxn: stage1.uxn || !walk.perms.el0_executable,
     })
 }
 
@@ -1078,13 +1132,25 @@ fn stage2_table_addr(desc: u64, granule: Granule) -> u64 {
 
 fn stage2_permissions(desc: u64) -> Stage2Permissions {
     let s2ap = ((desc >> 6) & 0x3) as u8;
-    let xn1 = desc & (1u64 << 54) != 0;
-    let xn0 = desc & (1u64 << 53) != 0;
+    // Descriptor bits [54:53] are the two-bit `XN[1:0]` field, not a pair of
+    // independent per-EL execute-never bits (ARM DDI0487, stage-2 attribute
+    // fields under FEAT_XNX):
+    //
+    //   XN[1:0]  EL0 execute  EL1 execute
+    //     0b00       yes          yes
+    //     0b01       no           yes
+    //     0b10       no           no
+    //     0b11       yes          no
+    //
+    // Without FEAT_XNX, bit 53 is RES0 and bit 54 alone is `XN` for both ELs —
+    // which the same table already covers, since 0b00 and 0b10 are exactly the
+    // "executable at both" / "executable at neither" rows.
+    let xn = (desc >> 53) & 0x3;
     Stage2Permissions {
         readable: s2ap & 0x1 != 0,
         writable: s2ap & 0x2 != 0,
-        el1_executable: !xn1,
-        el0_executable: !xn0,
+        el1_executable: xn == 0b00 || xn == 0b01,
+        el0_executable: xn == 0b00 || xn == 0b11,
     }
 }
 
@@ -2020,6 +2086,95 @@ mod tests {
 
         let result = translate(&a, 0x4123, MmuAccess::Read, &mut mem, None).unwrap();
         assert_eq!(result.pa, 0x1234_5123);
+    }
+
+    /// A combined stage-1 + stage-2 translation is cached in the TLB, and the
+    /// TLB hit path re-runs `check_permissions()` against the cached
+    /// `ap` / `pxn` / `uxn`. When the stage-2 path returned a zeroed stage-1
+    /// encoding, that re-check read as "no EL0 access", so the first EL0 access
+    /// to a page walked and succeeded while every later one took a bogus
+    /// level-3 permission fault — which stalled the L4Re bootstrap forever on
+    /// sigma0's second instruction fetch.
+    #[test]
+    fn el0_stage2_tlb_hit_keeps_effective_permissions() {
+        for access in [MmuAccess::Read, MmuAccess::Write, MmuAccess::Execute] {
+            let mut a = Aarch64ArchState::new();
+            a.current_el = 0;
+            // TGE=1 bypasses stage 1 for EL0, so stage 2 is the only
+            // restriction — exactly the regime Fiasco runs L4 tasks in.
+            a.hcr_el2 = HCR_VM | HCR_TGE;
+            a.vttbr_el2 = 0x8_0000;
+            a.vtcr_el2 = 0;
+            let mut mem = TestMem::new();
+            map_stage2_l3_page(
+                &mut mem,
+                a.vttbr_el2,
+                0x9_0000,
+                0x4000,
+                0x1234_5000,
+                // AF | S2AP=RW | XN[1:0]=0b00 (executable at EL0 and EL1)
+                (1 << 10) | (0b11 << 6),
+            );
+
+            let mut tlb = Tlb::new();
+            let first = translate(&a, 0x4123, access, &mut mem, Some(&mut tlb))
+                .unwrap_or_else(|e| panic!("{access:?}: first access faulted: {e:?}"));
+            assert_eq!(first.pa, 0x1234_5123);
+
+            let second = translate(&a, 0x4123, access, &mut mem, Some(&mut tlb))
+                .unwrap_or_else(|e| panic!("{access:?}: TLB-hit access faulted: {e:?}"));
+            assert_eq!(second.pa, 0x1234_5123);
+        }
+    }
+
+    /// Stage-2 `XN[1:0]` is one two-bit field, not two independent per-EL
+    /// execute-never bits: `0b10` denies execution at both ELs and `0b11`
+    /// denies it only at EL1.
+    #[test]
+    fn stage2_xn_field_decodes_as_a_pair() {
+        let perms = |xn: u64| stage2_permissions((1 << 10) | (0b11 << 6) | (xn << 53));
+
+        for (xn, el0, el1) in [
+            (0b00, true, true),
+            (0b01, false, true),
+            (0b10, false, false),
+            (0b11, true, false),
+        ] {
+            let p = perms(xn);
+            assert_eq!(p.el0_executable, el0, "XN={xn:#04b} EL0");
+            assert_eq!(p.el1_executable, el1, "XN={xn:#04b} EL1");
+        }
+    }
+
+    /// The composed encoding must still *deny* what stage 2 denies, both on the
+    /// initial walk and on the later TLB hit.
+    #[test]
+    fn el0_stage2_tlb_hit_still_denies_what_stage2_denies() {
+        let mut a = Aarch64ArchState::new();
+        a.current_el = 0;
+        a.hcr_el2 = HCR_VM | HCR_TGE;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        map_stage2_l3_page(
+            &mut mem,
+            a.vttbr_el2,
+            0x9_0000,
+            0x4000,
+            0x1234_5000,
+            // AF | S2AP=read-only | XN[1:0]=0b10 (not executable at either EL)
+            (1 << 10) | (0b01 << 6) | (0b10 << 53),
+        );
+
+        let mut tlb = Tlb::new();
+        // Prime the TLB with a permitted access.
+        translate(&a, 0x4123, MmuAccess::Read, &mut mem, Some(&mut tlb)).unwrap();
+
+        for denied in [MmuAccess::Write, MmuAccess::Execute] {
+            let fault = translate(&a, 0x4123, denied, &mut mem, Some(&mut tlb))
+                .expect_err(&format!("{denied:?} should have been denied"));
+            assert_eq!(fault.kind, FaultKind::Permission, "{denied:?}");
+        }
     }
 
     #[test]
