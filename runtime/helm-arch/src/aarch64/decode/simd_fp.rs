@@ -80,6 +80,30 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
+    // SIMD extract (EXT): 0 Q 101110 op2 0 Rm 0 imm4 0 Rn Rd.
+    //
+    // This shares `bits[28:24] = 01110` and `bit21 = 0` with the SIMD copy
+    // group below and so must be matched first; the two are told apart by
+    // bit10 (0 for EXT, 1 for copy). `imm4` is the byte offset into the
+    // Vm:Vn concatenation. With Q=0 only 8 bytes are addressable, so
+    // `imm4[3] = 1` is UNDEFINED and is left to the SimdOther path.
+    if bits(raw, 28, 24) == 0b01110
+        && u == 1
+        && bits(raw, 23, 22) == 0b00
+        && bit(raw, 21) == 0
+        && bit(raw, 15) == 0
+        && bit(raw, 10) == 0
+    {
+        let imm4 = bits(raw, 14, 11);
+        if q == 1 || imm4 < 8 {
+            i.imm = imm4 as i64;
+            i.opcode = Opcode::SimdExt;
+        } else {
+            i.opcode = Opcode::SimdOther;
+        }
+        return;
+    }
+
     // SIMD copy (DUP, INS, UMOV, SMOV)
     if bits(raw, 28, 24) == 0b01110 && bit(raw, 21) == 0 {
         let imm4 = bits(raw, 14, 11);

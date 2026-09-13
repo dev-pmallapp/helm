@@ -405,6 +405,31 @@ pub fn exec_simd(
             }
         }
 
+        // ── SIMD EXT (vector extract) ───────────────────────────────────
+        // EXT Vd.T, Vn.T, Vm.T, #index — concatenate Vm:Vn (Vn low, Vm high)
+        // and take `datasize` bytes starting at byte `index`. Widely used by
+        // optimised libc string/memcpy routines to realign or fold a vector.
+        SimdExt => {
+            let index = (insn.imm as u32) & 0xF;
+            let bytes = if insn.sf { 16u32 } else { 8 };
+            let vn = a.v[insn.rn as usize];
+            let vm = a.v[insn.rm as usize];
+            let mask = if insn.sf {
+                u128::MAX
+            } else {
+                (1u128 << 64) - 1
+            };
+            // `index == 0` is the identity case, and shifting a u128 by 128
+            // (or the 64-bit half by 64) would overflow, so take it directly.
+            a.v[insn.rd as usize] = if index == 0 {
+                vn & mask
+            } else {
+                let low = (vn & mask) >> (index * 8);
+                let high = (vm & mask) << ((bytes - index) * 8);
+                (low | high) & mask
+            };
+        }
+
         // ── SIMD NOT (bitwise) ──────────────────────────────────────────
         SimdNot => {
             let mask = if insn.sf {
@@ -597,7 +622,7 @@ pub fn exec_simd(
         // ── Catch-all SIMD — silently skip unimplemented ─────────────────
         SimdOther | FcvtzsVec | FcvtzuVec | SimdMvni | SimdFmov | SimdCmtst | SimdAddp
         | SimdAddv | SimdSshl | SimdUshl | SimdSshr | SimdShl | SimdTbl | SimdTbx | SimdZip1
-        | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdExt | SimdRev64
+        | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdRev64
         | SimdRev32 | SimdRev16 | SimdCnt | SimdClz | SimdSxtl | SimdUxtl | SimdSmin | SimdUmin
         | SimdSmax | SimdUmax | SimdFadd | SimdFsub | SimdFmul | SimdFdiv | SimdFabs | SimdFneg
         | SimdFsqrt | SimdFcmeq | SimdFcmgt | SimdFcmge | SimdFcvtzs | SimdFcvtzu | SimdScvtf

@@ -1371,6 +1371,21 @@ pub fn step_aarch64_fs<T: TimingModel>(
             }
             let syndrome = EC_UNKNOWN | (1 << 25);
             let target_el = exception::route_sync_exception(a64, EC_UNKNOWN);
+            // An UNDEF delivered to the guest is a guest-visible architectural
+            // event that nothing else reports: it is not a decode *stub*, so it
+            // never reaches `note_unimplemented_instruction()`, and the probe
+            // and plugin hooks above only fire for a listener that is already
+            // attached. Without this the guest just sees SIGILL and the opcode
+            // Helm refused is unrecoverable from the outside.
+            sim_warn!(
+                component = "aarch64-undef-insn",
+                pc = pc,
+                "undefined instruction raw={raw:#010x} \
+                 el={el} target_el={target_el:?}",
+                raw = raw,
+                el = a64.current_el,
+                target_el = target_el,
+            );
             exception::exception_entry(a64, target_el, syndrome, 0);
         }
         Err(e) => return Err(e),

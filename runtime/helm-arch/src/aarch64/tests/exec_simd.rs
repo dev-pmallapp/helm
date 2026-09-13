@@ -519,3 +519,67 @@ fn st1_single_s_element_index0() {
     let stored = m.read_u32(0x2000) as u64;
     assert_eq!(stored, 0xCCCC_DDDD); // S[0] = lowest 32 bits
 }
+
+// -- EXT (vector extract) ----------------------------------------------------
+//
+// EXT concatenates Vm:Vn (Vn low, Vm high) and takes `datasize` bytes starting
+// at byte `#index`. Optimised libc string/memcpy routines lean on it heavily;
+// the L4Linux guest's /sbin/init died with SIGILL on `ext v31.16b, v31.16b,
+// v31.16b, #8` before this was decoded.
+
+const VN: u128 = 0x0F0E_0D0C_0B0A_0908_0706_0504_0302_0100;
+const VM: u128 = 0x1F1E_1D1C_1B1A_1918_1716_1514_1312_1110;
+
+#[test]
+fn ext_16b_index8_swaps_halves() {
+    // EXT V0.16B, V1.16B, V2.16B, #8  →  0x6E02_4020
+    let (mut a, mut m) = cpu_with_code(&[0x6E02_4020]);
+    a.v[1] = VN;
+    a.v[2] = VM;
+    step(&mut a, &mut m).unwrap();
+    // Bytes 8..24 of Vm:Vn — the top half of Vn followed by the low half of Vm.
+    assert_eq!(a.v[0], (VM << 64) | (VN >> 64));
+}
+
+#[test]
+fn ext_16b_index0_is_identity() {
+    // EXT V0.16B, V1.16B, V2.16B, #0  →  0x6E02_0020
+    let (mut a, mut m) = cpu_with_code(&[0x6E02_0020]);
+    a.v[1] = VN;
+    a.v[2] = VM;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[0], VN);
+}
+
+#[test]
+fn ext_16b_index1_shifts_in_one_byte_of_vm() {
+    // EXT V0.16B, V1.16B, V2.16B, #1  →  0x6E02_0820
+    let (mut a, mut m) = cpu_with_code(&[0x6E02_0820]);
+    a.v[1] = VN;
+    a.v[2] = VM;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[0], (VN >> 8) | (VM << 120));
+}
+
+#[test]
+fn ext_8b_index3_clears_upper_half() {
+    // EXT V0.8B, V1.8B, V2.8B, #3  →  0x2E02_1820
+    let (mut a, mut m) = cpu_with_code(&[0x2E02_1820]);
+    a.v[0] = u128::MAX;
+    a.v[1] = VN;
+    a.v[2] = VM;
+    step(&mut a, &mut m).unwrap();
+    let vn_lo = (VN & u64::MAX as u128) as u64;
+    let vm_lo = (VM & u64::MAX as u128) as u64;
+    let want = (vn_lo >> 24) | (vm_lo << 40);
+    assert_eq!(a.v[0], want as u128, "64-bit form must zero bits [127:64]");
+}
+
+#[test]
+fn ext_same_register_rotates() {
+    // EXT V31.16B, V31.16B, V31.16B, #8  →  0x6E1F_43FF (the /sbin/init one)
+    let (mut a, mut m) = cpu_with_code(&[0x6E1F_43FF]);
+    a.v[31] = VN;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[31], (VN << 64) | (VN >> 64));
+}
