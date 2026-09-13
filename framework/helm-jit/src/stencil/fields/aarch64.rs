@@ -140,10 +140,23 @@ pub fn extract_fields_a64(insn: &Instruction, pc: u64) -> DecodedFields {
         f.imm = cond_to_bitmask(insn.cond) as i64;
     }
 
-    // For Csel/Csinc: pass condition code through imm field
+    // LDPSW writes full 64-bit X registers even though the decoder reports
+    // sf=0 (its element size is 32 bits). `sf` drives the compiler's W-rezero
+    // epilogue, which would clear the upper half of Rt and undo the sign
+    // extension, so report the architectural destination width here.
+    if insn.opcode == Opcode::Ldp && insn.signed_load {
+        f.sf = 1;
+    }
+
+    // Conditional selects take the same 16-bit taken-mask as BCond, not the
+    // raw condition code. A raw code is miscompiled for EQ (cond == 0): the C
+    // compiler knows `&HOLE_IMM != NULL`, so on the `cond >> 1 == 0` path it
+    // can prove `cond == 1` and fold the `cond & 1` inversion unconditionally,
+    // turning every `CSEL ..., EQ` into `..., NE`. Masks are never zero, so
+    // the non-null assumption cannot bite the same way.
     match insn.opcode {
         Opcode::Csel | Opcode::Csinc | Opcode::Csinv | Opcode::Csneg => {
-            f.imm = i64::from(insn.cond);
+            f.imm = i64::from(cond_to_bitmask(insn.cond));
         }
         _ => {}
     }

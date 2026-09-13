@@ -32,7 +32,12 @@ mod stencil_build {
     /// Compact tag for the reloc shape extracted from the ELF.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RelocKindCode {
+        /// R_X86_64_32S — sign-extended at the instruction.
         Abs32,
+        /// R_X86_64_32 — zero-extended at the instruction. Distinct from
+        /// `Abs32`: the two impose different range limits on a patched value,
+        /// and collapsing them truncated wide immediates (issue #678).
+        Abs32U,
         PcRel32,
         Abs64,
     }
@@ -218,6 +223,7 @@ mod stencil_build {
                     RelocationFlags::Elf { r_type } => match r_type {
                         1 => RelocKindCode::Abs64,
                         2 | 4 => RelocKindCode::PcRel32,
+                        10 => RelocKindCode::Abs32U,
                         _ => RelocKindCode::Abs32,
                     },
                     _ => RelocKindCode::Abs32,
@@ -300,6 +306,7 @@ mod stencil_build {
                 if let Some(kind) = hole_kind_rust(&r.symbol_name) {
                     let reloc_kind = match r.kind {
                         RelocKindCode::Abs32 => "RelocKind::Abs32",
+                        RelocKindCode::Abs32U => "RelocKind::Abs32U",
                         RelocKindCode::PcRel32 => "RelocKind::PcRel32",
                         RelocKindCode::Abs64 => "RelocKind::Abs64",
                     };

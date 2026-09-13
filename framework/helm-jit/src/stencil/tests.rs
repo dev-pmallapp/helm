@@ -805,3 +805,163 @@ fn stencil_w_form_sbfm_rejected() {
     let raw: u32 = 0x13000000 | (4 << 16) | (31 << 10) | (1 << 5) | 0;
     assert_w_form_rejected(raw, "ASR W0, W1, #4 (SBFM)");
 }
+
+// ── Regressions from the L4Re FS boot divergence (issue #678) ──────────────
+//
+// These are the exact encodings `jit-verify` flagged during an L4Re boot,
+// replayed as single-block differential tests. Each one is a real block the
+// guest executed, not a synthesised encoding.
+
+#[test]
+fn stencil_vs_interp_csinc_wzr_wzr_eq_z_clear() {
+    // 0xffff4000b6d8: CSINC W0, WZR, WZR, EQ  (i.e. CSET W0, NE)
+    // With Z=0 the condition is not taken, so W0 = WZR + 1 = 1.
+    let mut init = InitState::default();
+    init.nzcv = 0; // Z=0
+    init.x[0] = 0xDEAD_BEEF; // must be overwritten either way
+    assert_stencil_matches_interpreter(0x1a9f07e0, 0x1000, &init, "CSET W0, NE (Z=0)");
+}
+
+#[test]
+fn stencil_vs_interp_csinc_wzr_wzr_eq_z_set() {
+    // Same instruction with Z=1: condition taken, so W0 = WZR = 0.
+    let mut init = InitState::default();
+    init.nzcv = 0x4000_0000; // Z=1
+    init.x[0] = 0xDEAD_BEEF;
+    assert_stencil_matches_interpreter(0x1a9f07e0, 0x1000, &init, "CSET W0, NE (Z=1)");
+}
+
+#[test]
+fn stencil_vs_interp_csinv_w0_w0_wzr_eq() {
+    // 0x4101009c: CSINV W0, W0, WZR, EQ -- taken => W0, else ~WZR = 0xFFFFFFFF.
+    for (nzcv, label) in [(0u32, "Z=0"), (0x4000_0000, "Z=1")] {
+        let mut init = InitState::default();
+        init.nzcv = nzcv;
+        init.x[0] = 0;
+        assert_stencil_matches_interpreter(
+            0x5a9f0000,
+            0x1000,
+            &init,
+            &format!("CSINV W0, W0, WZR, EQ ({label})"),
+        );
+    }
+}
+
+#[test]
+fn stencil_vs_interp_cmp_reg_sets_z_for_equal_operands() {
+    // 0x41010098: CMP X0, X2 (SUBS XZR, X0, X2). Rd is XZR, so the only
+    // architectural effect is NZCV -- which is exactly what the following
+    // conditional select consumes.
+    for (a, b, label) in [
+        (1u64, 1u64, "equal"),
+        (0x4102_6535, 0u64, "nonzero vs zero"),
+        (0u64, 1u64, "borrow"),
+        (u64::MAX, 1u64, "wrap"),
+    ] {
+        let mut init = InitState::default();
+        init.x[0] = a;
+        init.x[2] = b;
+        init.nzcv = 0xF000_0000; // start with every flag set, so a stale
+                                 // NZCV cannot masquerade as a correct one
+        assert_stencil_matches_interpreter(
+            0xeb02001f,
+            0x1000,
+            &init,
+            &format!("CMP X0, X2 ({label})"),
+        );
+    }
+}
+
+#[test]
+fn stencil_vs_interp_cmp_imm_zero_sets_z() {
+    // 0x41001838: CMP X1, #0 (SUBS XZR, X1, #0).
+    for (val, label) in [(0u64, "zero"), (0x4102_6535, "nonzero")] {
+        let mut init = InitState::default();
+        init.x[1] = val;
+        init.nzcv = 0xF000_0000;
+        assert_stencil_matches_interpreter(
+            0xf100003f,
+            0x1000,
+            &init,
+            &format!("CMP X1, #0 ({label})"),
+        );
+    }
+}
+
+#[test]
+fn stencil_vs_interp_ldpsw_sign_extends() {
+    // 0xffff40055cd8: LDPSW X0, X3, [X0, #8]. Each 32-bit word loaded must be
+    // sign-extended to 64 bits; a 32-bit LDP zero-extends, which is the defect.
+    let mut init = InitState::default();
+    init.x[0] = 0xFFFF_FFFF_FFFD_1478;
+    assert_stencil_matches_interpreter_with_mem(
+        0x69410c00,
+        0x1000,
+        &init,
+        || AddrMem,
+        "LDPSW X0, X3, [X0, #8]",
+    );
+}
+
+#[test]
+fn stencil_vs_interp_cond_select_all_condition_codes() {
+    // Every ARM condition code against every NZCV combination, for each of
+    // the four conditional-select opcodes. `cond == 0` (EQ) was wrong for all
+    // 16 NZCV values and every opcode (issue #678) with no test to catch it:
+    // the suite only covered LS, whose non-zero encoding hid the defect.
+    let forms: [(u32, &str); 4] = [
+        (0x1a9f_07e0, "CSINC W0, WZR, WZR"), // cond in bits[15:12]
+        (0x5a9f_0000, "CSINV W0, W0, WZR"),
+        (0x9a81_0041, "CSEL X1, X2, X1"),
+        (0xda81_0441, "CSNEG X1, X2, X1"),
+    ];
+    for (base, name) in forms {
+        for cond in 0u32..16 {
+            let raw = (base & !(0xF << 12)) | (cond << 12);
+            for nzcv in 0u32..16 {
+                let mut init = InitState::default();
+                init.nzcv = nzcv << 28;
+                init.x[0] = 0xDEAD_BEEF;
+                init.x[1] = 0x4102_6535;
+                init.x[2] = 0x4101_3805;
+                assert_stencil_matches_interpreter(
+                    raw,
+                    0x1000,
+                    &init,
+                    &format!("{name}, cond={cond} nzcv={:#x}", nzcv << 28),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stencil_vs_interp_and_imm_high_bits_set() {
+    // 0xffff4001d4e4: AND X0, X0, #0xFFFFFFFFFFFFFFFD -- a logical immediate
+    // whose upper 32 bits are all ones. Patched through a zero-extending
+    // R_X86_64_32 relocation it becomes 0x00000000FFFFFFFD and silently
+    // truncates the operand (issue #678).
+    let mut init = InitState::default();
+    init.x[0] = 0x0000_FFFF_4009_6138;
+    assert_stencil_matches_interpreter(0x927ef800, 0x1000, &init, "AND X0, X0, #~2");
+}
+
+#[test]
+fn stencil_vs_interp_logical_imm_wide_masks() {
+    // Sweep the logical-immediate opcodes over masks that do and do not fit in
+    // 32 bits, in both the zero- and sign-extended readings. Any encoding the
+    // stencil cannot represent must be *rejected*, never miscompiled -- which
+    // is what `assert_stencil_matches_interpreter` checks (it skips on reject).
+    let cases: [(u32, &str); 4] = [
+        (0x927ef800, "AND X0, X0, #0xFFFFFFFFFFFFFFFD"),
+        (0x9240ffe0, "AND X0, XZR, #0xFFFFFFFF"),
+        (0xb27ef800, "ORR X0, X0, #0xFFFFFFFFFFFFFFFD"),
+        (0xf27ef800, "ANDS X0, X0, #0xFFFFFFFFFFFFFFFD"),
+    ];
+    for (raw, label) in cases {
+        let mut init = InitState::default();
+        init.x[0] = 0x0000_FFFF_4009_6138;
+        init.nzcv = 0xF000_0000;
+        assert_stencil_matches_interpreter(raw, 0x1000, &init, label);
+    }
+}

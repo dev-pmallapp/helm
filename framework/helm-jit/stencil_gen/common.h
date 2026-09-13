@@ -27,6 +27,26 @@ extern char HOLE_RA_OFF[];
 extern char HOLE_RT_OFF[];
 extern char HOLE_RT2_OFF[];
 
+/* ── WARNING: hole values are addresses to the C compiler ────────────────
+ *
+ * Every HOLE_* is an `extern char[]`, so the compiler treats a use of it as
+ * the address of an object and is entitled to assume that address is NOT
+ * NULL. Any template that *branches* on a hole value therefore gets that
+ * assumption folded into its generated code, and a hole later patched with 0
+ * takes the wrong branch.
+ *
+ * This is not hypothetical: the conditional-select stencils decoded the ARM
+ * condition code arithmetically, and on the `cond >> 1 == 0` path the
+ * compiler combined that with `cond != 0` to prove `cond == 1`, hard-coding
+ * the `cond & 1` inversion. Every `CSEL/CSINC/CSINV/CSNEG ..., EQ` silently
+ * became `..., NE`, which broke L4Re FS boot (issue #678).
+ *
+ * Rule: a hole value may be used in arithmetic freely, but if a template
+ * needs to *decide* something from it, pass a pre-computed value that is
+ * never zero (see `cond_to_bitmask` in fields/aarch64.rs) or make the value
+ * opaque to the optimiser.
+ */
+
 /* Immediate holes */
 extern char HOLE_IMM[];      /* zero-extended immediate */
 extern char HOLE_SIMM[];     /* signed immediate (pre/post-index) */

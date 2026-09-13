@@ -115,7 +115,7 @@ void stencil_subs_imm(uint64_t* regs, uint8_t* mem) {
 
 void stencil_and_imm(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
-    uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
+    uint64_t imm = LOAD_HOLE_64(HOLE_IMM); /* 64-bit bitmask immediate */
     REG_STORE(HOLE_RD_OFF, rn & imm);
     PRESERVE_MEM();
 }
@@ -123,7 +123,7 @@ void stencil_and_imm(uint64_t* regs, uint8_t* mem) {
 
 void stencil_orr_imm(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
-    uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
+    uint64_t imm = LOAD_HOLE_64(HOLE_IMM); /* 64-bit bitmask immediate */
     REG_STORE(HOLE_RD_OFF, rn | imm);
     PRESERVE_MEM();
 }
@@ -131,7 +131,7 @@ void stencil_orr_imm(uint64_t* regs, uint8_t* mem) {
 
 void stencil_eor_imm(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
-    uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
+    uint64_t imm = LOAD_HOLE_64(HOLE_IMM); /* 64-bit bitmask immediate */
     REG_STORE(HOLE_RD_OFF, rn ^ imm);
     PRESERVE_MEM();
 }
@@ -139,7 +139,7 @@ void stencil_eor_imm(uint64_t* regs, uint8_t* mem) {
 
 void stencil_ands_imm(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
-    uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
+    uint64_t imm = LOAD_HOLE_64(HOLE_IMM); /* 64-bit bitmask immediate */
     uint64_t result = rn & imm;
     if ((uintptr_t)HOLE_RD_OFF != XZR_OFF) REG_STORE(HOLE_RD_OFF, result);
 
@@ -384,22 +384,18 @@ void stencil_adrp(uint64_t* regs, uint8_t* mem) {
 void stencil_csel(uint64_t* regs, uint8_t* mem) {
     /* Condition evaluated at runtime from NZCV + IMM (cond code) */
     uint32_t nzcv = *(uint32_t*)((char*)regs + NZCV_OFF);
-    uint64_t cond_val = (uint64_t)(uintptr_t)HOLE_IMM;
+    /* HOLE_IMM carries a 16-bit taken-mask, not the raw condition code --
+     * see the aliasing warning in common.h. Decoding `cond` arithmetically
+     * here is miscompiled for EQ: the compiler knows `&HOLE_IMM != NULL`, so
+     * on the `cond >> 1 == 0` path it can prove `cond == 1` and fold the
+     * `cond & 1` inversion to always-taken, turning EQ into NE. Every
+     * condition's mask is non-zero, so the same assumption is harmless here.
+     * Same lookup as stencil_bcond. */
+    uint64_t cond_mask = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rm = REG_LOAD(HOLE_RM_OFF);
-    int n = (nzcv >> 31) & 1, z = (nzcv >> 30) & 1;
-    int c = (nzcv >> 29) & 1, v = (nzcv >> 28) & 1;
-    uint64_t cc = cond_val >> 1;
-    int taken;
-    if      (cc == 0) taken = z;
-    else if (cc == 1) taken = c;
-    else if (cc == 2) taken = n;
-    else if (cc == 3) taken = v;
-    else if (cc == 4) taken = c & !z;
-    else if (cc == 5) taken = (n == v);
-    else if (cc == 6) taken = (n == v) & !z;
-    else              taken = 1;
-    if ((cond_val & 1) && cc != 7) taken = !taken;
+    uint32_t nzcv_idx = (nzcv >> 28) & 0xF;
+    int taken = (int)((cond_mask >> nzcv_idx) & 1);
     REG_STORE(HOLE_RD_OFF, taken ? rn : rm);
     PRESERVE_MEM();
 }
@@ -407,22 +403,18 @@ void stencil_csel(uint64_t* regs, uint8_t* mem) {
 
 void stencil_csinc(uint64_t* regs, uint8_t* mem) {
     uint32_t nzcv = *(uint32_t*)((char*)regs + NZCV_OFF);
-    uint64_t cond_val = (uint64_t)(uintptr_t)HOLE_IMM;
+    /* HOLE_IMM carries a 16-bit taken-mask, not the raw condition code --
+     * see the aliasing warning in common.h. Decoding `cond` arithmetically
+     * here is miscompiled for EQ: the compiler knows `&HOLE_IMM != NULL`, so
+     * on the `cond >> 1 == 0` path it can prove `cond == 1` and fold the
+     * `cond & 1` inversion to always-taken, turning EQ into NE. Every
+     * condition's mask is non-zero, so the same assumption is harmless here.
+     * Same lookup as stencil_bcond. */
+    uint64_t cond_mask = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rm = REG_LOAD(HOLE_RM_OFF);
-    int n = (nzcv >> 31) & 1, z = (nzcv >> 30) & 1;
-    int c = (nzcv >> 29) & 1, v = (nzcv >> 28) & 1;
-    uint64_t cc = cond_val >> 1;
-    int taken;
-    if      (cc == 0) taken = z;
-    else if (cc == 1) taken = c;
-    else if (cc == 2) taken = n;
-    else if (cc == 3) taken = v;
-    else if (cc == 4) taken = c & !z;
-    else if (cc == 5) taken = (n == v);
-    else if (cc == 6) taken = (n == v) & !z;
-    else              taken = 1;
-    if ((cond_val & 1) && cc != 7) taken = !taken;
+    uint32_t nzcv_idx = (nzcv >> 28) & 0xF;
+    int taken = (int)((cond_mask >> nzcv_idx) & 1);
     REG_STORE(HOLE_RD_OFF, taken ? rn : rm + 1);
     PRESERVE_MEM();
 }
@@ -640,22 +632,18 @@ void stencil_str8(uint64_t* regs, uint8_t* mem) {
 
 void stencil_csinv(uint64_t* regs, uint8_t* mem) {
     uint32_t nzcv = *(uint32_t*)((char*)regs + NZCV_OFF);
-    uint64_t cond_val = (uint64_t)(uintptr_t)HOLE_IMM;
+    /* HOLE_IMM carries a 16-bit taken-mask, not the raw condition code --
+     * see the aliasing warning in common.h. Decoding `cond` arithmetically
+     * here is miscompiled for EQ: the compiler knows `&HOLE_IMM != NULL`, so
+     * on the `cond >> 1 == 0` path it can prove `cond == 1` and fold the
+     * `cond & 1` inversion to always-taken, turning EQ into NE. Every
+     * condition's mask is non-zero, so the same assumption is harmless here.
+     * Same lookup as stencil_bcond. */
+    uint64_t cond_mask = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rm = REG_LOAD(HOLE_RM_OFF);
-    int n = (nzcv >> 31) & 1, z = (nzcv >> 30) & 1;
-    int c = (nzcv >> 29) & 1, v = (nzcv >> 28) & 1;
-    uint64_t cc = cond_val >> 1;
-    int taken;
-    if      (cc == 0) taken = z;
-    else if (cc == 1) taken = c;
-    else if (cc == 2) taken = n;
-    else if (cc == 3) taken = v;
-    else if (cc == 4) taken = c & !z;
-    else if (cc == 5) taken = (n == v);
-    else if (cc == 6) taken = (n == v) & !z;
-    else              taken = 1;
-    if ((cond_val & 1) && cc != 7) taken = !taken;
+    uint32_t nzcv_idx = (nzcv >> 28) & 0xF;
+    int taken = (int)((cond_mask >> nzcv_idx) & 1);
     REG_STORE(HOLE_RD_OFF, taken ? rn : ~rm);
     PRESERVE_MEM();
 }
@@ -663,22 +651,18 @@ void stencil_csinv(uint64_t* regs, uint8_t* mem) {
 
 void stencil_csneg(uint64_t* regs, uint8_t* mem) {
     uint32_t nzcv = *(uint32_t*)((char*)regs + NZCV_OFF);
-    uint64_t cond_val = (uint64_t)(uintptr_t)HOLE_IMM;
+    /* HOLE_IMM carries a 16-bit taken-mask, not the raw condition code --
+     * see the aliasing warning in common.h. Decoding `cond` arithmetically
+     * here is miscompiled for EQ: the compiler knows `&HOLE_IMM != NULL`, so
+     * on the `cond >> 1 == 0` path it can prove `cond == 1` and fold the
+     * `cond & 1` inversion to always-taken, turning EQ into NE. Every
+     * condition's mask is non-zero, so the same assumption is harmless here.
+     * Same lookup as stencil_bcond. */
+    uint64_t cond_mask = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rm = REG_LOAD(HOLE_RM_OFF);
-    int n = (nzcv >> 31) & 1, z = (nzcv >> 30) & 1;
-    int c = (nzcv >> 29) & 1, v = (nzcv >> 28) & 1;
-    uint64_t cc = cond_val >> 1;
-    int taken;
-    if      (cc == 0) taken = z;
-    else if (cc == 1) taken = c;
-    else if (cc == 2) taken = n;
-    else if (cc == 3) taken = v;
-    else if (cc == 4) taken = c & !z;
-    else if (cc == 5) taken = (n == v);
-    else if (cc == 6) taken = (n == v) & !z;
-    else              taken = 1;
-    if ((cond_val & 1) && cc != 7) taken = !taken;
+    uint32_t nzcv_idx = (nzcv >> 28) & 0xF;
+    int taken = (int)((cond_mask >> nzcv_idx) & 1);
     REG_STORE(HOLE_RD_OFF, taken ? rn : (uint64_t)(-(int64_t)rm));
     PRESERVE_MEM();
 }
@@ -786,6 +770,25 @@ void stencil_ldp32(uint64_t* regs, uint8_t* mem) {
         REG_STORE(HOLE_RT_OFF, v1 & 0xFFFFFFFF);
         if (mr(mem, addr + 4, 4, &v2) == 0) {
             REG_STORE(HOLE_RT2_OFF, v2 & 0xFFFFFFFF);
+        }
+    }
+}
+
+/* LDPSW — load pair of signed words. Each 32-bit word is sign-extended to
+ * 64 bits, unlike stencil_ldp32 which zero-extends. The decoder folds LDPSW
+ * into Opcode::Ldp with sf=0 and records the signedness in `signed_load`, so
+ * dispatching on sf alone silently picks the zero-extending template
+ * (issue #678). */
+void stencil_ldpsw(uint64_t* regs, uint8_t* mem) {
+    uint64_t rn = REG_LOAD(HOLE_RN_OFF);
+    uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
+    uint64_t addr = rn + imm;
+    mem_read_fn mr = GET_MEM_READ(regs);
+    uint64_t v1, v2;
+    if (mr(mem, addr, 4, &v1) == 0) {
+        REG_STORE(HOLE_RT_OFF, (uint64_t)(int64_t)(int32_t)(uint32_t)v1);
+        if (mr(mem, addr + 4, 4, &v2) == 0) {
+            REG_STORE(HOLE_RT2_OFF, (uint64_t)(int64_t)(int32_t)(uint32_t)v2);
         }
     }
 }

@@ -6,7 +6,7 @@
 
 use std::ptr;
 
-use super::types::{DecodedFields, HelperFn, HoleKind, RegField, Stencil};
+use super::types::{DecodedFields, HelperFn, HoleKind, RegField, RelocKind, Stencil};
 use crate::block::{CompiledBlock, JitBlockFn, EXIT_END_OF_BLOCK};
 use crate::regs;
 
@@ -238,8 +238,45 @@ fn page_align(size: usize) -> usize {
 /// templates rather than compiler-only changes.
 ///
 /// Returns `None` if the entries are empty or mmap fails.
+/// Whether `val` survives a round trip through `kind`'s patch site.
+///
+/// A 32-bit relocation stores four bytes; what the instruction does with them
+/// differs. `R_X86_64_32S` sign-extends, so the value must fit in `i32`;
+/// `R_X86_64_32` zero-extends, so it must fit in `u32`. A value that fits
+/// neither cannot be patched without silently changing the operand -- a wide
+/// logical immediate such as `0xFFFF_FFFF_FFFF_FFFD` fits `i32` as `-3` but a
+/// zero-extending `mov eax, imm32` materialises it as `0x0000_0000_FFFF_FFFD`
+/// (issue #678).
+pub fn hole_value_fits(kind: RelocKind, val: u64) -> bool {
+    match kind {
+        RelocKind::Abs32 => i32::try_from(val as i64).is_ok(),
+        RelocKind::Abs32U => u32::try_from(val).is_ok(),
+        // PC-relative displacements resolve against the buffer's runtime
+        // address, which is chosen below; 64-bit sites take any value.
+        RelocKind::PcRel32 | RelocKind::Abs64 => true,
+    }
+}
+
+/// Whether every hole in `stencil` can be represented for these fields.
+pub fn stencil_holes_representable(stencil: &Stencil, fields: &DecodedFields) -> bool {
+    stencil
+        .relocs
+        .iter()
+        .all(|reloc| hole_value_fits(reloc.kind, resolve_hole(&reloc.hole, fields)))
+}
+
 pub fn compile_block(pc: u64, entries: &[(&Stencil, DecodedFields)]) -> Option<CompiledBlock> {
     if entries.is_empty() {
+        return None;
+    }
+
+    // Refuse rather than truncate. The backend checks this up front so it can
+    // attribute a reject reason, but the guarantee belongs here, next to the
+    // code that does the patching -- `compile_block` has other callers.
+    if !entries
+        .iter()
+        .all(|(s, f)| stencil_holes_representable(s, f))
+    {
         return None;
     }
 
@@ -468,7 +505,10 @@ fn emit_trampoline(
 
 /// Patch relocation holes in a stencil.
 ///
-/// - Abs32   (R_X86_64_32S): writes the low 32 bits of the resolved value.
+/// - Abs32   (R_X86_64_32S): writes the low 32 bits; the instruction
+///   sign-extends them.
+/// - Abs32U  (R_X86_64_32): writes the low 32 bits; the instruction
+///   zero-extends them.
 /// - PcRel32 (R_X86_64_PLT32): writes `target - (buf_runtime_addr + reloc_site) - 4`.
 /// - Abs64   (R_X86_64_64): writes the full 64-bit value (used by `movabs`).
 fn patch_holes(
@@ -489,7 +529,10 @@ fn patch_holes(
         let val = resolve_hole(&reloc.hole, fields);
         let dst = stencil_start + bo;
         match reloc.kind {
-            RelocKind::Abs32 => {
+            RelocKind::Abs32 | RelocKind::Abs32U => {
+                // Both patch four bytes; they differ only in how the
+                // instruction extends them, which the range check in
+                // `StencilBackend::compile_block` enforces up front.
                 let patched = val as u32;
                 buf[dst..dst + 4].copy_from_slice(&patched.to_le_bytes());
             }

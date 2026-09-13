@@ -200,6 +200,10 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
         // Note: insn.size for LDP/STP is the raw opc field, not element size.
         // Use insn.sf (set by decode_ldst_pair) to distinguish 32/64-bit.
         Opcode::Ldp if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        // LDPSW decodes as Ldp with sf=0 and the signedness in `signed_load`,
+        // so it must be checked before the sf split -- dispatching on sf alone
+        // sends it to the zero-extending LDP32 template (issue #678).
+        Opcode::Ldp if insn.signed_load => &STENCIL_LDPSW,
         Opcode::Ldp => if insn.sf { &STENCIL_LDP64 } else { &STENCIL_LDP32 },
         Opcode::Stp if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
         Opcode::Stp => if insn.sf { &STENCIL_STP64 } else { &STENCIL_STP32 },

@@ -60,8 +60,15 @@ pub enum HoleKind {
 /// How a relocation should be applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelocKind {
-    /// R_X86_64_32S — absolute 32-bit signed (displacement/immediate).
+    /// R_X86_64_32S — absolute 32-bit *signed*: the instruction sign-extends
+    /// the patched word, so the value must fit in `i32`.
     Abs32,
+    /// R_X86_64_32 — absolute 32-bit *unsigned*: the instruction zero-extends
+    /// the patched word (e.g. `mov eax, imm32`), so the value must fit in
+    /// `u32`. Collapsing this into `Abs32` truncated any 64-bit immediate with
+    /// its high half set -- `AND X0, X0, #0xFFFF_FFFF_FFFF_FFFD` became
+    /// `AND X0, X0, #0x0000_0000_FFFF_FFFD` (issue #678).
+    Abs32U,
     /// R_X86_64_PLT32 — PC-relative 32-bit (for `call` instructions).
     /// Value = S + A - P, where A is typically -4.
     PcRel32,
@@ -76,7 +83,7 @@ impl RelocKind {
     #[inline]
     pub const fn patch_size(self) -> usize {
         match self {
-            Self::Abs32 | Self::PcRel32 => 4,
+            Self::Abs32 | Self::Abs32U | Self::PcRel32 => 4,
             Self::Abs64 => 8,
         }
     }
