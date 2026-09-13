@@ -914,27 +914,39 @@ mod tests {
         timing.on_insn(&malformed);
     }
 
+    // In release the out-of-range guard has to *drop* the bad register rather
+    // than panic, so the observable result must match feeding the same stream
+    // with that register simply absent. Asserting against a reference model
+    // states that intent directly; the magic cycle counts these tests used to
+    // carry were never right, because a `cfg(not(debug_assertions))` test only
+    // compiles under `cargo test --release`.
     #[cfg(not(debug_assertions))]
     #[test]
     fn interval_ignores_out_of_range_source_register_metadata() {
         let mut timing = IntervalTiming::new(2.0, 8);
+        let mut reference = IntervalTiming::new(2.0, 8);
 
         timing.on_insn(&info_with_regs(TimingInsnClass::IntAlu, &[], &[1]));
-        let malformed = info_with_regs(TimingInsnClass::IntAlu, &[255], &[2]);
-        timing.on_insn(&malformed);
+        reference.on_insn(&info_with_regs(TimingInsnClass::IntAlu, &[], &[1]));
 
-        assert_eq!(timing.current_cycles(), 2);
+        timing.on_insn(&info_with_regs(TimingInsnClass::IntAlu, &[255], &[2]));
+        reference.on_insn(&info_with_regs(TimingInsnClass::IntAlu, &[], &[2]));
+
+        assert_eq!(timing.current_cycles(), reference.current_cycles());
     }
 
     #[cfg(not(debug_assertions))]
     #[test]
     fn interval_ignores_out_of_range_destination_register_metadata() {
         let mut timing = IntervalTiming::new(2.0, 8);
+        let mut reference = IntervalTiming::new(2.0, 8);
 
-        let malformed = info_with_regs(TimingInsnClass::Load, &[], &[255]);
-        timing.on_insn(&malformed);
+        timing.on_insn(&info_with_regs(TimingInsnClass::Load, &[], &[255]));
+        reference.on_insn(&info_with_regs(TimingInsnClass::Load, &[], &[]));
+
         timing.on_insn(&info_with_regs(TimingInsnClass::IntAlu, &[255], &[1]));
+        reference.on_insn(&info_with_regs(TimingInsnClass::IntAlu, &[], &[1]));
 
-        assert_eq!(timing.current_cycles(), 5);
+        assert_eq!(timing.current_cycles(), reference.current_cycles());
     }
 }

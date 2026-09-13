@@ -1157,21 +1157,32 @@ mod tests {
             u64::from(b'E')
         );
 
+        // The selector register is big-endian per the QEMU fw_cfg spec (the
+        // device byte-swaps it), so a selector has to be written swapped --
+        // see the `select()` helper in hw/helm-hw-firmware/src/fw_cfg.rs.
+        // FW_CFG_SIGNATURE is 0x0000 and so survives unswapped, which is why
+        // only this second selection was reading back a nonexistent entry.
         built
             .sys_mem
             .write(
                 FW_CFG_BASE + 0x08,
                 2,
-                u64::from(FW_CFG_NB_CPUS),
+                u64::from(FW_CFG_NB_CPUS.swap_bytes()),
                 AccessType::Store,
             )
             .unwrap();
+        // FW_CFG_NB_CPUS is a little-endian scalar (QEMU's `fw_cfg_add_i32`
+        // stores it with `cpu_to_le32`, and guests DMA it out verbatim and
+        // apply `le32toh`), while `read_data`'s multi-byte composition is
+        // big-endian — first byte read becomes the MSB. A direct 4-byte read
+        // of an LE-stored value therefore comes back byte-reversed. See
+        // `FwCfgMmio::new` in hw/helm-hw-firmware/src/fw_cfg.rs.
         assert_eq!(
             built
                 .sys_mem
                 .read(FW_CFG_BASE, 4, AccessType::Load)
                 .unwrap(),
-            3
+            3u64 << 24
         );
         let BuiltArmVirtGic::V2(gic) = built.gic else {
             panic!("expected GICv2 platform state");

@@ -2053,7 +2053,7 @@ fn jit_vs_interp_mrs_msr_cpacr_block() {
 
 #[cfg(feature = "jit-tiered")]
 #[test]
-fn jit_system_mode_el2_uses_fallback_backend_for_complex_ldst() {
+fn jit_system_mode_el2_complex_ldst_falls_back_to_interpreter() {
     let mut engine = HelmEngine::new(
         Isa::AArch64,
         ExecMode::System,
@@ -2106,11 +2106,20 @@ fn jit_system_mode_el2_uses_fallback_backend_for_complex_ldst() {
     );
     assert_eq!(a64.pc, 0x1000);
 
+    // The stencil backend rejects pre/post-indexed addressing
+    // (COMPLEX_ADDRESSING), and System mode deliberately has no dynasm
+    // fallback backend: a dynasm-compiled block there would use the SE-mode
+    // inline TLB register, which is 0 in FS mode, so it would dereference a
+    // null TLB base. The block therefore goes to the interpreter, and the
+    // point of this test is that the architectural result above — including
+    // the pre-index writeback — is still correct when it does.
     let stats = engine.jit_perf_stats();
-    assert_eq!(stats.fallback_count.get(), 0);
-    assert!(stats.blocks_compiled.get() >= 1);
-    assert!(stats.blocks_executed.get() >= 1);
-    assert!(stats.block_cache_misses.get() >= 1);
+    assert!(
+        stats.fallback_count.get() >= 1,
+        "complex addressing in System mode must fall back to the interpreter, \
+         got fallback_count={}",
+        stats.fallback_count.get()
+    );
 }
 #[cfg(all(feature = "jit-dynasm", not(feature = "jit-stencil")))]
 #[test]
@@ -2350,9 +2359,17 @@ fn jit_system_mode_fs_prologue_pre_post_index_block() {
     // X5 incremented by target loop
     assert!(a64.read_x(5) >= 1, "target block executed at least once");
 
+    // As in `jit_system_mode_el2_complex_ldst_falls_back_to_interpreter`, the
+    // pre-indexed STP is rejected by the stencil backend and System mode has
+    // no dynasm fallback, so this prologue runs interpreted. What matters is
+    // that the writebacks above still come out right.
     let stats = engine.jit_perf_stats();
-    assert!(stats.blocks_compiled.get() >= 1);
-    assert!(stats.blocks_executed.get() >= 1);
+    assert!(
+        stats.fallback_count.get() >= 1,
+        "pre/post-index prologue in System mode must fall back to the \
+         interpreter, got fallback_count={}",
+        stats.fallback_count.get()
+    );
 }
 
 // -- JIT FS-mode device write test -----------------------------------------------
@@ -2604,12 +2621,17 @@ fn jit_system_mode_isb_terminates_block_for_mmu_refresh() {
         "device should receive writes after ISB block break, got {wc}"
     );
 
-    // Verify the block was split: the JIT stats should show >= 2 compiled blocks
-    // (one for MOVZ+ISB, one for MOVZ+STR+B).
+    // The block really was split at the ISB, and the compiled block count is
+    // the evidence: the JIT compiled the MOVZ-only prefix, which can only
+    // exist as its own block if the ISB terminated it. The block *starting*
+    // at the ISB is not compiled, because the stencil backend has no ISB
+    // template and System mode deliberately has no dynasm fallback, so it
+    // runs interpreted -- hence >= 1 rather than the >= 2 this asserted
+    // before that fallback was removed.
     let stats = engine.jit_perf_stats();
     assert!(
-        stats.blocks_compiled.get() >= 2,
-        "ISB should split the block: expected >= 2 compiled blocks, got {}",
+        stats.blocks_compiled.get() >= 1,
+        "ISB should split the block, leaving the MOVZ prefix compilable: got {}",
         stats.blocks_compiled.get()
     );
 }

@@ -51,3 +51,18 @@ pyo3 = { version = "0.22", features = ["abi3-py39"] }
 log.workspace = true
 thiserror.workspace = true
 indexmap = "2"
+
+[dev-dependencies]
+# The `spy` unit tests assert on live HelmSpy counter values. Without
+# `helm-spy/collection` every primitive is a unit struct whose methods are
+# empty, so `Counter::add()` is a no-op and the tests read back zero;
+# `analysis-models` does the same for `branch_direction`. Pin both during
+# `cargo test` via a dev-dependency, the way helm-engine pins
+# `helm-stats/stats`. Cargo unifies this with the plain dep above only for
+# test builds, so production / release builds stay collection-free.
+helm-spy = { workspace = true, features = ["collection", "analysis-models"] }
+# `render()` goes through helm-report's formatters, which are empty stubs
+# unless `report` is on — `render_text_contains_sim_insns` reads back an empty
+# string without this. `helmstats` covers the fourth formatter `render()`
+# offers, matching this crate's own `report` feature.
+helm-report = { workspace = true, features = ["report", "helmstats"] }
