@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _sim_common import (
     require_helm_launcher, repo_root, import_helm_ng,
     add_fs_sim_args, build_fs_sim, snapshot_regs, diff_regs,
+    warn_if_stats_unavailable,
 )
 
 require_helm_launcher()
@@ -143,6 +144,7 @@ def mode_compare(args):
 
             # Print JIT stats
             stats = sim_jit.stats()
+            warn_if_stats_unavailable(stats, prefix="[jit-debug] ")
             jit_keys = [k for k in sorted(stats.keys()) if "jit" in k.lower()
                         or "block" in k.lower() or "trace" in k.lower()
                         or "fallback" in k.lower()]
@@ -271,6 +273,7 @@ def mode_trace(args):
 
     # Print JIT stats
     stats = sim.stats()
+    warn_if_stats_unavailable(stats, prefix="[jit-debug] ")
     jit_keys = [k for k in sorted(stats.keys()) if "jit" in k.lower()
                 or "block" in k.lower() or "trace" in k.lower()
                 or "compiled" in k.lower() or "fallback" in k.lower()
@@ -361,6 +364,7 @@ def mode_bisect(args):
 
     # Print JIT stats
     stats = s_j.stats()
+    warn_if_stats_unavailable(stats, prefix="[jit-debug] ")
     jit_keys = [k for k in sorted(stats.keys()) if "jit" in k.lower()
                 or "unsupported" in k.lower() or "fallback" in k.lower()]
     if jit_keys:

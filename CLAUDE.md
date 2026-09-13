@@ -45,6 +45,11 @@ cargo test --lib --workspace            # Unit tests only
 cargo clippy --all --all-targets -- -D warnings
 cargo fmt --check
 cargo doc --no-deps --open
+
+# Live performance counters (jit_*, mmu_*, cpu.*) are OFF by default --
+# `helm-stats` is zero-cost unless asked, so a stock binary reports
+# `sim.stats()["stats_available"] == False` and every counter reads 0.
+cargo build --release -p helm-cli --features stats
 ```
 
 ## Debugging Discipline

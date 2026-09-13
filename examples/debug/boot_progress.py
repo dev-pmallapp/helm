@@ -69,6 +69,19 @@ def sym(va: int, addrs, names) -> str:
 
 
 def print_jit_stats(stats, prefix="  "):
+    if not stats.get("stats_available", False):
+        # helm-stats is zero-cost by default: without its `stats` feature every
+        # PerfCounter is a ZST whose get() returns 0, so the numbers below are
+        # indistinguishable from "the JIT never ran". Say so rather than
+        # printing a wall of zeros.
+        print(
+            f"{prefix}NOTE: counter-backed stats are OFF in this build -- the "
+            f"jit_* values below read 0 regardless of what the simulator did."
+        )
+        print(
+            f"{prefix}      Rebuild with `cargo build --release -p helm-cli "
+            f"--features stats` to read them."
+        )
     print(f"{prefix}jit_fallback_count={stats.get('jit_fallback_count', 0)}")
     print(f"{prefix}jit_fallback_insns={stats.get('jit_fallback_insns', 0)}")
     print(

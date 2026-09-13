@@ -772,6 +772,11 @@ impl HelmSystem {
         let _ = d.set_item("sim_freq", 1_000_000_000u64);
         let _ = d.set_item("ipc", ipc);
         let _ = d.set_item("jit_enabled", jit_enabled);
+        // Counter-backed entries below are only real when `helm-stats/stats`
+        // is compiled in; without it every `PerfCounter` is a ZST whose
+        // `get()` returns 0. Report which one this build is so a caller can
+        // tell "the JIT compiled nothing" from "this binary cannot count".
+        let _ = d.set_item("stats_available", cfg!(feature = "stats"));
         let _ = d.set_item("jit_block_cache_hits", jit_stats.block_cache_hits.get());
         let _ = d.set_item("jit_block_cache_misses", jit_stats.block_cache_misses.get());
         let _ = d.set_item("jit_blocks_compiled", jit_stats.blocks_compiled.get());

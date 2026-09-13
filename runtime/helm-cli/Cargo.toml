@@ -38,3 +38,7 @@ haj = ["jit", "helm-python/haj"]
 jit-dynasm = ["jit", "helm-python/jit-dynasm"]
 jit-stencil = ["jit", "helm-python/jit-stencil"]
 jit-tiered = ["haj"]
+# Live counter storage. Default-off so a stock release binary keeps the
+# `helm-stats` zero-cost guarantee; build with `--features stats` to make
+# `sim.stats()` report real JIT / CPU / memory counters.
+stats = ["helm-python/stats"]

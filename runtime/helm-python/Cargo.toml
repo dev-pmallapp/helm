@@ -36,6 +36,11 @@ haj = ["jit", "helm-engine/haj"]
 jit-dynasm = ["jit", "helm-engine/jit-dynasm"]
 jit-stencil = ["jit", "helm-engine/jit-stencil"]
 jit-tiered = ["haj"]
+# Live counter storage in `helm-stats`. Default-off, matching the
+# `helm-stats` zero-cost contract: without it every `PerfCounter` is a
+# ZST and `sim.stats()` reports `stats_available = False` rather than a
+# wall of zeros. Turn it on to read `jit_reject_breakdown` and friends.
+stats = ["helm-engine/stats"]
 
 [dependencies]
 helm-engine.workspace = true

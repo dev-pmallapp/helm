@@ -5,6 +5,8 @@ Provides:
   - build_fs_sim(args, ...)   -- build + load a simulation from parsed args
   - snapshot_regs(sim)        -- capture architectural register state
   - diff_regs(a, b)           -- compare two snapshots, return diff lines
+  - stats_available(stats)    -- whether counter-backed stats are real
+  - warn_if_stats_unavailable(stats) -- print the rebuild hint if they are not
 
 All scripts that boot an AArch64 FS simulation should use these instead of
 duplicating argument definitions and sim-setup code.
@@ -187,3 +189,34 @@ def diff_regs(a: dict, b: dict, label_a: str = "a", label_b: str = "b") -> list[
             else:
                 lines.append(f"  {key}: {label_a}={va}  {label_b}={vb}")
     return lines
+
+
+# ── Stats availability ────────────────────────────────────────────────────────
+
+STATS_UNAVAILABLE_HINT = (
+    "counter-backed stats are OFF in this build -- every jit_*/mmu_* counter "
+    "below reads 0 regardless of what the simulator did. Rebuild with "
+    "`cargo build --release -p helm-cli --features stats` to read them."
+)
+
+
+def stats_available(stats: dict) -> bool:
+    """Whether the counter-backed entries of ``sim.stats()`` are real.
+
+    ``helm-stats`` is zero-cost by default: without its ``stats`` feature every
+    ``PerfCounter`` is a ZST whose ``get()`` returns 0, so a stock release
+    binary reports a wall of zeros that is indistinguishable from "the JIT
+    never ran". ``sim.stats()["stats_available"]`` says which build this is.
+
+    Older extensions predate the key; treat a missing key as unavailable so the
+    hint is printed rather than silently trusting the zeros.
+    """
+    return bool(stats.get("stats_available", False))
+
+
+def warn_if_stats_unavailable(stats: dict, prefix: str = "", stream=None) -> bool:
+    """Print the rebuild hint when counters are ZSTs. Returns availability."""
+    if stats_available(stats):
+        return True
+    print(f"{prefix}NOTE: {STATS_UNAVAILABLE_HINT}", file=stream or sys.stderr)
+    return False
