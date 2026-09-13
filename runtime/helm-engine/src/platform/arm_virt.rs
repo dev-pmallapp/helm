@@ -1444,6 +1444,10 @@ impl CharBackend for StdioCharBackend {
     fn can_read(&self) -> bool {
         true
     }
+    fn needs_rx_poll(&self) -> bool {
+        // Host keystrokes arrive on a background thread at arbitrary times.
+        true
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

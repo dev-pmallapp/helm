@@ -182,6 +182,13 @@ fn next_timer_countdown(a64: &helm_arch::Aarch64ArchState, fs: &fs::FsState) -> 
 }
 const ENGINE_EVENT_CALLBACK_CLASS: u32 = u32::MAX;
 
+/// Simulated-tick period between PL011 receive polls.
+///
+/// Small enough that console input feels immediate (tens of microseconds of
+/// guest time at typical clocks) and large enough that the poll is lost in the
+/// noise next to the instructions executed between firings.
+const UART_RX_POLL_INTERVAL: Tick = 100_000;
+
 struct EngineCallbackEvent<T: TimingModel> {
     callback: Box<dyn FnOnce(&mut HelmEngine<T>) + Send>,
 }
@@ -1677,6 +1684,11 @@ impl<T: TimingModel> HelmEngine<T> {
                         self.plugins.fire_vcpu_init(idx);
                     }
                 }
+
+                // Every board-install path funnels through here, so this is
+                // the one place that reliably starts the console receive poll
+                // whichever loader built the board.
+                self.register_arm_virt_uart_rx_poll();
             }
         }
         Ok(())
@@ -1817,6 +1829,70 @@ impl<T: TimingModel> HelmEngine<T> {
             }
         });
         class_id
+    }
+
+    /// Whether the arm-virt console UART's receive FIFO is empty.
+    ///
+    /// `None` when no arm-virt board is installed.
+    pub fn uart_is_rx_empty(&self) -> Option<bool> {
+        let uart_idx = {
+            let machine = self.session.aarch64().and_then(Aarch64Core::machine)?;
+            machine.devs.uart_idx
+        };
+        self.with_system_memory(|sys| sys.device_as::<Pl011>(uart_idx).map(Pl011::is_rx_empty))?
+    }
+
+    /// Total bytes the guest has read out of the arm-virt console UART.
+    ///
+    /// `None` when no arm-virt board is installed.
+    pub fn uart_rx_count(&self) -> Option<u64> {
+        let uart_idx = {
+            let machine = self.session.aarch64().and_then(Aarch64Core::machine)?;
+            machine.devs.uart_idx
+        };
+        self.with_system_memory(|sys| sys.device_as::<Pl011>(uart_idx).map(|u| u.rx_count.get()))?
+    }
+
+    /// Start the recurring PL011 receive poll on the arm-virt board.
+    ///
+    /// The UART only pulls host input inside an MMIO read, so without this a
+    /// guest that waits on the receive interrupt deadlocks: no read means no
+    /// FIFO fill, no fill means no interrupt, and no interrupt means nothing
+    /// prompts a read. Fiasco does exactly that — it does not poll the
+    /// platform UART during normal operation — so L4Linux console input
+    /// depends on this event.
+    ///
+    /// The poll fires on a fixed simulated-tick period, so *when* it runs is
+    /// deterministic; only the host bytes it finds are not, which is inherent
+    /// to interactive console input.
+    pub fn register_arm_virt_uart_rx_poll(&mut self) -> Option<()> {
+        let uart_idx = {
+            let machine = self.session.aarch64().and_then(Aarch64Core::machine)?;
+            machine.devs.uart_idx
+        };
+        // Only arm the poll for a backend that can deliver input on its own.
+        // A queued event is never empty, which would disable the engine's
+        // idealized fast-run path for every headless run that cannot receive
+        // console input anyway.
+        let needs_poll = self
+            .with_system_memory(|sys| {
+                sys.device_as::<Pl011>(uart_idx)
+                    .map(Pl011::needs_rx_poll)
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if !needs_poll {
+            return None;
+        }
+        let class_id = self.allocate_event_class_id();
+        self.register_event_handler(class_id, move |engine, _owner_id, _data| {
+            engine.with_system_memory_mut(|sys| {
+                sys.with_device_mut::<Pl011, _>(uart_idx, Pl011::poll_backend)
+            });
+            engine.post_event_after(UART_RX_POLL_INTERVAL, class_id, 0, ());
+        });
+        self.post_event_after(UART_RX_POLL_INTERVAL, class_id, 0, ());
+        Some(())
     }
 
     pub fn register_arm_virt_tickable_devices(&mut self) -> Option<ArmVirtTickableDevices> {

@@ -182,7 +182,13 @@ impl Pl011 {
     }
 
     /// Pull available data from the backend into the RX FIFO.
+    ///
+    /// Raises the receive interrupt when anything arrives. Without that an
+    /// interrupt-driven guest driver never learns the FIFO became non-empty:
+    /// `update_irq()` is otherwise only reached from the `UARTDR` read path,
+    /// which *de*asserts, so the pin could only ever go down.
     fn fill_rx_fifo(&mut self) {
+        let before = self.rx_fifo.len();
         while self.rx_fifo.len() < self.fifo_depth() {
             if let Some(byte) = self.backend.read() {
                 self.rx_fifo.push_back(byte);
@@ -191,6 +197,26 @@ impl Pl011 {
                 break;
             }
         }
+        if self.rx_fifo.len() != before {
+            self.update_irq();
+        }
+    }
+
+    /// Whether this UART's backend delivers input asynchronously and so needs
+    /// a periodic [`poll_backend()`](Self::poll_backend) from the event queue.
+    pub fn needs_rx_poll(&self) -> bool {
+        self.backend.needs_rx_poll()
+    }
+
+    /// Poll the character backend for host input outside of any MMIO access.
+    ///
+    /// `fill_rx_fifo()` otherwise only runs as a side effect of the guest
+    /// reading a register, so a guest parked in WFI waiting for an RX
+    /// interrupt would wait forever: no read means no fill, no fill means no
+    /// interrupt, and no interrupt means no read. Driving this from the event
+    /// queue breaks that cycle.
+    pub fn poll_backend(&mut self) {
+        self.fill_rx_fifo();
     }
 
     /// Whether the transmit FIFO is full.
@@ -327,6 +353,23 @@ mod tests {
         Pl011::new(Box::new(BufferCharBackend::new()))
     }
 
+    /// Minimal sink so `irq_out.is_asserted()` has a wire to report on --
+    /// an unwired `InterruptPin` always reads as deasserted.
+    struct NullSink;
+    impl helm_devices::InterruptSink for NullSink {
+        fn on_assert(&self, _wire_id: helm_devices::WireId) {}
+        fn on_deassert(&self, _wire_id: helm_devices::WireId) {}
+    }
+
+    /// A PL011 with `rx` preloaded on its backend and its IRQ pin wired.
+    fn uart_with_rx(rx: &[u8]) -> Pl011 {
+        let mut backend = BufferCharBackend::new();
+        backend.inject_rx(rx);
+        let mut uart = Pl011::new(Box::new(backend));
+        uart.irq_out.wire(0u32, Arc::new(NullSink));
+        uart
+    }
+
     #[test]
     fn identification_registers() {
         let mut uart = make_uart();
@@ -457,5 +500,83 @@ mod tests {
         // Writing to RSR should clear error flags
         uart.write(UARTRSR, 4, 0xFF);
         assert_eq!(uart.read(UARTRSR, 4), 0);
+    }
+
+    /// Regression: issue #674. `fill_rx_fifo()` set the raw RX status but
+    /// never called `update_irq()`, so `irq_out` could only ever be
+    /// *de*asserted (from the `UARTDR` read path). An interrupt-driven guest
+    /// was never told the FIFO had become non-empty.
+    #[test]
+    fn arriving_data_asserts_rx_irq() {
+        let mut uart = uart_with_rx(b"A");
+        uart.write(UARTIMSC, 4, INT_RX as u64);
+        assert!(!uart.irq_out.is_asserted(), "idle UART must not assert IRQ");
+
+        uart.poll_backend();
+
+        assert!(
+            uart.irq_out.is_asserted(),
+            "RX data arriving must assert irq_out when the RX interrupt is unmasked"
+        );
+    }
+
+    /// The IRQ must drop again once the guest drains the byte, or the guest
+    /// would re-enter the handler forever.
+    #[test]
+    fn draining_rx_fifo_deasserts_irq() {
+        let mut uart = uart_with_rx(b"A");
+        uart.write(UARTIMSC, 4, INT_RX as u64);
+        uart.poll_backend();
+        assert!(uart.irq_out.is_asserted());
+
+        assert_eq!(uart.read(UARTDR, 4), u64::from(b'A'));
+
+        assert!(
+            !uart.irq_out.is_asserted(),
+            "IRQ must drop once the RX FIFO is drained"
+        );
+    }
+
+    /// A masked RX interrupt must not drive the pin, even though the raw
+    /// status bit is still set.
+    #[test]
+    fn masked_rx_interrupt_does_not_assert_pin() {
+        let mut uart = uart_with_rx(b"A");
+        // IMSC left at 0 -- RX interrupt masked.
+        uart.poll_backend();
+
+        assert!(
+            !uart.irq_out.is_asserted(),
+            "masked interrupt must not assert"
+        );
+        assert_ne!(
+            uart.read(UARTRIS, 4) & u64::from(INT_RX),
+            0,
+            "raw status still set"
+        );
+        assert_eq!(
+            uart.read(UARTMIS, 4) & u64::from(INT_RX),
+            0,
+            "masked status clear"
+        );
+    }
+
+    /// Regression: issue #674, second half. Host input must be collectable
+    /// without the guest first performing an MMIO read -- otherwise a guest
+    /// blocked waiting for the RX interrupt can never cause the fill that
+    /// would raise it.
+    #[test]
+    fn poll_backend_collects_input_without_any_mmio_read() {
+        let mut uart = uart_with_rx(b"hi");
+
+        assert!(uart.is_rx_empty(), "nothing collected before polling");
+        uart.poll_backend();
+
+        assert!(
+            !uart.is_rx_empty(),
+            "poll_backend() must pull host input with no guest register access"
+        );
+        assert_eq!(uart.read(UARTDR, 4), u64::from(b'h'));
+        assert_eq!(uart.read(UARTDR, 4), u64::from(b'i'));
     }
 }

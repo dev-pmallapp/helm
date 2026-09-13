@@ -27,6 +27,19 @@ pub trait CharBackend: Send {
 
     /// Check if the backend has at least one byte available for reading.
     fn can_read(&self) -> bool;
+
+    /// Whether this backend can produce input *asynchronously* — that is,
+    /// bytes may appear without the simulation having done anything.
+    ///
+    /// A device must poll such a backend from the event queue, because a guest
+    /// waiting on a receive interrupt will never itself trigger the read that
+    /// would collect the input. Defaults to `false`: a backend that only ever
+    /// returns bytes the caller queued up front needs no poll, and arming one
+    /// would keep the engine's event queue permanently non-empty and so
+    /// disable its idealized fast-run path.
+    fn needs_rx_poll(&self) -> bool {
+        false
+    }
 }
 
 // ── Block Backend ───────────────────────────────────────────────────────────
