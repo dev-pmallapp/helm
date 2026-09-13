@@ -104,10 +104,31 @@ def parse_args():
                    help="Register comparison interval for compare mode")
     p.add_argument("--plugin", action="append", default=[],
                    help="Attach plugin (name or name:args)")
+    p.add_argument("--progress", choices=("auto", "always", "never"), default="auto",
+                   help="In-place progress line. 'auto' (default) suppresses it "
+                        "when the guest console is on a terminal, where it would "
+                        "overwrite guest output")
     return p.parse_args()
 
 
 CHUNK = 10_000_000
+
+
+def _progress_enabled(mode: str) -> bool:
+    """Whether to draw the in-place `\\r` progress line.
+
+    The guest console shares this terminal on stdout, and guest prompts do not
+    end in a newline -- so a `\\r` progress line on stderr lands on top of them
+    and silently erases them. "Please press Enter to activate this console."
+    disappearing is exactly this. Default to staying quiet whenever the console
+    is actually on a terminal; when output is redirected there is nothing to
+    clobber.
+    """
+    if mode == "always":
+        return True
+    if mode == "never":
+        return False
+    return not sys.stdout.isatty()
 
 
 def _make_sim(args, kernel):
@@ -147,6 +168,7 @@ def mode_run(args, kernel):
         parts = plugin_spec.split(":", 1)
         sim.add_plugin(parts[0], parts[1] if len(parts) > 1 else "")
 
+    show_progress = _progress_enabled(args.progress)
     tag = "jit" if args.jit else "interp"
     print(f"[l4re] {tag} kernel={kernel}  smp={args.smp}  max_insns={args.max_insns:,}",
           file=sys.stderr)
@@ -160,7 +182,7 @@ def mode_run(args, kernel):
         if stop != "quantum":
             break
         wall = time.monotonic() - t0
-        if wall > 2.0 and (args.max_insns - remaining) % (CHUNK * 5) == 0:
+        if show_progress and wall > 2.0 and (args.max_insns - remaining) % (CHUNK * 5) == 0:
             mips = sim.insn_count / wall / 1e6
             print(f"\r[l4re] {sim.insn_count/1e6:.0f}M insns  {wall:.0f}s  "
                   f"{mips:.0f} MIPS  PC={sim.pc:#x}",
@@ -168,13 +190,15 @@ def mode_run(args, kernel):
 
     wall = time.monotonic() - t0
     mips = sim.insn_count / wall / 1e6 if wall > 0.001 else 0
-    print(f"\n[l4re] done: {sim.insn_count:,} insns  {wall:.1f}s  {mips:.0f} MIPS  "
+    lead = "\n" if show_progress else ""
+    print(f"{lead}[l4re] done: {sim.insn_count:,} insns  {wall:.1f}s  {mips:.0f} MIPS  "
           f"PC={sim.pc:#x}", file=sys.stderr)
     sim.finish()
 
 
 def mode_compare(args, kernel):
     """JIT vs interpreter lockstep comparison."""
+    show_progress = _progress_enabled(args.progress)
     print(f"[l4re-cmp] kernel={kernel}  max_insns={args.max_insns:,}", file=sys.stderr)
 
     sim_i = _make_sim(args, kernel)
@@ -210,7 +234,7 @@ def mode_compare(args, kernel):
             break
 
         wall = time.monotonic() - t0
-        if wall > 2.0 and done % (interval * 10) == 0:
+        if show_progress and wall > 2.0 and done % (interval * 10) == 0:
             mips = done / wall / 1e6
             print(f"\r[l4re-cmp] {done/1e6:.0f}M  {wall:.0f}s  {mips:.0f} MIPS",
                   end="", file=sys.stderr, flush=True)
