@@ -89,7 +89,8 @@ fn run_to_exit(engine: &mut HelmEngine<VirtualTiming>, use_jit: bool) {
             StopReason::Exception(_)
             | StopReason::Exit { .. }
             | StopReason::Unsupported
-            | StopReason::Breakpoint => break,
+            | StopReason::Breakpoint
+            | StopReason::JitVerifyMismatch { .. } => break,
             StopReason::Quantum => {}
         }
     }

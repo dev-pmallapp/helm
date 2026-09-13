@@ -17,7 +17,7 @@ pub use events::{
     BranchEvent, BranchKind, CpuFaultEvent, CpuStepEvent, InsnClass, IrqEvent, JitBackendId,
     JitBlockCompileEvent, JitBlockContext, JitBlockExecuteEvent, JitCacheEvent, JitCacheOp,
     JitFallbackEvent, JitGuardExitEvent, JitTraceCompileEvent, JitTraceExecuteEvent,
-    JitVerifyEvent, JitVerifyMismatch, MemAccessEvent, MmioEvent, MmuAccessKind,
+    JitVerifyEvent, JitVerifyInsn, JitVerifyMismatch, MemAccessEvent, MmioEvent, MmuAccessKind,
     MmuTranslateEvent,
 };
 pub use probe::Probe;

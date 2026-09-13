@@ -329,10 +329,23 @@ impl HelmSystem {
         Ok(())
     }
 
+    /// Verify every cached JIT block against the interpreter.
+    ///
+    /// Each block that exits normally is re-run through the interpreter from
+    /// the same entry state and the architectural results compared. Mismatches
+    /// are logged (with the block disassembled) and delivered on the
+    /// `jit.verify` probe.
+    ///
+    /// By default the run continues afterwards with the JIT's result, so every
+    /// later mismatch is downstream noise. Pass `stop=True` to halt on the
+    /// first one: `run_jit()` then returns `"jit_verify_mismatch"` with the
+    /// simulator parked on the offending block.
     #[cfg(feature = "jit")]
-    fn set_jit_verify(&mut self, enable: bool) -> PyResult<()> {
+    #[pyo3(signature = (enable, stop=false))]
+    fn set_jit_verify(&mut self, enable: bool, stop: bool) -> PyResult<()> {
         let sim = self.require_sim()?;
         sim.set_jit_verify(enable);
+        sim.set_jit_verify_stop(enable && stop);
         Ok(())
     }
 
@@ -2039,7 +2052,8 @@ impl HelmSystem {
             helm_debug::RuntimeStopView::Exception(err) => {
                 let _ = out.set_item("message", err);
             }
-            helm_debug::RuntimeStopView::JitBreakpoint { pc } => {
+            helm_debug::RuntimeStopView::JitBreakpoint { pc }
+            | helm_debug::RuntimeStopView::JitVerifyMismatch { pc } => {
                 if let Some(pc) = pc {
                     let _ = out.set_item("pc", *pc);
                 }
@@ -2248,6 +2262,9 @@ impl HelmSystem {
             StopReason::Exception(e) => helm_debug::RuntimeStopView::Exception(e.to_string()),
             StopReason::Unsupported => helm_debug::RuntimeStopView::Unsupported,
             StopReason::Breakpoint => helm_debug::RuntimeStopView::JitBreakpoint { pc: None },
+            StopReason::JitVerifyMismatch { pc } => {
+                helm_debug::RuntimeStopView::JitVerifyMismatch { pc: Some(*pc) }
+            }
         }
     }
 

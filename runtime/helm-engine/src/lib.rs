@@ -454,6 +454,10 @@ pub enum StopReason {
     Unsupported,
     /// A JIT debug breakpoint was hit at the given PC.
     Breakpoint,
+    /// `jit-verify` found a block whose architectural result disagrees with
+    /// the interpreter, and `verify_stop` was set. `pc` is the block entry, so
+    /// the caller can decode exactly the block that miscompiled.
+    JitVerifyMismatch { pc: u64 },
 }
 
 // ── InstrumentedMem ──────────────────────────────────────────────────────────
@@ -3280,6 +3284,9 @@ impl helm_debug::GdbTarget for HelmSimGdbTarget<'_> {
                 StopReason::Quantum => continue,
                 StopReason::Exit { code } => return helm_debug::StopReason::Exited(code),
                 StopReason::Breakpoint => return helm_debug::StopReason::Breakpoint(sim.pc()),
+                StopReason::JitVerifyMismatch { .. } => {
+                    return helm_debug::StopReason::Breakpoint(sim.pc())
+                }
                 StopReason::Exception(_) => return helm_debug::StopReason::Signal(5),
                 StopReason::Unsupported => return helm_debug::StopReason::Signal(4),
             }

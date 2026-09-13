@@ -153,6 +153,11 @@ pub struct JitDebugController {
     /// When true, each JIT block is verified against the interpreter by
     /// snapshotting state, re-running via interpreter, and comparing.
     pub verify: bool,
+    /// When true, a verification mismatch stops the run instead of restoring
+    /// the JIT's (wrong) state and continuing. Without this every mismatch
+    /// after the first is downstream noise, and the simulator has moved on by
+    /// the time anyone looks at it.
+    pub verify_stop: bool,
     /// Cumulative guest instructions retired through the JIT path.
     /// Updated by `on_block_exit`.
     insns_retired: u64,
@@ -168,6 +173,7 @@ impl JitDebugController {
             trace_window: None,
             force_interpreter: false,
             verify: false,
+            verify_stop: false,
             insns_retired: 0,
             window_active: false,
         }
@@ -497,6 +503,23 @@ mod tests {
         ctrl.verify = true;
         assert!(ctrl.is_active());
         // verify does not change dispatch decision
+        assert_eq!(ctrl.on_block_entry(0x1000), DispatchDecision::Execute);
+    }
+
+    #[test]
+    fn verify_stop_is_independent_of_verify() {
+        let mut ctrl = JitDebugController::new();
+        assert!(!ctrl.verify_stop, "verify_stop defaults off");
+
+        // On its own `verify_stop` is inert: nothing verifies, so nothing can
+        // stop. It must not activate the controller by itself, or a caller who
+        // set only this flag would pay the debug-path cost for no checking.
+        ctrl.verify_stop = true;
+        assert!(!ctrl.is_active());
+        assert_eq!(ctrl.on_block_entry(0x1000), DispatchDecision::Execute);
+
+        ctrl.verify = true;
+        assert!(ctrl.is_active());
         assert_eq!(ctrl.on_block_entry(0x1000), DispatchDecision::Execute);
     }
 

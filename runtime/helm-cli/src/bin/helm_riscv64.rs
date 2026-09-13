@@ -75,6 +75,10 @@ fn main() {
                 eprintln!("helm-riscv64: breakpoint at pc={:#x}", sim.pc());
                 process::exit(0);
             }
+            StopReason::JitVerifyMismatch { pc } => {
+                eprintln!("helm-riscv64: jit-verify mismatch in block at pc={pc:#x}");
+                process::exit(1);
+            }
             StopReason::Unsupported => {
                 eprintln!(
                     "helm-riscv64: unsupported instruction at pc={:#x}",

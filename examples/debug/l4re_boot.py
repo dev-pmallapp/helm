@@ -100,6 +100,13 @@ def parse_args():
                    help="Boot exception level (default: auto)")
     p.add_argument("--jit", action="store_true",
                    help="Enable JIT (run mode)")
+    p.add_argument("--verify", action="store_true",
+                   help="Verify every JIT block against the interpreter "
+                        "(run mode, implies --jit). Mismatches are logged with "
+                        "the block disassembled; set RUST_LOG=warn to see them")
+    p.add_argument("--verify-stop", action="store_true",
+                   help="Stop on the first verification mismatch instead of "
+                        "continuing with the JIT's result (implies --verify)")
     p.add_argument("--checkpoint-interval", type=int, default=1_000_000,
                    help="Register comparison interval for compare mode")
     p.add_argument("--plugin", action="append", default=[],
@@ -162,8 +169,14 @@ def _diff(a: dict, b: dict) -> list[str]:
 def mode_run(args, kernel):
     """Normal execution."""
     sim = _make_sim(args, kernel)
-    if args.jit:
+    verify = args.verify or args.verify_stop
+    if args.jit or verify:
         sim.set_jit(True)
+        args.jit = True
+    if verify:
+        # Without --verify-stop the run carries on with the JIT's (wrong)
+        # state after a mismatch, so every later report is downstream noise.
+        sim.set_jit_verify(True, stop=args.verify_stop)
     for plugin_spec in args.plugin:
         parts = plugin_spec.split(":", 1)
         sim.add_plugin(parts[0], parts[1] if len(parts) > 1 else "")
@@ -179,6 +192,12 @@ def mode_run(args, kernel):
         n = min(CHUNK, remaining)
         stop = run_fn(n)
         remaining -= n
+        if stop == "jit_verify_mismatch":
+            print(f"\n[l4re] jit-verify mismatch; stopped on the offending "
+                  f"block at PC={sim.pc:#x} after {sim.insn_count:,} insns. "
+                  f"Run with RUST_LOG=warn to see the disassembly.",
+                  file=sys.stderr)
+            break
         if stop != "quantum":
             break
         wall = time.monotonic() - t0

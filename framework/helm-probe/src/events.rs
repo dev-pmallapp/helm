@@ -246,6 +246,25 @@ pub struct JitVerifyMismatch {
     pub interp_val: u64,
 }
 
+/// One decoded instruction from a block that failed verification.
+///
+/// A mismatch is only actionable once you know *which* instruction was
+/// miscompiled, and the fields the stencil lookup gates on (`sf`, the
+/// addressing flags, the shift) are what decide whether a given opcode gets a
+/// template or a reject. Carrying them here saves re-deriving the block by
+/// hand from a PC.
+#[derive(Debug, Clone)]
+pub struct JitVerifyInsn {
+    /// Guest PC of this instruction.
+    pub pc: u64,
+    /// Raw encoding, as fetched from guest memory.
+    pub raw: u32,
+    /// Decoder's opcode name (`Debug` of the ISA opcode enum).
+    pub opcode: String,
+    /// Operand width: `true` for the 64-bit (X) form.
+    pub sf: bool,
+}
+
 /// Emitted when JIT block verification detects a register mismatch.
 #[derive(Debug, Clone)]
 pub struct JitVerifyEvent {
@@ -257,4 +276,7 @@ pub struct JitVerifyEvent {
     pub backend: JitBackendId,
     /// All register mismatches found.
     pub mismatches: Vec<JitVerifyMismatch>,
+    /// The block as decoded, so the report can name the offending opcode.
+    /// Empty if the block could not be re-decoded (e.g. the guest unmapped it).
+    pub insns: Vec<JitVerifyInsn>,
 }

@@ -78,6 +78,9 @@ pub enum RuntimeStopView {
     Exception(String),
     Unsupported,
     JitBreakpoint { pc: Option<u64> },
+    /// A `jit-verify` run found a block whose result disagrees with the
+    /// interpreter, and `verify_stop` asked to halt on it.
+    JitVerifyMismatch { pc: Option<u64> },
     ErrorNotInstantiated,
 }
 
@@ -112,6 +115,7 @@ impl RuntimeStopView {
             Self::Exception(err) => format!("exception:{err}"),
             Self::Unsupported => "unsupported".to_string(),
             Self::JitBreakpoint { .. } => "breakpoint".to_string(),
+            Self::JitVerifyMismatch { .. } => "jit_verify_mismatch".to_string(),
             Self::ErrorNotInstantiated => "error:not_instantiated".to_string(),
         }
     }
@@ -123,6 +127,7 @@ impl RuntimeStopView {
             Self::Exception(_) => "exception",
             Self::Unsupported => "unsupported",
             Self::JitBreakpoint { .. } => "jit_breakpoint",
+            Self::JitVerifyMismatch { .. } => "jit_verify_mismatch",
             Self::ErrorNotInstantiated => "error_not_instantiated",
         }
     }
