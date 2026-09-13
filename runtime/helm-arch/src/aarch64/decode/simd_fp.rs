@@ -32,25 +32,42 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
     // SIMD three-same: bits[28:24]=01110, bit21=1, bit10=1
     if bits(raw, 28, 24) == 0b01110 && bit(raw, 21) == 1 && bit(raw, 10) == 1 {
         let opcode5 = bits(raw, 15, 11);
+        let size = bits(raw, 23, 22);
         i.opcode = match (u, opcode5) {
-            (0, 0b10000) => Opcode::SimdAdd,
-            (1, 0b10000) => Opcode::SimdSub,
-            (0, 0b10011) => Opcode::SimdMul,
-            (0, 0b00011) => Opcode::SimdAnd,
-            (0, 0b00111) => Opcode::SimdOrr,
-            (1, 0b00011) => Opcode::SimdEor,
-            (1, 0b00111) => Opcode::SimdBsl,
+            // opcode 0b00011 is the bitwise group: `size` acts as an opcode
+            // extension rather than an element width.
+            (0, 0b00011) => match size {
+                0b00 => Opcode::SimdAnd,
+                0b01 => Opcode::SimdBic,
+                0b10 => Opcode::SimdOrr,
+                _ => Opcode::SimdOrn,
+            },
+            (1, 0b00011) => match size {
+                0b00 => Opcode::SimdEor,
+                0b01 => Opcode::SimdBsl,
+                0b10 => Opcode::SimdBit,
+                _ => Opcode::SimdBif,
+            },
+            (0, 0b00110) => Opcode::SimdCmgt,
+            (1, 0b00110) => Opcode::SimdCmhi,
+            (0, 0b00111) => Opcode::SimdCmge,
+            (1, 0b00111) => Opcode::SimdCmhs,
+            (0, 0b01000) => Opcode::SimdSshl,
+            (1, 0b01000) => Opcode::SimdUshl,
             (0, 0b01100) => Opcode::SimdSmax,
             (1, 0b01100) => Opcode::SimdUmax,
             (0, 0b01101) => Opcode::SimdSmin,
             (1, 0b01101) => Opcode::SimdUmin,
+            (0, 0b10000) => Opcode::SimdAdd,
+            (1, 0b10000) => Opcode::SimdSub,
             (0, 0b10001) => Opcode::SimdCmtst,
             (1, 0b10001) => Opcode::SimdCmeq,
-            (0, 0b00110) => Opcode::SimdCmgt,
-            (1, 0b00110) => Opcode::SimdCmge,
-            (0, 0b01000) => Opcode::SimdAddp,
+            (0, 0b10011) => Opcode::SimdMul,
             (0, 0b10100) => Opcode::SimdSmaxp,
             (1, 0b10100) => Opcode::SimdUmaxp,
+            (0, 0b10101) => Opcode::SimdSminp,
+            (1, 0b10101) => Opcode::SimdUminp,
+            (0, 0b10111) => Opcode::SimdAddp,
             _ => Opcode::SimdOther,
         };
         return;
@@ -119,28 +136,42 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // SIMD modified immediate (MOVI/MVNI/ORR/BIC immediate).
-    if bits(raw, 28, 24) == 0b01111 {
+    // SIMD modified immediate (MOVI/MVNI/ORR/BIC immediate): bits[28:19] must
+    // be 0b0111100000. The `bits[23:19] == 0` half of that test is what keeps
+    // this group from swallowing SIMD shift-by-immediate below, which shares
+    // bits[28:24] = 0b01111 and is told apart by a non-zero `immh`.
+    if bits(raw, 28, 24) == 0b01111 && bits(raw, 23, 19) == 0 {
         let abc = bits(raw, 18, 16);
         let cmode = bits(raw, 15, 12);
         let defgh = bits(raw, 9, 5);
+        let op = bit(raw, 29);
         i.imm = ((abc << 5) | defgh) as i64;
+        // cmode[0] == 1 with cmode[3:1] != 0b11x selects the ORR/BIC immediate
+        // forms; `op` then picks between them. Everything else is MOVI/MVNI,
+        // which `SimdMovi` expands via AdvSIMDExpandImm using `op`.
         i.opcode = if (cmode & 1) == 1 && cmode < 12 {
-            Opcode::SimdOrrImm
+            if op == 1 {
+                Opcode::SimdBicImm
+            } else {
+                Opcode::SimdOrrImm
+            }
         } else {
             Opcode::SimdMovi
         };
         return;
     }
 
-    // SIMD shift by immediate
-    if bits(raw, 28, 23) == 0b011110 {
+    // SIMD shift by immediate: bits[28:23] = 0b011110 with immh (bits[22:19])
+    // non-zero. `imm` carries the raw immh:immb pair; the executor derives the
+    // element width and shift amount from it.
+    if bits(raw, 28, 23) == 0b011110 && bits(raw, 22, 19) != 0 {
         let opcode5 = bits(raw, 15, 11);
         i.imm = bits(raw, 22, 16) as i64;
         i.opcode = match (u, opcode5) {
             (0, 0b00000) => Opcode::SimdSshr,
             (1, 0b00000) => Opcode::SimdUshr,
             (0, 0b01010) => Opcode::SimdShl,
+            (0, 0b10000) => Opcode::SimdShrn,
             _ => Opcode::SimdOther,
         };
         return;

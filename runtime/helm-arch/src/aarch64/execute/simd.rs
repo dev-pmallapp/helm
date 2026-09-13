@@ -68,6 +68,43 @@ fn expand_asimd_modified_imm(imm8: u32, cmode: u32, op: bool) -> u64 {
     dup32_to_64(imm)
 }
 
+/// All-ones mask for a lane of `bits` bits (`bits` is always 8..=64 here).
+#[inline]
+fn lane_mask(bits: u32) -> u128 {
+    (1u128 << bits) - 1
+}
+
+/// Right-shift one lane, saturating the shift amount at the lane width so an
+/// arithmetic shift still smears the sign bit and a logical one yields zero.
+#[inline]
+fn shift_right_lane(elem: u128, ebits: u32, amount: u32, signed: bool) -> u128 {
+    let n = amount.min(ebits - 1);
+    if signed {
+        let sign_extended = ((elem << (128 - ebits)) as i128) >> (128 - ebits);
+        ((sign_extended >> n) as u128) & lane_mask(ebits)
+    } else if amount >= ebits {
+        0
+    } else {
+        elem >> n
+    }
+}
+
+/// Decode an AdvSIMD shift-by-immediate `immh:immb` field into the element
+/// width and the raw `immh:immb` value, per the ARM `immh` table. `immh == 0`
+/// is the modified-immediate encoding and never reaches here.
+#[inline]
+fn asimd_shift_esize(immhb: u32) -> Option<(u32, u32)> {
+    let immh = immhb >> 3;
+    let ebits = match immh {
+        0b0001 => 8,
+        0b0010 | 0b0011 => 16,
+        0b0100..=0b0111 => 32,
+        0b1000..=0b1111 => 64,
+        _ => return None,
+    };
+    Some((ebits, immhb))
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn exec_simd(
     insn: &Instruction,
@@ -404,6 +441,191 @@ pub fn exec_simd(
                 a.v[insn.rd as usize] &= (1u128 << 64) - 1;
             }
         }
+        SimdOrn => {
+            a.v[insn.rd as usize] = a.v[insn.rn as usize] | !a.v[insn.rm as usize];
+            if !insn.sf {
+                a.v[insn.rd as usize] &= (1u128 << 64) - 1;
+            }
+        }
+
+        // ── SIMD BSL/BIT/BIF (bitwise select / insert) ──────────────────
+        // All three are `Vd = (a & mask) | (b & !mask)` with different
+        // roles for Vd/Vn/Vm:
+        //   BSL: Vd is the mask, selecting between Vn (true) and Vm (false)
+        //   BIT: insert Vn into Vd where Vm is set
+        //   BIF: insert Vn into Vd where Vm is clear
+        // glibc's AArch64 strchr/strrchr family leans on BIT to fold a
+        // "match" and a "NUL" comparison into one syndrome vector.
+        SimdBsl | SimdBit | SimdBif => {
+            let vd = a.v[insn.rd as usize];
+            let vn = a.v[insn.rn as usize];
+            let vm = a.v[insn.rm as usize];
+            let mut result = match insn.opcode {
+                SimdBsl => (vn & vd) | (vm & !vd),
+                SimdBit => (vn & vm) | (vd & !vm),
+                _ => (vn & !vm) | (vd & vm),
+            };
+            if !insn.sf {
+                result &= (1u128 << 64) - 1;
+            }
+            a.v[insn.rd as usize] = result;
+        }
+
+        // ── SIMD ORR/BIC (vector, immediate) ────────────────────────────
+        // Read-modify-write of Vd with the AdvSIMDExpandImm constant. Note
+        // that unlike MOVI/MVNI the immediate is *never* inverted by `op`
+        // here — `op` already selected ORR vs BIC at decode time — so the
+        // expansion is always done with op=false and BIC complements the
+        // mask itself.
+        SimdOrrImm | SimdBicImm => {
+            let cmode = ((insn.raw >> 12) & 0xF) as u32;
+            let imm64 = expand_asimd_modified_imm(insn.imm as u32, cmode, false) as u128;
+            let imm = imm64 | (imm64 << 64);
+            let vd = a.v[insn.rd as usize];
+            let mut result = if matches!(insn.opcode, SimdOrrImm) {
+                vd | imm
+            } else {
+                vd & !imm
+            };
+            if !insn.sf {
+                result &= (1u128 << 64) - 1;
+            }
+            a.v[insn.rd as usize] = result;
+        }
+
+        // ── SIMD CMTST (bitwise test, lane-wise) ────────────────────────
+        SimdCmtst => {
+            let vn = a.v[insn.rn as usize];
+            let vm = a.v[insn.rm as usize];
+            let ebits = 8u32 << insn.size;
+            let lanes = (if insn.sf { 128 } else { 64 }) / ebits;
+            let emask = lane_mask(ebits);
+            let mut result = 0u128;
+            for lane in 0..lanes {
+                let shift = lane * ebits;
+                if ((vn >> shift) & emask) & ((vm >> shift) & emask) != 0 {
+                    result |= emask << shift;
+                }
+            }
+            a.v[insn.rd as usize] = result;
+        }
+
+        // ── SIMD ADDP (pairwise add) ────────────────────────────────────
+        SimdAddp => {
+            let vn = a.v[insn.rn as usize];
+            let vm = a.v[insn.rm as usize];
+            let ebits = 8u32 << insn.size;
+            let lanes = (if insn.sf { 128 } else { 64 }) / ebits;
+            let emask = lane_mask(ebits);
+            // Concatenate Vm:Vn, then sum adjacent pairs into Vd.
+            let mut result = 0u128;
+            for lane in 0..lanes {
+                let (src, idx) = if lane < lanes / 2 {
+                    (vn, lane * 2)
+                } else {
+                    (vm, (lane - lanes / 2) * 2)
+                };
+                let lo = (src >> (idx * ebits)) & emask;
+                let hi = (src >> ((idx + 1) * ebits)) & emask;
+                result |= (lo.wrapping_add(hi) & emask) << (lane * ebits);
+            }
+            a.v[insn.rd as usize] = result;
+        }
+
+        // ── SIMD SSHL/USHL (shift left by signed register amount) ───────
+        // The shift amount is the *signed byte* in the low bits of each Vm
+        // lane; a negative amount shifts right instead.
+        SimdSshl | SimdUshl => {
+            let vn = a.v[insn.rn as usize];
+            let vm = a.v[insn.rm as usize];
+            let ebits = 8u32 << insn.size;
+            let lanes = (if insn.sf { 128 } else { 64 }) / ebits;
+            let emask = lane_mask(ebits);
+            let signed = matches!(insn.opcode, SimdSshl);
+            let mut result = 0u128;
+            for lane in 0..lanes {
+                let shift = lane * ebits;
+                let elem = (vn >> shift) & emask;
+                let amount = (((vm >> shift) & 0xFF) as u8) as i8;
+                let out = if amount >= 0 {
+                    let n = amount as u32;
+                    if n >= ebits {
+                        0
+                    } else {
+                        (elem << n) & emask
+                    }
+                } else {
+                    let n = (-(amount as i32)) as u32;
+                    shift_right_lane(elem, ebits, n, signed)
+                };
+                result |= (out & emask) << shift;
+            }
+            a.v[insn.rd as usize] = result;
+        }
+
+        // ── SIMD SSHR/USHR/SHL (shift by immediate) ─────────────────────
+        SimdSshr | SimdUshr | SimdShl => {
+            let vn = a.v[insn.rn as usize];
+            let Some((ebits, immhb)) = asimd_shift_esize(insn.imm as u32) else {
+                return Err(illegal_instruction(insn));
+            };
+            let lanes = (if insn.sf { 128 } else { 64 }) / ebits;
+            let emask = lane_mask(ebits);
+            let is_left = matches!(insn.opcode, SimdShl);
+            // Left shifts encode `shift = immhb - esize`; right shifts encode
+            // `shift = 2 * esize - immhb`.
+            let amount = if is_left {
+                immhb - ebits
+            } else {
+                2 * ebits - immhb
+            };
+            let signed = matches!(insn.opcode, SimdSshr);
+            let mut result = 0u128;
+            for lane in 0..lanes {
+                let shift = lane * ebits;
+                let elem = (vn >> shift) & emask;
+                let out = if is_left {
+                    (elem << amount) & emask
+                } else {
+                    shift_right_lane(elem, ebits, amount, signed)
+                };
+                result |= (out & emask) << shift;
+            }
+            a.v[insn.rd as usize] = result;
+        }
+
+        // ── SIMD SHRN/SHRN2 (shift right narrow) ────────────────────────
+        // Halves each source lane's width after a right shift. glibc packs a
+        // 16-byte comparison result into a 4-bit-per-byte syndrome with
+        // `shrn Vd.8b, Vn.8h, #4`, so getting this wrong silently corrupts
+        // every optimised string routine.
+        SimdShrn => {
+            let vn = a.v[insn.rn as usize];
+            // `immh:immb` here describes the *destination* (narrow) width.
+            let Some((dst_bits, immhb)) = asimd_shift_esize(insn.imm as u32) else {
+                return Err(illegal_instruction(insn));
+            };
+            if dst_bits > 32 {
+                return Err(illegal_instruction(insn));
+            }
+            let src_bits = dst_bits * 2;
+            let amount = 2 * dst_bits - immhb;
+            let lanes = 64 / dst_bits;
+            let dst_mask = lane_mask(dst_bits);
+            let src_mask = lane_mask(src_bits);
+            let mut narrowed = 0u128;
+            for lane in 0..lanes {
+                let elem = (vn >> (lane * src_bits)) & src_mask;
+                narrowed |= ((elem >> amount) & dst_mask) << (lane * dst_bits);
+            }
+            // Q=0 writes the low half and zeroes the top; Q=1 (SHRN2) keeps
+            // the existing low half and writes the upper half.
+            a.v[insn.rd as usize] = if insn.sf {
+                (a.v[insn.rd as usize] & lane_mask(64)) | (narrowed << 64)
+            } else {
+                narrowed
+            };
+        }
 
         // ── SIMD EXT (vector extract) ───────────────────────────────────
         // EXT Vd.T, Vn.T, Vm.T, #index — concatenate Vm:Vn (Vn low, Vm high)
@@ -470,43 +692,8 @@ pub fn exec_simd(
             a.v[insn.rd as usize] = result;
         }
 
-        // ── SIMD USHR (unsigned shift right by immediate) ────────────────
-        SimdUshr => {
-            // insn.imm encodes immh:immb; shift = esize - (immh:immb - esize)
-            // For V.2D (size=11): esize=64, shift = 128 - imm (where imm = immh:immb)
-            let imm = insn.imm as u32;
-            // Determine element size from immh field (bits[22:19] of original imm)
-            let immh = (imm >> 3) & 0xF;
-            let (esize, emask, shift_amt) = if immh >= 8 {
-                let s = 128 - imm;
-                (64usize, 0xFFFF_FFFF_FFFF_FFFFu128, s as usize)
-            } else if immh >= 4 {
-                let s = 64 - imm;
-                (32, 0xFFFF_FFFFu128, s as usize)
-            } else if immh >= 2 {
-                let s = 32 - imm;
-                (16, 0xFFFFu128, s as usize)
-            } else {
-                let s = 16 - imm;
-                (8, 0xFFu128, s as usize)
-            };
-            let vn = a.v[insn.rn as usize];
-            let lanes = if insn.sf { 128 / esize } else { 64 / esize };
-            let mut result = 0u128;
-            for lane in 0..lanes {
-                let e = (vn >> (lane * esize)) & emask;
-                let shifted = if shift_amt >= esize {
-                    0
-                } else {
-                    e >> shift_amt
-                };
-                result |= (shifted & emask) << (lane * esize);
-            }
-            a.v[insn.rd as usize] = result;
-        }
-
         // ── Pairwise maximum: UMAXP / SMAXP ─────────────────────────────
-        SimdUmaxp | SimdSmaxp => {
+        SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp => {
             let bytes = if insn.sf { 16usize } else { 8 };
             let esize = 1usize << insn.size; // element size in bytes
             let ebits = esize * 8;
@@ -518,33 +705,32 @@ pub fn exec_simd(
             let pairs_per_src = bytes / esize / 2;
             let vn = a.v[insn.rn as usize];
             let vm = a.v[insn.rm as usize];
-            let signed = insn.opcode == SimdSmaxp;
+            let signed = matches!(insn.opcode, SimdSmaxp | SimdSminp);
+            let want_min = matches!(insn.opcode, SimdUminp | SimdSminp);
             let mut result = 0u128;
 
-            // Lower half of result: pairwise max from Vn
-            // Upper half of result: pairwise max from Vm
+            // Lower half of result: pairwise reduction of Vn
+            // Upper half of result: pairwise reduction of Vm
             for (src, base_lane) in [(vn, 0usize), (vm, pairs_per_src)] {
                 for pair in 0..pairs_per_src {
                     let s0 = (src >> ((pair * 2) * ebits)) & emask;
                     let s1 = (src >> ((pair * 2 + 1) * ebits)) & emask;
-                    let max_val = if signed {
+                    let picked = if signed {
                         // Sign-extend for comparison
                         let sign_bit = 1u128 << (ebits - 1);
                         let a_s = (s0 ^ sign_bit).wrapping_sub(sign_bit);
                         let b_s = (s1 ^ sign_bit).wrapping_sub(sign_bit);
-                        if (a_s as i128) >= (b_s as i128) {
+                        if ((a_s as i128) >= (b_s as i128)) != want_min {
                             s0
                         } else {
                             s1
                         }
+                    } else if (s0 >= s1) != want_min {
+                        s0
                     } else {
-                        if s0 >= s1 {
-                            s0
-                        } else {
-                            s1
-                        }
+                        s1
                     };
-                    result |= (max_val & emask) << ((base_lane + pair) * ebits);
+                    result |= (picked & emask) << ((base_lane + pair) * ebits);
                 }
             }
 
@@ -582,6 +768,54 @@ pub fn exec_simd(
         }
 
         // ── LD1/ST1 single structure (element) ──────────────────────────
+        // ── LD1/ST1 (multiple structures) ───────────────────────────────
+        // A contiguous transfer of 1..4 whole registers — no de-interleaving,
+        // so it is just `regs * datasize` bytes in register order. Optimised
+        // libc string routines open with `ld1 {v.16b}, [x]`, so a stubbed
+        // version here silently feeds them zeroes.
+        SimdLd1 | SimdSt1 if insn.imm & (1 << 16) != 0 => {
+            let regs = ((insn.imm >> 8) & 0xF) as usize;
+            let post_index = insn.imm & (1 << 17) != 0;
+            let bytes_per_reg: u64 = if insn.sf { 16 } else { 8 };
+            let base = a.read_xsp(insn.rn);
+            let is_load = matches!(insn.opcode, SimdLd1);
+
+            for r in 0..regs {
+                // Register numbers wrap at 32 (LD1 {V31.16B, V0.16B} is legal).
+                let vreg = (insn.rd as usize + r) % 32;
+                let addr = base.wrapping_add(r as u64 * bytes_per_reg);
+                for half in 0..(bytes_per_reg / 8) {
+                    let a8 = addr.wrapping_add(half * 8);
+                    if is_load {
+                        let val = mem
+                            .read(a8, 8, AccessType::Load)
+                            .map_err(|_| HartException::LoadAccessFault { addr: a8 })?;
+                        let shift = half * 64;
+                        let mask = !(0xFFFF_FFFF_FFFF_FFFFu128 << shift);
+                        a.v[vreg] = (a.v[vreg] & mask) | ((val as u128) << shift);
+                    } else {
+                        let val = (a.v[vreg] >> (half * 64)) as u64;
+                        mem.write(a8, 8, val, AccessType::Store)
+                            .map_err(|_| HartException::StoreAccessFault { addr: a8 })?;
+                    }
+                }
+                // Q=0 transfers only the low 8 bytes; the rest of the register
+                // is zeroed on a load.
+                if is_load && !insn.sf {
+                    a.v[vreg] &= (1u128 << 64) - 1;
+                }
+            }
+
+            if post_index {
+                // Rm == 31 means "immediate": the number of bytes transferred.
+                let step = if insn.rm == 31 {
+                    regs as u64 * bytes_per_reg
+                } else {
+                    a.read_x(insn.rm)
+                };
+                a.write_xsp(insn.rn, base.wrapping_add(step));
+            }
+        }
         SimdLd1 => {
             let esize_log2 = ((insn.imm >> 8) & 0xF) as u32;
             let index = ((insn.imm >> 4) & 0xF) as u32;
@@ -620,15 +854,13 @@ pub fn exec_simd(
         }
 
         // ── Catch-all SIMD — silently skip unimplemented ─────────────────
-        SimdOther | FcvtzsVec | FcvtzuVec | SimdMvni | SimdFmov | SimdCmtst | SimdAddp
-        | SimdAddv | SimdSshl | SimdUshl | SimdSshr | SimdShl | SimdTbl | SimdTbx | SimdZip1
-        | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdRev64
+        SimdOther | FcvtzsVec | FcvtzuVec | SimdMvni | SimdFmov | SimdAddv | SimdTbl | SimdTbx
+        | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdRev64
         | SimdRev32 | SimdRev16 | SimdCnt | SimdClz | SimdSxtl | SimdUxtl | SimdSmin | SimdUmin
         | SimdSmax | SimdUmax | SimdFadd | SimdFsub | SimdFmul | SimdFdiv | SimdFabs | SimdFneg
         | SimdFsqrt | SimdFcmeq | SimdFcmgt | SimdFcmge | SimdFcvtzs | SimdFcvtzu | SimdScvtf
         | SimdUcvtf | SimdFrintm | SimdFrintn | SimdFrintp | SimdFrintz | SimdLd2 | SimdSt2
-        | SimdLd3 | SimdSt3 | SimdLd4 | SimdSt4 | SimdLd1r | SimdBif | SimdBit | SimdBsl
-        | SimdOrrImm => {
+        | SimdLd3 | SimdSt3 | SimdLd4 | SimdSt4 | SimdLd1r => {
             return Err(HartException::IllegalInstruction {
                 pc: a.pc,
                 raw: insn.raw,

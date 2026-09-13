@@ -272,16 +272,46 @@ fn decode_ldst_simd_struct(raw: u32, i: &mut Instruction) {
     let s = bit(raw, 12);
     let sz = bits(raw, 11, 10);
 
-    // bits[29:24] sub-group:
-    //   0_01100 → multiple, no post-index
-    //   0_01101 → single, no post-index
-    //   0_11100 → multiple, post-index
-    //   0_11101 → single, post-index
-    let bits_29_24 = bits(raw, 29, 24);
-    let is_single_elem = (bits_29_24 & 1) != 0;
+    // bits[29:23] sub-group:
+    //   0011000 → multiple, no post-index   0011001 → multiple, post-index
+    //   0011010 → single,   no post-index   0011011 → single,   post-index
+    // so bit24 selects single- vs multiple-structure and bit23 selects
+    // post-indexing.
+    let is_single_elem = bit(raw, 24) != 0;
 
     if !is_single_elem {
-        // Multiple-structure form: existing stub opcodes.
+        // Multiple-structure form: `bits[15:12]` picks both the structure kind
+        // and, for LD1/ST1, how many consecutive registers are transferred.
+        // LD1/ST1 are plain contiguous transfers (no de-interleaving); the
+        // LD2/LD3/LD4 family does interleave and is not implemented, so it gets
+        // its own opcodes rather than masquerading as LD1.
+        let regs = match bits(raw, 15, 12) {
+            0b0111 => 1,
+            0b1010 => 2,
+            0b0110 => 3,
+            0b0010 => 4,
+            other => {
+                i.opcode = match (other, l != 0) {
+                    (0b1000, true) => Opcode::SimdLd2,
+                    (0b1000, false) => Opcode::SimdSt2,
+                    (0b0100, true) => Opcode::SimdLd3,
+                    (0b0100, false) => Opcode::SimdSt3,
+                    (0b0000, true) => Opcode::SimdLd4,
+                    (0b0000, false) => Opcode::SimdSt4,
+                    _ => Opcode::SimdOther,
+                };
+                return;
+            }
+        };
+        i.sf = q != 0;
+        i.rn = bits(raw, 9, 5);
+        i.rd = bits(raw, 4, 0);
+        i.rm = bits(raw, 20, 16);
+        // `imm` bit 16 marks the multiple-structure form (so the executor can
+        // tell it from the single-element encoding, which uses bits [11:4]),
+        // bit 17 marks post-indexing, and bits [11:8] carry the register count.
+        let post_index = bit(raw, 23) != 0;
+        i.imm = (1 << 16) | (i64::from(post_index) << 17) | ((regs as i64) << 8);
         i.opcode = if l != 0 {
             Opcode::SimdLd1
         } else {

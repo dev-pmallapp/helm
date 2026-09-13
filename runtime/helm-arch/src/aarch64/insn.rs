@@ -7,7 +7,7 @@
 /// Top-level instruction kind after decoding.
 ///
 /// `repr(u16)` enables O(1) dispatch-table indexing in the interpreter hot loop.
-/// The table is indexed by `opcode as u16`. 304 variants fit comfortably in u16.
+/// The table is indexed by `opcode as u16`. 324 variants fit comfortably in u16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Opcode {
@@ -256,10 +256,12 @@ pub enum Opcode {
     SimdOrr,
     SimdEor,
     SimdBic,
+    SimdOrn,
     SimdBif,
     SimdBit,
     SimdBsl,
     SimdOrrImm,
+    SimdBicImm,
     SimdNot,
     SimdNeg,
     SimdAbs,
@@ -277,6 +279,8 @@ pub enum Opcode {
     SimdAddp,
     SimdUmaxp, // UMAXP (unsigned maximum pairwise)
     SimdSmaxp, // SMAXP (signed maximum pairwise)
+    SimdUminp, // UMINP (unsigned minimum pairwise)
+    SimdSminp, // SMINP (signed minimum pairwise)
     SimdAddv,
     SimdUmaxv,
     SimdUminv,
@@ -285,6 +289,7 @@ pub enum Opcode {
     SimdSshr,
     SimdUshr,
     SimdShl,
+    SimdShrn,
     SimdTbl,
     SimdTbx,
     SimdZip1,

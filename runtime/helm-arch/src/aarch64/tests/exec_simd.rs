@@ -3,7 +3,7 @@
 //! Covers: CCMP immediate, SIMD Q/D register loads/stores, FMOV GPR<->FP,
 //! vector EOR/CMEQ/INS/UMOV/MOVI/CMLT/ADD/DUP, string-processing patterns.
 #![allow(dead_code)]
-use super::harness::{cpu_with_code, step, CODE_BASE};
+use super::harness::{cpu_with_code, step, CODE_BASE, DATA_BASE};
 
 const BASE: u64 = CODE_BASE;
 
@@ -582,4 +582,459 @@ fn ext_same_register_rotates() {
     a.v[31] = VN;
     step(&mut a, &mut m).unwrap();
     assert_eq!(a.v[31], (VN << 64) | (VN >> 64));
+}
+
+// -- glibc strrchr: the /sbin/init "applet not found" regression --------------
+//
+// busybox resolves its applet from `bb_basename(argv[0])`, which is a bare
+// `strrchr(name, '/')`. glibc's AArch64 strrchr builds a 4-bit-per-byte
+// syndrome out of `cmeq`/`bit`/`shrn`, so a single mis-decoded lane op makes it
+// return NULL for every path. That is what made L4Linux's PID 1 print
+// "/sbin/init: applet not found" (rather than "init: ...") and exit 127.
+//
+// The body below is the real glibc routine lifted verbatim from the busybox in
+// the L4Linux ramdisk (0x401404..0x4014ac); the layout is preserved so the
+// relative branches stay correct.
+#[rustfmt::skip]
+const GLIBC_STRRCHR: &[u32] = &[
+    0x927C_EC02, // and   x2, x0, #0xfffffffffffffff0
+    0x4E01_0C20, // dup   v0.16b, w1
+    0x4F01_E664, // movi  v4.16b, #0x33
+    0x4C40_7041, // ld1   { v1.16b }, [x2]
+    0x4E20_9822, // cmeq  v2.16b, v1.16b, #0
+    0x6E20_8C23, // cmeq  v3.16b, v1.16b, v0.16b
+    0x6EA4_1C62, // bit   v2.16b, v3.16b, v4.16b
+    0x0F0C_8445, // shrn  v5.8b, v2.8h, #4
+    0xD37E_F404, // lsl   x4, x0, #2
+    0x9E66_00A3, // fmov  x3, d5
+    0x9AC4_2463, // lsr   x3, x3, x4
+    0x9AC4_2063, // lsl   x3, x3, x4
+    0xF202_E465, // ands  x5, x3, #0xcccccccccccccccc
+    0x5400_02C1, // b.ne  +0x58                        (match/NUL in first chunk)
+    0xB500_03E3, // cbnz  x3, +0x7c
+    0x3DC0_0441, // ldr   q1, [x2, #0x10]
+    0x6E20_8C23, // cmeq  v3.16b, v1.16b, v0.16b
+    0x6E21_3C62, // cmhs  v2.16b, v3.16b, v1.16b
+    0x6E22_A445, // umaxp v5.16b, v2.16b, v2.16b
+    0x9E66_00A3, // fmov  x3, d5
+    0xB500_0103, // cbnz  x3, +0x20
+    0x3CC2_0C41, // ldr   q1, [x2, #0x20]!
+    0x6E20_8C23, // cmeq  v3.16b, v1.16b, v0.16b
+    0x6E21_3C62, // cmhs  v2.16b, v3.16b, v1.16b
+    0x6E22_A445, // umaxp v5.16b, v2.16b, v2.16b
+    0x9E66_00A3, // fmov  x3, d5
+    0xB4FF_FEA3, // cbz   x3, -0x30
+    0xD100_4042, // sub   x2, x2, #0x10
+    0x9100_4042, // add   x2, x2, #0x10
+    0x4E20_9822, // cmeq  v2.16b, v1.16b, #0
+    0x6EA4_1C62, // bit   v2.16b, v3.16b, v4.16b
+    0x0F0C_8445, // shrn  v5.8b, v2.8h, #4
+    0x9E66_00A3, // fmov  x3, d5
+    0xF202_E465, // ands  x5, x3, #0xcccccccccccccccc
+    0x5400_0160, // b.eq  +0x2c
+    0xD100_04A5, // sub   x5, x5, #1
+    0x9200_E466, // and   x6, x3, #0x3333333333333333
+    0xEA05_00C6, // ands  x6, x6, x5
+    0x9100_3C40, // add   x0, x2, #0xf
+    0xDAC0_10C3, // clz   x3, x6
+    0xCB43_0800, // sub   x0, x0, x3, lsr #2
+    0x9A9F_1000, // csel  x0, x0, xzr, ne
+    0xD65F_03C0, // ret
+];
+
+/// Run the real glibc `strrchr` over `s` placed at `addr`, returning x0.
+fn run_strrchr(s: &str, c: u8, addr: u64) -> u64 {
+    let (mut a, mut m) = cpu_with_code(GLIBC_STRRCHR);
+    let mut bytes = s.as_bytes().to_vec();
+    bytes.push(0);
+    m.load(addr, &bytes);
+    a.x[0] = addr;
+    a.x[1] = u64::from(c);
+
+    // `ret` is the terminator; bail out if the routine runs away.
+    for _ in 0..200 {
+        if a.pc == CODE_BASE + (GLIBC_STRRCHR.len() as u64 - 1) * 4 {
+            return a.x[0];
+        }
+        step(&mut a, &mut m).expect("strrchr body must not fault");
+    }
+    panic!("glibc strrchr did not reach `ret` within 200 steps");
+}
+
+#[test]
+fn glibc_strrchr_finds_last_slash_in_sbin_init() {
+    // The exact call busybox makes: bb_basename("/sbin/init").
+    let addr = DATA_BASE + 3;
+    let got = run_strrchr("/sbin/init", b'/', addr);
+    assert_eq!(
+        got,
+        addr + 5,
+        "strrchr(\"/sbin/init\", '/') must point at the slash before \"init\", \
+         so that basename() yields \"init\" and busybox finds its applet"
+    );
+}
+
+#[test]
+fn glibc_strrchr_returns_null_when_absent() {
+    let addr = DATA_BASE + 3;
+    assert_eq!(
+        run_strrchr("init", b'/', addr),
+        0,
+        "strrchr must return NULL when the character never occurs"
+    );
+}
+
+#[test]
+fn glibc_strrchr_matches_first_byte() {
+    let addr = DATA_BASE + 3;
+    assert_eq!(run_strrchr("/init", b'/', addr), addr);
+}
+
+// -- AdvSIMD three-same: bitwise group (opcode 0b00011, size = opcode ext) ----
+//
+// AND/BIC/ORR/ORN and EOR/BSL/BIT/BIF all share opcode 0b00011 and are told
+// apart only by `size`, so a decoder that ignores `size` collapses each group
+// onto its first member.
+
+const LOG_A: u128 = 0x0F0F_0F0F_0F0F_0F0F_FFFF_0000_1234_5678;
+const LOG_B: u128 = 0x00FF_00FF_00FF_00FF_0F0F_F0F0_AAAA_5555;
+const LOG_D: u128 = 0xDEAD_BEEF_CAFE_BABE_0123_4567_89AB_CDEF;
+
+fn logical_op(raw: u32) -> u128 {
+    let (mut a, mut m) = cpu_with_code(&[raw]);
+    a.v[0] = LOG_D;
+    a.v[1] = LOG_A;
+    a.v[2] = LOG_B;
+    step(&mut a, &mut m).unwrap();
+    a.v[0]
+}
+
+#[test]
+fn three_same_bitwise_group_honours_size_field() {
+    assert_eq!(logical_op(0x4E22_1C20), LOG_A & LOG_B, "AND (size=00)");
+    assert_eq!(logical_op(0x4E62_1C20), LOG_A & !LOG_B, "BIC (size=01)");
+    assert_eq!(logical_op(0x4EA2_1C20), LOG_A | LOG_B, "ORR (size=10)");
+    assert_eq!(logical_op(0x4EE2_1C20), LOG_A | !LOG_B, "ORN (size=11)");
+    assert_eq!(logical_op(0x6E22_1C20), LOG_A ^ LOG_B, "EOR (size=00)");
+    // BSL: Vd is the mask (Vn where set, Vm where clear).
+    assert_eq!(
+        logical_op(0x6E62_1C20),
+        (LOG_A & LOG_D) | (LOG_B & !LOG_D),
+        "BSL (size=01)"
+    );
+    // BIT: insert Vn into Vd where Vm is set.
+    assert_eq!(
+        logical_op(0x6EA2_1C20),
+        (LOG_A & LOG_B) | (LOG_D & !LOG_B),
+        "BIT (size=10)"
+    );
+    // BIF: insert Vn into Vd where Vm is clear.
+    assert_eq!(
+        logical_op(0x6EE2_1C20),
+        (LOG_A & !LOG_B) | (LOG_D & LOG_B),
+        "BIF (size=11)"
+    );
+}
+
+// -- AdvSIMD three-same: signed vs unsigned compares --------------------------
+
+fn cmp_bytes(raw: u32, n: [u8; 4], m_: [u8; 4]) -> [u8; 4] {
+    let (mut a, mut mem) = cpu_with_code(&[raw]);
+    let pack = |b: [u8; 4]| -> u128 {
+        b.iter()
+            .enumerate()
+            .fold(0u128, |acc, (i, &v)| acc | ((v as u128) << (i * 8)))
+    };
+    a.v[1] = pack(n);
+    a.v[2] = pack(m_);
+    step(&mut a, &mut mem).unwrap();
+    let r = a.v[0];
+    [0, 1, 2, 3].map(|i| ((r >> (i * 8)) & 0xFF) as u8)
+}
+
+#[test]
+fn three_same_compares_pick_correct_signedness() {
+    // 0x80 is -128 signed but 128 unsigned; 0x01 is 1 either way.
+    let n = [0x80, 0x01, 0x7F, 0x05];
+    let m = [0x01, 0x80, 0x7F, 0x05];
+
+    // CMGT (signed >): -128 > 1 false, 1 > -128 true, equal false, equal false
+    assert_eq!(
+        cmp_bytes(0x4E22_3420, n, m),
+        [0x00, 0xFF, 0x00, 0x00],
+        "CMGT"
+    );
+    // CMGE (signed >=)
+    assert_eq!(
+        cmp_bytes(0x4E22_3C20, n, m),
+        [0x00, 0xFF, 0xFF, 0xFF],
+        "CMGE"
+    );
+    // CMHI (unsigned >): 128 > 1 true, 1 > 128 false
+    assert_eq!(
+        cmp_bytes(0x6E22_3420, n, m),
+        [0xFF, 0x00, 0x00, 0x00],
+        "CMHI"
+    );
+    // CMHS (unsigned >=)
+    assert_eq!(
+        cmp_bytes(0x6E22_3C20, n, m),
+        [0xFF, 0x00, 0xFF, 0xFF],
+        "CMHS"
+    );
+}
+
+#[test]
+fn cmtst_tests_lane_bits() {
+    // CMTST V0.4S, V1.4S, V2.4S  →  0x4EA2_8C20
+    let (mut a, mut m) = cpu_with_code(&[0x4EA2_8C20]);
+    a.v[1] = 0x0000_0001_0000_0000_FFFF_FFFF_0000_00F0;
+    a.v[2] = 0x0000_0001_0000_0001_0000_0000_0000_000F;
+    step(&mut a, &mut m).unwrap();
+    // lane0: 0xF0 & 0x0F = 0 → 0; lane1: 0 & 0 = 0 → 0;
+    // lane2: 0 & 1 = 0 → 0;      lane3: 1 & 1 = 1 → all ones
+    assert_eq!(a.v[0], 0xFFFF_FFFF_0000_0000_0000_0000_0000_0000);
+}
+
+#[test]
+fn addp_sums_adjacent_lanes_across_vn_vm() {
+    // ADDP V0.4S, V1.4S, V2.4S  →  0x4EA2_BC20
+    let (mut a, mut m) = cpu_with_code(&[0x4EA2_BC20]);
+    a.v[1] = 0x0000_0004_0000_0003_0000_0002_0000_0001;
+    a.v[2] = 0x0000_0008_0000_0007_0000_0006_0000_0005;
+    step(&mut a, &mut m).unwrap();
+    // Vd = [n0+n1, n2+n3, m0+m1, m2+m3] = [3, 7, 11, 15]
+    assert_eq!(a.v[0], 0x0000_000F_0000_000B_0000_0007_0000_0003);
+}
+
+#[test]
+fn sshl_ushl_use_signed_shift_amount_per_lane() {
+    // SSHL V0.8H, V1.8H, V2.8H → 0x4E62_4420; USHL → 0x6E62_4420
+    // Lane0 shifts left by 1, lane1 shifts right by 1 (amount = -1).
+    let vn: u128 = 0x8000_8000_8000_8000_8000_8000_8000_0004;
+    let vm: u128 = 0x0000_0000_0000_0000_0000_0000_00FF_0001;
+
+    let (mut a, mut m) = cpu_with_code(&[0x4E62_4420]);
+    a.v[1] = vn;
+    a.v[2] = vm;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[0] & 0xFFFF, 0x0008, "SSHL lane0: 4 << 1");
+    assert_eq!(
+        (a.v[0] >> 16) & 0xFFFF,
+        0xC000,
+        "SSHL lane1: 0x8000 >> 1 arithmetic keeps the sign"
+    );
+
+    let (mut a, mut m) = cpu_with_code(&[0x6E62_4420]);
+    a.v[1] = vn;
+    a.v[2] = vm;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[0] & 0xFFFF, 0x0008, "USHL lane0: 4 << 1");
+    assert_eq!(
+        (a.v[0] >> 16) & 0xFFFF,
+        0x4000,
+        "USHL lane1: 0x8000 >> 1 logical"
+    );
+}
+
+// -- AdvSIMD shift by immediate ----------------------------------------------
+//
+// This whole group shares bits[28:24] = 0b01111 with the modified-immediate
+// group and is separated from it only by a non-zero `immh`. A decoder that
+// tests bits[28:24] alone turns every one of these into a MOVI.
+
+#[test]
+fn shift_by_immediate_is_not_swallowed_by_modified_immediate() {
+    let vn: u128 = 0x8000_0000_0000_0010_FFFF_FFFF_0000_0080;
+
+    // SSHR V0.4S, V1.4S, #3  →  0x4F3D_0420
+    let (mut a, mut m) = cpu_with_code(&[0x4F3D_0420]);
+    a.v[1] = vn;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(
+        a.v[0], 0xF000_0000_0000_0002_FFFF_FFFF_0000_0010,
+        "SSHR must shift arithmetically, not become MOVI"
+    );
+
+    // USHR V0.4S, V1.4S, #3  →  0x6F3D_0420
+    let (mut a, mut m) = cpu_with_code(&[0x6F3D_0420]);
+    a.v[1] = vn;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[0], 0x1000_0000_0000_0002_1FFF_FFFF_0000_0010, "USHR");
+
+    // SHL V0.4S, V1.4S, #3  →  0x4F23_5420
+    let (mut a, mut m) = cpu_with_code(&[0x4F23_5420]);
+    a.v[1] = vn;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[0], 0x0000_0000_0000_0080_FFFF_FFF8_0000_0400, "SHL");
+}
+
+#[test]
+fn shrn_narrows_halfwords_to_bytes() {
+    // SHRN V0.8B, V1.8H, #4  →  0x0F0C_8420 (the syndrome-packing step in
+    // glibc's string routines).
+    let vn: u128 = 0x0000_0000_0000_0000_33CC_0000_FFFF_1230;
+    let (mut a, mut m) = cpu_with_code(&[0x0F0C_8420]);
+    a.v[0] = u128::MAX;
+    a.v[1] = vn;
+    step(&mut a, &mut m).unwrap();
+    // Each 16-bit lane >> 4, truncated to 8 bits: 0x1230→0x23, 0xFFFF→0xFF,
+    // 0x0000→0x00, 0x33CC→0x3C. Q=0 zeroes the upper half.
+    assert_eq!(a.v[0], 0x0000_0000_3C00_FF23);
+}
+
+#[test]
+fn shrn2_writes_upper_half_and_keeps_lower() {
+    // SHRN2 V0.16B, V1.8H, #4  →  0x4F0C_8420
+    let (mut a, mut m) = cpu_with_code(&[0x4F0C_8420]);
+    a.v[0] = 0xAAAA_AAAA_AAAA_AAAA_5555_5555_5555_5555;
+    a.v[1] = 0x0000_0000_0000_0000_33CC_0000_FFFF_1230;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(
+        a.v[0], 0x0000_0000_3C00_FF23_5555_5555_5555_5555,
+        "SHRN2 must preserve bits [63:0] and write only the top half"
+    );
+}
+
+#[test]
+fn modified_immediate_orr_and_bic_are_distinguished_by_op() {
+    // ORR V0.8H, #0xF0  →  0x4F07_9600
+    let (mut a, mut m) = cpu_with_code(&[0x4F07_9600]);
+    a.v[0] = 0;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[0], 0x00F0_00F0_00F0_00F0_00F0_00F0_00F0_00F0, "ORR imm");
+
+    // BIC V0.8H, #0xF0  →  0x6F07_9600 (same encoding, op=1)
+    let (mut a, mut m) = cpu_with_code(&[0x6F07_9600]);
+    a.v[0] = u128::MAX;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[0], 0xFF0F_FF0F_FF0F_FF0F_FF0F_FF0F_FF0F_FF0F, "BIC imm");
+
+    // BIC V0.8H, #0xF, LSL #8  →  0x6F00_B5E0 (the shifted cmode)
+    let (mut a, mut m) = cpu_with_code(&[0x6F00_B5E0]);
+    a.v[0] = u128::MAX;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(
+        a.v[0], 0xF0FF_F0FF_F0FF_F0FF_F0FF_F0FF_F0FF_F0FF,
+        "BIC imm lsl 8"
+    );
+}
+
+// -- LD1/ST1 (multiple structures) -------------------------------------------
+
+#[test]
+fn ld1_multi_structure_loads_whole_registers() {
+    use super::harness::DATA_BASE;
+    let bytes: Vec<u8> = (0u8..64).collect();
+
+    // LD1 { V3.16B }, [X1]  →  0x4C40_7023
+    let (mut a, mut m) = cpu_with_code(&[0x4C40_7023]);
+    m.load(DATA_BASE, &bytes);
+    a.x[1] = DATA_BASE;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[3], 0x0F0E_0D0C_0B0A_0908_0706_0504_0302_0100);
+
+    // LD1 { V3.16B, V4.16B }, [X1]  →  0x4C40_A023
+    let (mut a, mut m) = cpu_with_code(&[0x4C40_A023]);
+    m.load(DATA_BASE, &bytes);
+    a.x[1] = DATA_BASE;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[3], 0x0F0E_0D0C_0B0A_0908_0706_0504_0302_0100);
+    assert_eq!(a.v[4], 0x1F1E_1D1C_1B1A_1918_1716_1514_1312_1110);
+
+    // LD1 { V3.16B..V6.16B }, [X1]  →  0x4C40_2023
+    let (mut a, mut m) = cpu_with_code(&[0x4C40_2023]);
+    m.load(DATA_BASE, &bytes);
+    a.x[1] = DATA_BASE;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[6], 0x3F3E_3D3C_3B3A_3938_3736_3534_3332_3130);
+
+    // LD1 { V3.8B }, [X1]  →  0x0C40_7023 — Q=0 zeroes bits [127:64]
+    let (mut a, mut m) = cpu_with_code(&[0x0C40_7023]);
+    m.load(DATA_BASE, &bytes);
+    a.v[3] = u128::MAX;
+    a.x[1] = DATA_BASE;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[3], 0x0706_0504_0302_0100);
+}
+
+#[test]
+fn ld1_multi_structure_post_index() {
+    use super::harness::DATA_BASE;
+    let bytes: Vec<u8> = (0u8..64).collect();
+
+    // LD1 { V3.16B }, [X1], #16  →  0x4CDF_7023
+    let (mut a, mut m) = cpu_with_code(&[0x4CDF_7023]);
+    m.load(DATA_BASE, &bytes);
+    a.x[1] = DATA_BASE;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[3], 0x0F0E_0D0C_0B0A_0908_0706_0504_0302_0100);
+    assert_eq!(
+        a.x[1],
+        DATA_BASE + 16,
+        "immediate post-index advances by 16"
+    );
+
+    // LD1 { V3.16B }, [X1], X2  →  0x4CC2_7023
+    let (mut a, mut m) = cpu_with_code(&[0x4CC2_7023]);
+    m.load(DATA_BASE, &bytes);
+    a.x[1] = DATA_BASE;
+    a.x[2] = 32;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.x[1], DATA_BASE + 32, "register post-index advances by Xm");
+}
+
+#[test]
+fn st1_multi_structure_stores_whole_registers() {
+    use super::harness::DATA_BASE;
+
+    // ST1 { V3.16B }, [X1]  →  0x4C00_7023
+    let (mut a, mut m) = cpu_with_code(&[0x4C00_7023]);
+    a.v[3] = 0x0F0E_0D0C_0B0A_0908_0706_0504_0302_0100;
+    a.x[1] = DATA_BASE;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(m.read_u64(DATA_BASE), 0x0706_0504_0302_0100);
+    assert_eq!(m.read_u64(DATA_BASE + 8), 0x0F0E_0D0C_0B0A_0908);
+
+    // ST1 { V3.16B, V4.16B }, [X1], #32  →  0x4C9F_A023
+    let (mut a, mut m) = cpu_with_code(&[0x4C9F_A023]);
+    a.v[3] = 0x1111_1111_1111_1111_2222_2222_2222_2222;
+    a.v[4] = 0x3333_3333_3333_3333_4444_4444_4444_4444;
+    a.x[1] = DATA_BASE;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(m.read_u64(DATA_BASE), 0x2222_2222_2222_2222);
+    assert_eq!(m.read_u64(DATA_BASE + 16), 0x4444_4444_4444_4444);
+    assert_eq!(a.x[1], DATA_BASE + 32);
+}
+
+#[test]
+fn uminp_sminp_reduce_pairs() {
+    // glibc's strlen reduces two loaded vectors with
+    // `uminp v0.16b, v1.16b, v2.16b`, so a missing UMINP stalls every strlen.
+    // UMINP V0.16B, V1.16B, V2.16B  →  0x6E22_AC20
+    let (mut a, mut m) = cpu_with_code(&[0x6E22_AC20]);
+    a.v[1] = 0x0000_0000_0000_0000_0000_0000_0080_0102;
+    a.v[2] = 0;
+    step(&mut a, &mut m).unwrap();
+    // Pairs from Vn: (0x02,0x01)→0x01, (0x80,0x00)→0x00, rest 0.
+    assert_eq!(a.v[0] & 0xFFFF, 0x0001, "UMINP treats 0x80 as 128");
+
+    // SMINP V0.16B, V1.16B, V2.16B  →  0x4E22_AC20
+    let (mut a, mut m) = cpu_with_code(&[0x4E22_AC20]);
+    a.v[1] = 0x0000_0000_0000_0000_0000_0000_0080_0102;
+    a.v[2] = 0;
+    step(&mut a, &mut m).unwrap();
+    // Signed: (0x02,0x01)→0x01, (0x80,0x00)→0x80 (-128 < 0).
+    assert_eq!(a.v[0] & 0xFFFF, 0x8001, "SMINP treats 0x80 as -128");
+}
+
+#[test]
+fn umaxp_still_picks_maxima() {
+    // Guard the shared min/max pairwise path against a sense inversion.
+    // UMAXP V0.16B, V1.16B, V2.16B  →  0x6E22_A420
+    let (mut a, mut m) = cpu_with_code(&[0x6E22_A420]);
+    a.v[1] = 0x0000_0000_0000_0000_0000_0000_0080_0102;
+    a.v[2] = 0;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[0] & 0xFFFF, 0x8002);
 }

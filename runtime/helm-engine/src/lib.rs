@@ -4358,21 +4358,24 @@ pub(crate) fn classify_aarch64_opcode(
 
         // SIMD — stubs (silently skipped)
         SimdOther => (InsnClass::SimdAlu, "SimdOther", true),
-        SimdBif | SimdBit | SimdBsl | SimdOrrImm => (InsnClass::SimdAlu, "SimdLogic", true),
+        SimdBif | SimdBit | SimdBsl | SimdOrn | SimdOrrImm | SimdBicImm => {
+            (InsnClass::SimdAlu, "SimdLogic", false)
+        }
         SimdCmgt0 | SimdCmeq0 | SimdCmlt0 | SimdCmge0 | SimdCmle0 => {
             (InsnClass::SimdAlu, "SimdCmpZero", false)
         }
-        SimdCmtst => (InsnClass::SimdAlu, "SimdCmp", true),
-        SimdAddp | SimdAddv => (InsnClass::SimdAlu, "SimdReduce", true),
-        SimdUmaxp | SimdSmaxp => (InsnClass::SimdAlu, "SimdReduce", true),
-        SimdSshl | SimdUshl | SimdSshr | SimdUshr | SimdShl => {
-            (InsnClass::SimdAlu, "SimdShift", true)
+        SimdCmtst => (InsnClass::SimdAlu, "SimdCmp", false),
+        SimdAddp => (InsnClass::SimdAlu, "SimdReduce", false),
+        SimdAddv => (InsnClass::SimdAlu, "SimdReduce", true),
+        SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp => (InsnClass::SimdAlu, "SimdReduce", false),
+        SimdSshl | SimdUshl | SimdSshr | SimdUshr | SimdShl | SimdShrn => {
+            (InsnClass::SimdAlu, "SimdShift", false)
         }
         SimdTbl | SimdTbx => (InsnClass::SimdAlu, "SimdTbl", true),
         SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 => {
             (InsnClass::SimdAlu, "SimdPermute", true)
         }
-        SimdExt => (InsnClass::SimdAlu, "SimdExt", true),
+        SimdExt => (InsnClass::SimdAlu, "SimdExt", false),
         SimdRev64 | SimdRev32 | SimdRev16 => (InsnClass::SimdAlu, "SimdRev", true),
         SimdCnt | SimdClz => (InsnClass::SimdAlu, "SimdBitCount", true),
         SimdSxtl | SimdUxtl => (InsnClass::SimdAlu, "SimdExtend", true),

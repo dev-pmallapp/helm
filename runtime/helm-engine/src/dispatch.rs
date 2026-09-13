@@ -8,7 +8,7 @@
 //!
 //! `EXEC_TABLE` is indexed by `insn.opcode as u16`. The Opcode enum is
 //! `#[repr(u16)]` (304 variants, discriminants 0..=303).
-//! Table size is 320 (next power-of-two past 304) for cache alignment.
+//! Table size is 384 (a 64-entry stride past the 322 live opcodes) for cache alignment.
 //!
 //! # Performance
 //!
@@ -32,7 +32,7 @@ pub type ExecFn = fn(
 ///
 /// All 304 implemented opcodes map to a group-dispatcher function.
 /// Unknown/unimplemented opcodes map to `exec_unimpl`.
-pub static EXEC_TABLE: [ExecFn; 320] = build_table();
+pub static EXEC_TABLE: [ExecFn; 384] = build_table();
 
 #[inline(always)]
 fn exec_fn_for_index(idx: usize) -> ExecFn {
@@ -54,9 +54,9 @@ pub fn dispatch(
 
 // ── Table builder ────────────────────────────────────────────────────────────
 
-const fn build_table() -> [ExecFn; 320] {
+const fn build_table() -> [ExecFn; 384] {
     // Default all entries to exec_unimpl.
-    let mut table = [exec_unimpl as ExecFn; 320];
+    let mut table = [exec_unimpl as ExecFn; 384];
 
     // Fill known opcodes using the existing grouped sub-dispatchers.
     // The indices must match Opcode discriminants exactly.
@@ -298,6 +298,22 @@ const fn build_table() -> [ExecFn; 320] {
     table[SimdOrr as usize] = exec_simd;
     table[SimdEor as usize] = exec_simd;
     table[SimdBic as usize] = exec_simd;
+    table[SimdOrn as usize] = exec_simd;
+    table[SimdUminp as usize] = exec_simd;
+    table[SimdSminp as usize] = exec_simd;
+    table[SimdBsl as usize] = exec_simd;
+    table[SimdBit as usize] = exec_simd;
+    table[SimdBif as usize] = exec_simd;
+    table[SimdOrrImm as usize] = exec_simd;
+    table[SimdBicImm as usize] = exec_simd;
+    table[SimdCmtst as usize] = exec_simd;
+    table[SimdAddp as usize] = exec_simd;
+    table[SimdSshl as usize] = exec_simd;
+    table[SimdUshl as usize] = exec_simd;
+    table[SimdSshr as usize] = exec_simd;
+    table[SimdUshr as usize] = exec_simd;
+    table[SimdShl as usize] = exec_simd;
+    table[SimdShrn as usize] = exec_simd;
     table[SimdNot as usize] = exec_simd;
     table[SimdAbs as usize] = exec_simd;
     table[SimdNeg as usize] = exec_simd;
