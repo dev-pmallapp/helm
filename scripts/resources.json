@@ -153,7 +153,7 @@
       "source": {
         "type": "file",
         "url": "https://l4re.org/download/snapshots/pre-built-images/arm64/l4re_L4Linux-basic_arm_virt.elf",
-        "sha256": "15c6a754577cdcc7032f59ca188beb270ca819fee635b172bfa2ca95cfc8b126",
+        "sha256": "9e842c2ab08338b4e240e291f99610ace79d81d650019475258122d1531aa77e",
         "dest": "aarch64/boot/l4re/l4re_L4Linux-basic_arm_virt.elf"
       }
     },

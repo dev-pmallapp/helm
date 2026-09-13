@@ -47,13 +47,18 @@ impl FwCfgMmio {
     pub fn new(num_cpus: usize) -> Self {
         let mut entries = BTreeMap::new();
         entries.insert(FW_CFG_SIGNATURE, b"QEMU".to_vec());
+        // FW_CFG_ID and FW_CFG_NB_CPUS are scalar entries, which QEMU stores
+        // little-endian (`fw_cfg_add_i32` etc. use `cpu_to_le32`); guests
+        // fetch them via DMA (a verbatim byte-for-byte copy into a native
+        // integer) and convert with `le32toh`. This is unlike byte-string
+        // entries such as the signature above, which travel unmodified.
         entries.insert(
             FW_CFG_ID,
             (FW_CFG_VERSION_TRADITIONAL | FW_CFG_VERSION_DMA)
-                .to_be_bytes()
+                .to_le_bytes()
                 .to_vec(),
         );
-        entries.insert(FW_CFG_NB_CPUS, (num_cpus as u32).to_be_bytes().to_vec());
+        entries.insert(FW_CFG_NB_CPUS, (num_cpus as u32).to_le_bytes().to_vec());
         Self {
             selector: FW_CFG_SIGNATURE,
             cursor: 0,
@@ -198,21 +203,47 @@ mod tests {
 
     #[test]
     fn cpu_count_entry_resets_cursor_on_selector_write() {
+        // FW_CFG_NB_CPUS is stored little-endian (see `FwCfgMmio::new`);
+        // `read_data`'s multi-byte composition is big-endian (first byte
+        // read becomes the MSB), a helm-ng-internal convenience for direct
+        // multi-byte MMIO word access that no real guest exercises for
+        // scalar entries (they always fetch these via DMA — see
+        // `dma_read_transfers_entry_and_clears_control_on_completion`), so a
+        // direct 4-byte read of an LE-stored value comes back byte-reversed.
         let mut fw_cfg = FwCfgMmio::new(8);
         select(&mut fw_cfg, FW_CFG_NB_CPUS);
-        assert_eq!(fw_cfg.read(DATA_REG, 4), 8);
+        assert_eq!(fw_cfg.read(DATA_REG, 4), 8u64 << 24);
         select(&mut fw_cfg, FW_CFG_NB_CPUS);
-        assert_eq!(fw_cfg.read(DATA_REG, 4), 8);
+        assert_eq!(fw_cfg.read(DATA_REG, 4), 8u64 << 24);
     }
 
     #[test]
     fn id_entry_advertises_dma_support() {
-        let mut fw_cfg = FwCfgMmio::new(1);
-        select(&mut fw_cfg, FW_CFG_ID);
-        assert_eq!(
-            fw_cfg.read(DATA_REG, 4),
-            u64::from(FW_CFG_VERSION_TRADITIONAL | FW_CFG_VERSION_DMA)
-        );
+        // Real guests (e.g. the L4Re bootstrap) fetch FW_CFG_ID exclusively
+        // via DMA and interpret the result with `le32toh`, so the meaningful
+        // regression check is the DMA path — a real bug here (values were
+        // previously stored big-endian) made this feature bit invisible to
+        // guests and sent the L4Re bootstrap into its DMA-unsupported panic.
+        let ram = FlatMem::new(0x4000_0000, 0x1000);
+        let mut sys = HelmAddressSpace::new(ram);
+        let fw_cfg_idx = sys.add_device(0x0902_0000, Box::new(FwCfgMmio::new(1)));
+
+        select(sys.device_as_mut::<FwCfgMmio>(fw_cfg_idx).unwrap(), FW_CFG_ID);
+
+        let desc_addr = 0x4000_0100u64;
+        let dest_addr = 0x4000_0200u64;
+        const CTL_READ: u32 = 1 << 1;
+        sys.write_bytes(desc_addr, &CTL_READ.to_be_bytes()).unwrap();
+        sys.write_bytes(desc_addr + 4, &4u32.to_be_bytes()).unwrap();
+        sys.write_bytes(desc_addr + 8, &dest_addr.to_be_bytes())
+            .unwrap();
+        sys.write(0x0902_0010, 8, desc_addr.swap_bytes(), AccessType::Store)
+            .unwrap();
+
+        let mut transferred = [0u8; 4];
+        sys.read_bytes(dest_addr, &mut transferred).unwrap();
+        let features = u32::from_le_bytes(transferred);
+        assert_eq!(features & FW_CFG_VERSION_DMA, FW_CFG_VERSION_DMA);
     }
 
     /// End-to-end DMA read through a real `HelmAddressSpace`, mirroring what
@@ -245,6 +276,8 @@ mod tests {
 
         let mut transferred = [0u8; 4];
         sys.read_bytes(dest_addr, &mut transferred).unwrap();
-        assert_eq!(u32::from_be_bytes(transferred), 4);
+        // FW_CFG_NB_CPUS is a little-endian scalar (see `FwCfgMmio::new`);
+        // DMA copies its bytes verbatim into guest memory.
+        assert_eq!(u32::from_le_bytes(transferred), 4);
     }
 }

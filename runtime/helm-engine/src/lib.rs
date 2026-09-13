@@ -2582,7 +2582,7 @@ impl<T: TimingModel> HelmEngine<T> {
             num_cpus,
             gic_version,
             boot_policy,
-            Box::new(arm_virt::StdioCharBackend),
+            Box::new(arm_virt::StdioCharBackend::new()),
         )?;
         self.install_built_system(built)
             .map_err(EngineLoadError::BoardInstall)
@@ -2608,7 +2608,7 @@ impl<T: TimingModel> HelmEngine<T> {
             num_cpus,
             gic_version,
             boot_policy,
-            Box::new(arm_virt::StdioCharBackend),
+            Box::new(arm_virt::StdioCharBackend::new()),
         )?;
         self.install_built_system(built)
             .map_err(EngineLoadError::BoardInstall)
@@ -2636,7 +2636,7 @@ impl<T: TimingModel> HelmEngine<T> {
             num_cpus,
             gic_version,
             boot_policy,
-            Box::new(arm_virt::StdioCharBackend),
+            Box::new(arm_virt::StdioCharBackend::new()),
         )?;
         self.install_built_system(built)
             .map_err(EngineLoadError::BoardInstall)
@@ -4759,7 +4759,7 @@ fn maybe_realize_builtin_platform<T: TimingModel>(
                     mem_mib,
                     built_in_num_cpus,
                     built_in_gic_version,
-                    Box::new(arm_virt::StdioCharBackend),
+                    Box::new(arm_virt::StdioCharBackend::new()),
                 )
                 .expect("built-in arm-virt realization should succeed");
             engine

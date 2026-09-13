@@ -620,7 +620,7 @@ fn make_arm_virt_console_backend(
 ) -> Result<Box<dyn CharBackend>, ArmVirtPciInstallError> {
     match serial {
         "null" => Ok(Box::new(helm_devices::NullCharBackend)),
-        "stdio" => Ok(Box::new(StdioCharBackend)),
+        "stdio" => Ok(Box::new(StdioCharBackend::new())),
         other => Err(ArmVirtPciInstallError::InvalidConsoleBackend {
             backend: other.to_string(),
         }),
@@ -850,10 +850,18 @@ fn build_boot_vcpu(
             cpu.sp_el2 = initial_sp;
             cpu.sctlr_el2 = 0x0000_0800;
             cpu.id_aa64pfr0_el1 = (cpu.id_aa64pfr0_el1 & !0xF00) | 0x100;
+            // Real EL3 firmware sets SCR_EL3.NS=1 before dropping to EL2 on
+            // arm_virt; without it, is_secure() (arch_state.rs) treats the
+            // CPU as Secure and the GIC misroutes Non-secure Group-1 IRQs
+            // (e.g. the virtual timer) since GicSharedState.current_is_secure
+            // now tracks this (see fix(helm-hw-intc) wiring current_is_secure).
+            cpu.scr_el3 = 1;
         }
         _ => {
             cpu.sp_el1 = initial_sp;
             cpu.sctlr_el1 = 0x0000_0800;
+            // Same rationale as the boot_el=2 case above.
+            cpu.scr_el3 = 1;
         }
     }
     if matches!(gic_version, ArmVirtGicVersion::V3) {
@@ -869,6 +877,7 @@ fn build_idle_vcpu(cpu_idx: usize, gic_version: ArmVirtGicVersion) -> HelmVcpu {
     let mut cpu = Aarch64ArchState::new();
     cpu.current_el = 1;
     cpu.spsel = true;
+    cpu.scr_el3 = 1;
     cpu.mpidr_el1 = 0x8000_0000 | cpu_idx as u64;
     if matches!(gic_version, ArmVirtGicVersion::V3) {
         cpu.id_aa64pfr0_el1 |= 1 << 24;
@@ -1381,8 +1390,43 @@ pub(crate) fn build_loaded_arm_virt_system_dtb_bytes(
 
 // ── StdioCharBackend ──────────────────────────────────────────────────────────
 
-/// Character backend that writes guest UART output to host stdout.
-pub struct StdioCharBackend;
+/// Character backend that connects guest UART I/O to host stdout/stdin.
+///
+/// Stdin is read on a background thread into a channel so `read()` can poll
+/// non-blockingly — some guest boot flows (e.g. the L4Re bootstrap's "press
+/// key" prompt) block on console input with no timeout, so without this the
+/// guest spins forever with no way for the host to satisfy the wait.
+pub struct StdioCharBackend {
+    rx: std::sync::mpsc::Receiver<u8>,
+}
+
+impl StdioCharBackend {
+    pub fn new() -> Self {
+        use std::io::Read;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stdin = std::io::stdin();
+            let mut byte = [0u8; 1];
+            loop {
+                match stdin.read(&mut byte) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if tx.send(byte[0]).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Self { rx }
+    }
+}
+
+impl Default for StdioCharBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl CharBackend for StdioCharBackend {
     fn write(&mut self, data: &[u8]) -> usize {
@@ -1392,13 +1436,13 @@ impl CharBackend for StdioCharBackend {
         data.len()
     }
     fn read(&mut self) -> Option<u8> {
-        None
+        self.rx.try_recv().ok()
     }
     fn can_write(&self) -> bool {
         true
     }
     fn can_read(&self) -> bool {
-        false
+        true
     }
 }
 
@@ -2012,15 +2056,27 @@ mod tests {
             0x5145_4D55
         );
 
+        // The selector register is big-endian per the QEMU fw_cfg spec (the
+        // device byte-swaps it), so a selector has to be written swapped --
+        // see the `select()` helper in hw/helm-hw-firmware/src/fw_cfg.rs.
+        // FW_CFG_SIGNATURE is 0x0000 and so survives unswapped, which is why
+        // only this second selection was reading back a nonexistent entry.
         sys_mem
             .write(
                 FW_CFG_BASE + 0x08,
                 2,
-                u64::from(FW_CFG_NB_CPUS),
+                u64::from(FW_CFG_NB_CPUS.swap_bytes()),
                 AccessType::Store,
             )
             .unwrap();
-        assert_eq!(sys_mem.read(FW_CFG_BASE, 4, AccessType::Load).unwrap(), 4);
+        // FW_CFG_NB_CPUS is stored little-endian while `read_data` composes
+        // multi-byte reads big-endian, so a direct 4-byte read comes back
+        // byte-reversed — same rationale as the sibling assertion in
+        // `hw/helm-hw-firmware/src/fw_cfg.rs`.
+        assert_eq!(
+            sys_mem.read(FW_CFG_BASE, 4, AccessType::Load).unwrap(),
+            4u64 << 24
+        );
     }
 
     #[test]
