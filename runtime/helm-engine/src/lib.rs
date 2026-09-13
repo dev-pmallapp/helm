@@ -41,6 +41,7 @@ pub mod stats_walker;
 mod timing_operands;
 
 pub use helm_arch;
+use helm_arch::aarch64::mmu;
 use helm_arch::{aarch64_execute, riscv_decode, riscv_execute, Aarch64ArchState, DecodeError};
 pub use helm_core::{AccessType, MemFault, MemInterface};
 use helm_core::{ExecContext, HartException};
@@ -1141,6 +1142,126 @@ impl<T: TimingModel> HelmEngine<T> {
     /// Load bytes into memory (e.g. from ELF loader).
     pub fn load_bytes(&mut self, addr: u64, bytes: &[u8]) {
         self.memory.load_bytes(addr, bytes);
+    }
+
+    // ── Debug memory access ─────────────────────────────────────────────────
+    //
+    // The hot-path `MemInterface::read_mem` on this engine always reads
+    // `self.memory`, the SE-mode `FlatMem`. In `ExecMode::System` the guest's
+    // memory lives in the board's `HelmAddressSpace` instead, so every
+    // inspection path built on the SE accessor (`inspect_memory`, the GDB `m`
+    // packet, `sim.read_memory()` from Python) silently returned zeros during
+    // a full-system run. These accessors pick the address space that is
+    // actually live for the current mode.
+
+    /// Translate a debug VA through the active vCPU's MMU.
+    ///
+    /// Walks the page tables directly with `tlb: None` so an inspection never
+    /// populates the guest's TLB — a debugger read must not perturb the state
+    /// it is reporting on. Returns `addr` unchanged when the MMU is off.
+    fn debug_translate_fs(&mut self, addr: u64, access: mmu::MmuAccess) -> Option<u64> {
+        let active_fs_vcpu = self.active_fs_vcpu;
+        let board = self
+            .session
+            .aarch64_mut()
+            .and_then(session::Aarch64Core::machine_mut)?;
+        let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
+        let cfg = mmu::MmuConfig::from_arch(&board.vcpus[vcpu_idx].arch);
+        if !cfg.mmu_enabled() {
+            return Some(addr);
+        }
+        mmu::translate_cfg(&cfg, addr, access, board.sys_mem.as_mut(), None).ok()
+    }
+
+    /// Read `len` bytes of guest memory for inspection.
+    ///
+    /// `translate` asks for the address to go through the active vCPU's MMU;
+    /// pass `false` when the caller already holds a physical address. Returns
+    /// `None` if translation fails, rather than falling back to treating the
+    /// VA as a PA — a silent wrong answer is what this replaced.
+    ///
+    /// Translation is redone every 4 KiB because a range may span pages. 4 KiB
+    /// is the smallest architectural granule, so a sub-range of it is always
+    /// within one page regardless of the granule actually in use.
+    pub fn debug_read_memory(&mut self, addr: u64, len: usize, translate: bool) -> Option<Vec<u8>> {
+        if self.active_mode() != ExecMode::System {
+            let mut out = Vec::with_capacity(len);
+            for offset in 0..len as u64 {
+                out.push(self.memory.read(addr + offset, 1, AccessType::Load).ok()? as u8);
+            }
+            return Some(out);
+        }
+
+        let mut out = Vec::with_capacity(len);
+        let mut done: u64 = 0;
+        while (done as usize) < len {
+            let va = addr + done;
+            let pa = if translate {
+                self.debug_translate_fs(va, mmu::MmuAccess::Read)?
+            } else {
+                va
+            };
+            // Bytes left before the next 4 KiB boundary, capped by what remains.
+            let in_page = 0x1000 - (va & 0xFFF);
+            let chunk = in_page.min(len as u64 - done);
+            let board = self
+                .session
+                .aarch64_mut()
+                .and_then(session::Aarch64Core::machine_mut)?;
+            for i in 0..chunk {
+                let byte = board.sys_mem.read(pa + i, 1, AccessType::Load).ok()?;
+                out.push(byte as u8);
+            }
+            done += chunk;
+        }
+        Some(out)
+    }
+
+    /// Write `data` into guest memory for debug purposes.
+    ///
+    /// Same address-space and translation rules as [`Self::debug_read_memory`].
+    /// Returns `false` if translation failed or a write was rejected; a partial
+    /// write may have landed in that case, which is the same contract the GDB
+    /// `M` packet already had.
+    pub fn debug_write_memory(&mut self, addr: u64, data: &[u8], translate: bool) -> bool {
+        if self.active_mode() != ExecMode::System {
+            self.memory.load_bytes(addr, data);
+            return true;
+        }
+
+        let mut done: u64 = 0;
+        while (done as usize) < data.len() {
+            let va = addr + done;
+            let pa = if translate {
+                match self.debug_translate_fs(va, mmu::MmuAccess::Write) {
+                    Some(pa) => pa,
+                    None => return false,
+                }
+            } else {
+                va
+            };
+            let in_page = 0x1000 - (va & 0xFFF);
+            let chunk = in_page.min(data.len() as u64 - done);
+            let Some(board) = self
+                .session
+                .aarch64_mut()
+                .and_then(session::Aarch64Core::machine_mut)
+            else {
+                return false;
+            };
+            for i in 0..chunk {
+                let byte = u64::from(data[(done + i) as usize]);
+                if board
+                    .sys_mem
+                    .write(pa + i, 1, byte, AccessType::Store)
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            done += chunk;
+        }
+        true
     }
 
     /// Attach a syscall handler (required for `ExecMode::Syscall`).
@@ -3129,18 +3250,12 @@ impl helm_debug::GdbTarget for HelmSimGdbTarget<'_> {
     }
 
     fn read_memory(&self, addr: u64, len: usize) -> Option<Vec<u8>> {
-        let mut sim = self.sim.borrow_mut();
-        let mut bytes = Vec::with_capacity(len);
-        for offset in 0..len {
-            let value = sim.read_mem(addr + offset as u64, 1);
-            bytes.push(value as u8);
-        }
-        Some(bytes)
+        // GDB hands us the addresses the guest itself uses, so translate.
+        self.sim.borrow_mut().inspect_memory_ex(addr, len, true)
     }
 
     fn write_memory(&mut self, addr: u64, data: &[u8]) -> bool {
-        self.sim.borrow_mut().load_bytes(addr, data);
-        true
+        self.sim.borrow_mut().write_memory_ex(addr, data, true)
     }
 
     fn step(&mut self) -> u64 {
@@ -3293,11 +3408,7 @@ impl helm_debug::Inspectable for HelmSim {
     }
 
     fn inspect_memory(&mut self, addr: u64, len: usize) -> Option<Vec<u8>> {
-        let mut bytes = Vec::with_capacity(len);
-        for offset in 0..len {
-            bytes.push(self.read_mem(addr + offset as u64, 1) as u8);
-        }
-        Some(bytes)
+        self.inspect_memory_ex(addr, len, true)
     }
 }
 
@@ -4057,21 +4168,44 @@ impl HelmSim {
     }
 
     /// Read `size` bytes from guest memory (for debugging).
+    /// Read up to 8 bytes of guest memory, little-endian, for inspection.
+    ///
+    /// Routes through the address space that is live for the current
+    /// `ExecMode` — the board's `HelmAddressSpace` in FS mode, the SE `FlatMem`
+    /// otherwise — translating through the active vCPU's MMU when `translate`
+    /// is set. Returns `0xDEAD` when the read cannot be satisfied, preserving
+    /// the previous sentinel.
+    pub fn read_mem_ex(&mut self, addr: u64, size: usize, translate: bool) -> u64 {
+        let Some(bytes) = self.inspect_memory_ex(addr, size, translate) else {
+            return 0xDEAD;
+        };
+        let mut val = 0u64;
+        for (i, b) in bytes.iter().take(8).enumerate() {
+            val |= u64::from(*b) << (i * 8);
+        }
+        val
+    }
+
+    /// [`Self::read_mem_ex`] with MMU translation enabled.
     pub fn read_mem(&mut self, addr: u64, size: usize) -> u64 {
-        use helm_core::{AccessType, MemInterface};
+        self.read_mem_ex(addr, size, true)
+    }
+
+    /// Read a byte range of guest memory, honouring the active address space.
+    pub fn inspect_memory_ex(&mut self, addr: u64, len: usize, translate: bool) -> Option<Vec<u8>> {
         match self {
-            Self::VirtualTiming(e) => e
-                .memory
-                .read(addr, size, AccessType::Load)
-                .unwrap_or(0xDEAD),
-            Self::IntervalTiming(e) => e
-                .memory
-                .read(addr, size, AccessType::Load)
-                .unwrap_or(0xDEAD),
-            Self::AccurateTiming(e) => e
-                .memory
-                .read(addr, size, AccessType::Load)
-                .unwrap_or(0xDEAD),
+            Self::VirtualTiming(e) => e.debug_read_memory(addr, len, translate),
+            Self::IntervalTiming(e) => e.debug_read_memory(addr, len, translate),
+            Self::AccurateTiming(e) => e.debug_read_memory(addr, len, translate),
+        }
+    }
+
+    /// Write a byte range of guest memory, honouring the active address space.
+    pub fn write_memory_ex(&mut self, addr: u64, data: &[u8], translate: bool) -> bool {
+        match self {
+            Self::VirtualTiming(e) => e.debug_write_memory(addr, data, translate),
+            Self::IntervalTiming(e) => e.debug_write_memory(addr, data, translate),
+            Self::AccurateTiming(e) => e.debug_write_memory(addr, data, translate),
         }
     }
 

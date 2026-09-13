@@ -777,6 +777,11 @@ impl HelmSystem {
         // `get()` returns 0. Report which one this build is so a caller can
         // tell "the JIT compiled nothing" from "this binary cannot count".
         let _ = d.set_item("stats_available", cfg!(feature = "stats"));
+        // Counter-backed entries below are only real when `helm-stats/stats`
+        // is compiled in; without it every `PerfCounter` is a ZST whose
+        // `get()` returns 0. Report which one this build is so a caller can
+        // tell "the JIT compiled nothing" from "this binary cannot count".
+        let _ = d.set_item("stats_available", cfg!(feature = "stats"));
         let _ = d.set_item("jit_block_cache_hits", jit_stats.block_cache_hits.get());
         let _ = d.set_item("jit_block_cache_misses", jit_stats.block_cache_misses.get());
         let _ = d.set_item("jit_blocks_compiled", jit_stats.blocks_compiled.get());
@@ -2113,17 +2118,38 @@ impl HelmSystem {
     }
 
     /// Read an arbitrary byte range from guest memory for the active debug target.
+    ///
+    /// Reads the address space that is live for the current mode: the board's
+    /// system memory in FS mode, the flat SE memory otherwise. `translate`
+    /// runs `addr` through the active vCPU's MMU (a no-op when the MMU is
+    /// off); pass `translate=False` when you already hold a physical address.
+    ///
+    /// Returns `b""` if the range cannot be read — including when translation
+    /// fails, which is the honest answer for an unmapped VA.
+    #[pyo3(signature = (addr, len, translate=true))]
     fn read_memory<'py>(
         &mut self,
         py: Python<'py>,
         addr: u64,
         len: usize,
+        translate: bool,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = {
             let sim = self.require_sim()?;
-            sim.inspect_memory(addr, len).unwrap_or_default()
+            sim.inspect_memory_ex(addr, len, translate)
+                .unwrap_or_default()
         };
         Ok(PyBytes::new_bound(py, &bytes))
+    }
+
+    /// Write a byte range into guest memory for the active debug target.
+    ///
+    /// Same address-space and translation rules as `read_memory`. Returns
+    /// `False` if the write could not be completed.
+    #[pyo3(signature = (addr, data, translate=true))]
+    fn write_memory(&mut self, addr: u64, data: Vec<u8>, translate: bool) -> PyResult<bool> {
+        let sim = self.require_sim()?;
+        Ok(sim.write_memory_ex(addr, &data, translate))
     }
 
     /// Remove a native probe-backed watchpoint by id.
@@ -2177,8 +2203,15 @@ impl HelmSystem {
         }
     }
 
-    fn read_mem(&mut self, addr: u64) -> u64 {
-        self.sim.as_mut().map_or(0xDEAD, |s| s.read_mem(addr, 8))
+    /// Read 8 bytes of guest memory as a little-endian u64.
+    ///
+    /// See `read_memory` for the address-space and `translate` semantics.
+    /// Returns `0xDEAD` when the read cannot be satisfied.
+    #[pyo3(signature = (addr, translate=true))]
+    fn read_mem(&mut self, addr: u64, translate: bool) -> u64 {
+        self.sim
+            .as_mut()
+            .map_or(0xDEAD, |s| s.read_mem_ex(addr, 8, translate))
     }
 
     fn resolve_symbol(&self, name: &str) -> Option<u64> {
@@ -3337,8 +3370,35 @@ mod tests {
         system.load_bytes(0x100, vec![0xAA, 0xBB, 0xCC, 0xDD]);
 
         Python::with_gil(|py| {
-            let bytes = system.read_memory(py, 0x101, 2).expect("read memory");
+            let bytes = system.read_memory(py, 0x101, 2, true).expect("read memory");
             assert_eq!(bytes.as_bytes(), &[0xBB, 0xCC]);
+
+            // Functional mode has no MMU to consult, so `translate` must not
+            // change the answer.
+            let raw = system
+                .read_memory(py, 0x101, 2, false)
+                .expect("untranslated read");
+            assert_eq!(raw.as_bytes(), &[0xBB, 0xCC]);
+        });
+    }
+
+    #[test]
+    fn write_memory_roundtrips_through_read_memory() {
+        let mut system = system_with_sim(build_simulator(
+            Isa::AArch64,
+            ExecMode::Functional,
+            TimingChoice::VirtualTiming { ipc: 1.0 },
+            0,
+            0x2000,
+        ));
+
+        assert!(system
+            .write_memory(0x200, vec![0x11, 0x22, 0x33, 0x44], true)
+            .expect("write memory"));
+
+        Python::with_gil(|py| {
+            let bytes = system.read_memory(py, 0x200, 4, true).expect("read memory");
+            assert_eq!(bytes.as_bytes(), &[0x11, 0x22, 0x33, 0x44]);
         });
     }
 
