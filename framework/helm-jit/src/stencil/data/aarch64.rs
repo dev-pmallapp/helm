@@ -55,8 +55,11 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
     //   - Bitfield: Sbfm/Ubfm — `immr`/`imms` are 32-bit-relative for sf=0.
     //     The 64-bit template `LSL Wn,Wm,#20` shifts to bit 52, which the
     //     W-rezero epilogue then erases — silently returns 0.
-    //   - Other width-dependent: Clz (counts to 32 vs 64), Rev (reverses 4
-    //     vs 8 bytes), Extr (concatenates two 32 vs two 64-bit halves).
+    //   - Other width-dependent: Clz (counts to 32 vs 64), Extr
+    //     (concatenates two 32 vs two 64-bit halves).
+    //
+    // Rev is no longer in that list: it has a W-form template of its own
+    // (STENCIL_REV_W) and is dispatched on `sf` below. See #712.
     let needs_sf_reject = matches!(
         insn.opcode,
         Opcode::AddsImm
@@ -69,7 +72,6 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
             | Opcode::Sbfm
             | Opcode::Ubfm
             | Opcode::Clz
-            | Opcode::Rev
             | Opcode::Extr
     );
     if needs_sf_reject && !insn.sf {
@@ -158,7 +160,15 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
 
         // Miscellaneous
         Opcode::Clz => &STENCIL_CLZ,
-        Opcode::Rev => &STENCIL_REV,
+        // REV Wd, Wn reverses four bytes, REV Xd, Xn reverses eight -- two
+        // templates, not one template plus the W-rezero epilogue (#712).
+        Opcode::Rev => {
+            if insn.sf {
+                &STENCIL_REV
+            } else {
+                &STENCIL_REV_W
+            }
+        }
 
         // Loads — immediate offset only (register-offset → interpreter fallback)
         Opcode::Ldr if is_complex_addressing(insn) => {

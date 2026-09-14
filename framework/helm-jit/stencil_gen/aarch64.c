@@ -492,6 +492,22 @@ void stencil_rev(uint64_t* regs, uint8_t* mem) {
 }
 
 
+void stencil_rev_w(uint64_t* regs, uint8_t* mem) {
+    /* REV Wd, Wn: byte-swap the low 32 bits, zero-extending into Xd.
+     *
+     * Not expressible as the 64-bit template plus the compiler's W-rezero
+     * epilogue: bswap64 moves the low four bytes to the *top* of the register,
+     * so re-zeroing the upper half erases them and leaves the reversed high
+     * half behind. Hence a template of its own (#712).
+     *
+     * Storing the full u64 leaves the upper 32 bits clear, so the W-rezero
+     * epilogue the compiler appends for every sf=0 write is a harmless no-op
+     * here rather than something this template has to opt out of. */
+    REG_STORE(HOLE_RD_OFF, (uint64_t)__builtin_bswap32((uint32_t)REG_LOAD(HOLE_RN_OFF)));
+    PRESERVE_MEM();
+}
+
+
 /* ═══════════════════════════════════════════════════════════════════════════
  * Loads (via helper function pointer)
  * ═══════════════════════════════════════════════════════════════════════════ */

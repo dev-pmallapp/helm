@@ -1301,3 +1301,63 @@ fn stencil_vs_interp_add_imm_and_ext_still_read_sp() {
     // ADD X0, SP, X1 — extended-register form (UXTX), Rn = 31 is SP.
     assert_stencil_matches_interpreter(0x8b2163e0, 0x1000, &init, "ADD X0, SP, X1");
 }
+
+/// Like [`assert_stencil_matches_interpreter`], but a rejected or missing
+/// stencil is a failure rather than a skip.
+///
+/// The skipping variant cannot express "this opcode must compile": when the
+/// lookup rejects, it prints a note and returns, so the test passes whether or
+/// not the stencil exists. Every W-form coverage claim is exactly a claim about
+/// which opcodes compile, so asserting on that is the whole point (#712).
+fn assert_stencil_compiles_and_matches(raw: u32, pc: u64, init: &InitState, label: &str) {
+    let insn = aarch64_decode(raw, pc)
+        .unwrap_or_else(|e| panic!("[{label}] decode failed for {raw:#010x}: {e}"));
+
+    match data::lookup_stencil_a64(&insn) {
+        Some(data::StencilLookup::Found(_)) => {}
+        Some(data::StencilLookup::Rejected(reason)) => panic!(
+            "[{label}] expected a stencil for {:?}, but the lookup rejected it: {reason}",
+            insn.opcode
+        ),
+        None => panic!(
+            "[{label}] expected a stencil for {:?}, but there is no entry at all",
+            insn.opcode
+        ),
+    }
+
+    assert_stencil_matches_interpreter(raw, pc, init, label);
+}
+
+#[test]
+fn rev_w_form_reverses_only_the_low_four_bytes() {
+    // `REV Wd, Wn` byte-swaps the low 32 bits and zero-extends; the 64-bit
+    // template byte-swaps all eight, and the compiler's W-rezero epilogue then
+    // keeps the *high* four reversed -- the wrong answer. Rather than
+    // miscompile, the lookup rejected every sf=0 `Rev` as `w-register`, which
+    // made it 650 of 2935 JIT fallbacks on an L4Re boot: the largest single
+    // opcode reject in the run (#712).
+    let mut init = InitState::default();
+    init.x[1] = 0x1122_3344_5566_7788;
+    assert_stencil_compiles_and_matches(0x5ac00820, 0x1000, &init, "REV W0, W1");
+}
+
+#[test]
+fn rev_x_form_still_reverses_all_eight_bytes() {
+    // The other direction: the 64-bit form was always correct and must stay
+    // so, otherwise a W-form template that is wired up too eagerly would
+    // silently truncate every `REV Xd, Xn` to 32 bits.
+    let mut init = InitState::default();
+    init.x[1] = 0x1122_3344_5566_7788;
+    assert_stencil_compiles_and_matches(0xdac00c20, 0x1000, &init, "REV X0, X1");
+}
+
+#[test]
+fn rev_w_form_works_in_place() {
+    // `REV W0, W0` is the common idiom -- byte-swap in place. Rd and Rn resolve
+    // to the same slot, so a template that read Rn after storing Rd, or that
+    // patched the two offset holes in the wrong order, would swap the already
+    // swapped value back (#712).
+    let mut init = InitState::default();
+    init.x[0] = 0xDEAD_BEEF_1234_5678;
+    assert_stencil_compiles_and_matches(0x5ac00800, 0x1000, &init, "REV W0, W0");
+}
