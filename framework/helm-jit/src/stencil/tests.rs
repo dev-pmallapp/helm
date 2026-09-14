@@ -1361,3 +1361,173 @@ fn rev_w_form_works_in_place() {
     init.x[0] = 0xDEAD_BEEF_1234_5678;
     assert_stencil_compiles_and_matches(0x5ac00800, 0x1000, &init, "REV W0, W0");
 }
+
+// ── W-form flag-setting stencils (#714) ─────────────────────────────────────
+//
+// ADDS/SUBS/ANDS with sf=0 compute N, Z, C and V over 32 bits: N is bit 31,
+// Z is "the low 32 bits are zero", and C/V come from a 32-bit add or subtract.
+// The X-form templates in `stencil_gen/aarch64.c` capture the host flags of a
+// 64-bit `addq`/`subq`, which answers a different question, so the lookup
+// rejected every sf=0 form as `w-register` rather than miscompile. That reject
+// is 625 of 2935 JIT fallbacks on an L4Re boot — the rest of #685 once #712
+// took REV out.
+//
+// Each pair below is deliberate: the W case that was rejected, and the X case
+// that was already right. A W template wired up too eagerly — dispatching both
+// widths to the 32-bit capture — would turn the second half of each pair red.
+
+#[test]
+fn adds_imm_w_form_takes_z_and_c_from_the_low_32_bits() {
+    // 0xFFFF_FFFF + 1 is 0 with a carry out in 32 bits, and 0x1_0000_0000
+    // with no carry out in 64. The X template answers the 64-bit question:
+    // Z=0, C=0, where the W form must report Z=1, C=1.
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0000_FFFF_FFFF;
+    assert_stencil_compiles_and_matches(0x31000420, 0x1000, &init, "ADDS W0, W1, #1");
+}
+
+#[test]
+fn adds_imm_x_form_still_takes_z_and_c_from_all_64_bits() {
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0000_FFFF_FFFF;
+    assert_stencil_compiles_and_matches(0xb1000420, 0x1000, &init, "ADDS X0, X1, #1");
+}
+
+#[test]
+fn subs_imm_w_form_takes_n_and_c_from_the_low_32_bits() {
+    // Low half is zero, so the W form borrows: N=1, C=0. In 64 bits
+    // 0x1_0000_0000 - 1 borrows from nothing: N=0, C=1. Both flags invert.
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0001_0000_0000;
+    assert_stencil_compiles_and_matches(0x71000420, 0x1000, &init, "SUBS W0, W1, #1");
+}
+
+#[test]
+fn subs_imm_x_form_still_takes_n_and_c_from_all_64_bits() {
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0001_0000_0000;
+    assert_stencil_compiles_and_matches(0xf1000420, 0x1000, &init, "SUBS X0, X1, #1");
+}
+
+#[test]
+fn adds_reg_w_form_takes_n_and_v_from_the_low_32_bits() {
+    // 0x7FFF_FFFF + 1 overflows the 32-bit signed range: N=1, V=1. As a
+    // 64-bit add it is an unremarkable 0x8000_0000: N=0, V=0.
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0000_7FFF_FFFF;
+    init.x[2] = 1;
+    assert_stencil_compiles_and_matches(0x2b020020, 0x1000, &init, "ADDS W0, W1, W2");
+}
+
+#[test]
+fn adds_reg_x_form_still_takes_n_and_v_from_all_64_bits() {
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0000_7FFF_FFFF;
+    init.x[2] = 1;
+    assert_stencil_compiles_and_matches(0xab020020, 0x1000, &init, "ADDS X0, X1, X2");
+}
+
+#[test]
+fn subs_reg_w_form_takes_v_from_the_low_32_bits() {
+    // 0x8000_0000 - 1 is INT32_MIN - 1: V=1 in 32 bits, V=0 in 64.
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0000_8000_0000;
+    init.x[2] = 1;
+    assert_stencil_compiles_and_matches(0x6b020020, 0x1000, &init, "SUBS W0, W1, W2");
+}
+
+#[test]
+fn subs_reg_x_form_still_takes_v_from_all_64_bits() {
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0000_8000_0000;
+    init.x[2] = 1;
+    assert_stencil_compiles_and_matches(0xeb020020, 0x1000, &init, "SUBS X0, X1, X2");
+}
+
+#[test]
+fn cmp_w_form_sets_flags_without_writing_the_destination() {
+    // `CMP Wn, #imm` is `SUBS WZR, Wn, #imm`. The template must keep skipping
+    // the Rd store — XZR has to stay zero for a later `MOV Xd, Xm` in the same
+    // block — while still publishing 32-bit flags.
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0001_0000_0000;
+    assert_stencil_compiles_and_matches(0x7100043f, 0x1000, &init, "CMP W1, #1");
+}
+
+#[test]
+fn ands_imm_w_form_takes_n_from_bit_31() {
+    // The mask and the result both sit in the low half, so only N separates
+    // the two widths: bit 31 is set, bit 63 is not.
+    let mut init = InitState::default();
+    init.x[1] = 0x0000_0000_8000_0000;
+    assert_stencil_compiles_and_matches(0x72103c20, 0x1000, &init, "ANDS W0, W1, #0xffff0000");
+}
+
+#[test]
+fn ands_imm_x_form_still_takes_n_from_bit_63() {
+    let mut init = InitState::default();
+    init.x[1] = 0x8000_0000_0000_0000;
+    assert_stencil_compiles_and_matches(
+        0xf2607c20,
+        0x1000,
+        &init,
+        "ANDS X0, X1, #0xffffffff00000000",
+    );
+}
+
+#[test]
+fn w_form_flag_setters_sweep_every_carry_and_overflow_boundary() {
+    // The single-value tests above pin one flag each. This sweeps the values
+    // where a 32-bit and a 64-bit interpretation part ways — the low-half
+    // wrap points and the 32-bit sign boundary — across all four opcodes, so
+    // a template that gets one flag right by accident still fails here.
+    let boundaries: [u64; 8] = [
+        0x0000_0000_0000_0000,
+        0x0000_0000_0000_0001,
+        0x0000_0000_7FFF_FFFF,
+        0x0000_0000_8000_0000,
+        0x0000_0000_FFFF_FFFF,
+        0x0000_0001_0000_0000,
+        0xFFFF_FFFF_FFFF_FFFF,
+        0x1234_5678_9ABC_DEF0,
+    ];
+    for &v in &boundaries {
+        for &rm in &boundaries {
+            let mut init = InitState::default();
+            init.x[1] = v;
+            init.x[2] = rm;
+            assert_stencil_compiles_and_matches(
+                0x2b020020,
+                0x1000,
+                &init,
+                &format!("ADDS W0, W1, W2 with W1={v:#x} W2={rm:#x}"),
+            );
+            assert_stencil_compiles_and_matches(
+                0x6b020020,
+                0x1000,
+                &init,
+                &format!("SUBS W0, W1, W2 with W1={v:#x} W2={rm:#x}"),
+            );
+        }
+        let mut init = InitState::default();
+        init.x[1] = v;
+        assert_stencil_compiles_and_matches(
+            0x31000420,
+            0x1000,
+            &init,
+            &format!("ADDS W0, W1, #1 with W1={v:#x}"),
+        );
+        assert_stencil_compiles_and_matches(
+            0x71000420,
+            0x1000,
+            &init,
+            &format!("SUBS W0, W1, #1 with W1={v:#x}"),
+        );
+        assert_stencil_compiles_and_matches(
+            0x72103c20,
+            0x1000,
+            &init,
+            &format!("ANDS W0, W1, #0xffff0000 with W1={v:#x}"),
+        );
+    }
+}
