@@ -87,6 +87,10 @@ They are stated in full at the top of `CLAUDE.md`; the short form is:
    A fix without a regression test is not a fix.
 3. **No orphan issues.** Every issue hangs off a `[Story]`, every Story off an
    `[Epic]`; create the category first if none fits.
+4. **Delegate by the cost of being wrong.** `haiku` for bulk search and log
+   scraping, `sonnet` for pre-decided implementation and tests, `opus` for
+   debugging, design and review. Tasks in that table must be delegated with
+   that model override.
 
 The rules below govern what the *code* may look like. The ones above govern how
 it gets there, and are just as binding.

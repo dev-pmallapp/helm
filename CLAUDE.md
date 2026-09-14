@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Hard Rules (non-negotiable)
 
-These three govern *how* work enters and leaves the repo. The design rules
-further down govern what the code may look like; these govern the process, and
-they are not subject to "it was only a one-liner".
+These four govern *how* work enters and leaves the repo, and who does it. The
+design rules further down govern what the code may look like; these govern the
+process, and they are not subject to "it was only a one-liner".
 
 ### 1. Every defect goes through GitHub — no silent fixes
 
@@ -99,6 +99,47 @@ an **Epic**:
 - An Epic carries the acceptance for the whole outcome; a Story carries the
   acceptance for its slice. A leaf that does not move some parent's acceptance
   closer probably belongs in a different category.
+
+### 4. The model is chosen by the cost of being wrong — delegate accordingly
+
+Work in this repo is not uniform. Scraping a `jit_rejects` histogram and
+diagnosing a stencil miscompile do not deserve the same model, and spending the
+strongest model on the former is as wrong as spending the weakest on the latter.
+
+**A task in the table below MUST be delegated** via the `Agent` tool with that
+`model` override. Handling one inline instead is allowed only if you say why in
+your reply — "it was faster to just do it" is a reason; silently absorbing it is
+not.
+
+| Model | Task class |
+|---|---|
+| `haiku` | Bulk greps and file inventory; scraping logs, histograms and benchmark output; running long sweeps or boot runs and summarising the result; mechanical renames across many files |
+| `sonnet` | Implementing a fix whose shape is already decided; writing tests to a stated spec; doc and comment passes; filing a GitHub issue from findings already in hand |
+| `opus` | Debugging — especially miscompiles and JIT/interpreter divergence; design decisions; reviewing a fix for correctness; anything touching the inviolable design rules below |
+
+```
+Agent({ subagent_type: "Explore", model: "haiku",
+        description: "scrape reject histogram",
+        prompt: "Run <cmd>, report the jit_rejects table and nothing else." })
+```
+
+- **`haiku` work must come back as a conclusion, not a transcript.** Say exactly
+  what to report. A bulk search that returns forty file dumps has cost more
+  context than doing it inline would have.
+- **`sonnet` work must arrive pre-decided.** If the delegated task still needs a
+  judgement call — which of two fixes, whether a workaround is acceptable — that
+  is `opus` work, or it comes back to you. A subagent guessing at a design
+  decision is how the wrong fix lands with a confident commit message.
+- **`opus` work does not get delegated away from a session already on Opus.**
+  The table routes work *down* from the session model, never sideways; spawning
+  an Opus subagent from an Opus session buys a cold context and nothing else.
+  The exception is `subagent_type: "fork"`, which inherits this conversation —
+  use it when the work needs everything established here and you want its tool
+  output kept out of your own context.
+- **The mandate does not transfer the judgement.** Whatever a subagent reports,
+  the conclusions you act on and state are yours: verify a claim before building
+  on it, and never relay a subagent's finding as established without checking it.
+  This is doubly true for `haiku` results, which are the cheapest to get wrong.
 
 ## Project State
 
