@@ -921,3 +921,190 @@ void stencil_nop(uint64_t* regs, uint8_t* mem) {
     PRESERVE_MEM();
 }
 
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Flag-setting — W forms
+ *
+ * ADDS/SUBS/ANDS with sf=0 compute every flag over 32 bits: N is bit 31, Z is
+ * "the low 32 bits are zero", and C/V come from a 32-bit add or subtract. The
+ * X templates above capture the host flags of a 64-bit `addq`/`subq`, which is
+ * a different question, so the lookup rejected every sf=0 form as `w-register`
+ * rather than miscompile it — 625 of 2935 JIT fallbacks on an L4Re boot (#714).
+ *
+ * The templates below are the X ones with the width changed: `addl`/`subl` on
+ * 32-bit operands put SF at bit 31, set ZF from the 32-bit result, and produce
+ * CF/OF for the 32-bit operation — exactly ARM's W-form NZCV.
+ *
+ * Each stores a zero-extended u32, so the compiler's W-rezero epilogue
+ * (`needs_w_rezero`, compiler.rs) stays a harmless no-op, and each keeps the
+ * X templates' `Rd != XZR` guard so `CMP`/`TST` leave XZR at zero.
+ *
+ * The destroyed operand is `"+r"` rather than the X templates' input-only
+ * `"r"`: the asm clobbers it, and telling the compiler so costs nothing here.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+void stencil_adds_imm_w(uint64_t* regs, uint8_t* mem) {
+    uint32_t rn = (uint32_t)REG_LOAD(HOLE_RN_OFF);
+    uint32_t imm = (uint32_t)(uint64_t)(uintptr_t)HOLE_IMM;
+    uint32_t result = rn + imm;
+    if ((uintptr_t)HOLE_RD_OFF != XZR_OFF) REG_STORE(HOLE_RD_OFF, (uint64_t)result);
+
+    uint32_t nzcv;
+    uint32_t scratch = rn;
+    __asm__ volatile(
+        "addl %[imm_val], %[scratch]\n\t"
+        "pushfq\n\t"
+        "popq %%rax\n\t"
+        /* Build NZCV: N=bit31(result), Z=ZF, C=CF, V=OF */
+        "xorl %[nzcv], %[nzcv]\n\t"
+        "bt $7, %%eax\n\t"          /* SF → N */
+        "jnc 1f\n\t"
+        "orl $0x80000000, %[nzcv]\n\t"
+        "1:\n\t"
+        "bt $6, %%eax\n\t"          /* ZF → Z */
+        "jnc 2f\n\t"
+        "orl $0x40000000, %[nzcv]\n\t"
+        "2:\n\t"
+        "bt $0, %%eax\n\t"          /* CF → C */
+        "jnc 3f\n\t"
+        "orl $0x20000000, %[nzcv]\n\t"
+        "3:\n\t"
+        "bt $11, %%eax\n\t"         /* OF → V */
+        "jnc 4f\n\t"
+        "orl $0x10000000, %[nzcv]\n\t"
+        "4:\n\t"
+        : [nzcv] "=&r"(nzcv), [scratch] "+r"(scratch)
+        : [imm_val] "r"(imm)
+        : "rax", "cc", "memory"
+    );
+    *(uint32_t*)((char*)regs + NZCV_OFF) = nzcv;
+    PRESERVE_MEM();
+}
+
+
+void stencil_subs_imm_w(uint64_t* regs, uint8_t* mem) {
+    uint32_t rn = (uint32_t)REG_LOAD(HOLE_RN_OFF);
+    uint32_t imm = (uint32_t)(uint64_t)(uintptr_t)HOLE_IMM;
+    uint32_t result = rn - imm;
+    /* Skip the write when Rd is XZR (the CMP alias) — see stencil_subs_imm. */
+    if ((uintptr_t)HOLE_RD_OFF != XZR_OFF) REG_STORE(HOLE_RD_OFF, (uint64_t)result);
+
+    uint32_t nzcv;
+    uint32_t scratch = rn;
+    __asm__ volatile(
+        "subl %[imm_val], %[scratch]\n\t"
+        "pushfq\n\t"
+        "popq %%rax\n\t"
+        "xorl %[nzcv], %[nzcv]\n\t"
+        "bt $7, %%eax\n\t"
+        "jnc 1f\n\t"
+        "orl $0x80000000, %[nzcv]\n\t"
+        "1:\n\t"
+        "bt $6, %%eax\n\t"
+        "jnc 2f\n\t"
+        "orl $0x40000000, %[nzcv]\n\t"
+        "2:\n\t"
+        "bt $0, %%eax\n\t"          /* CF → invert for ARM C */
+        "jc 3f\n\t"                 /* CF=1 means borrow → ARM C=0 */
+        "orl $0x20000000, %[nzcv]\n\t"
+        "3:\n\t"
+        "bt $11, %%eax\n\t"
+        "jnc 4f\n\t"
+        "orl $0x10000000, %[nzcv]\n\t"
+        "4:\n\t"
+        : [nzcv] "=&r"(nzcv), [scratch] "+r"(scratch)
+        : [imm_val] "r"(imm)
+        : "rax", "cc", "memory"
+    );
+    *(uint32_t*)((char*)regs + NZCV_OFF) = nzcv;
+    PRESERVE_MEM();
+}
+
+
+void stencil_adds_reg_w(uint64_t* regs, uint8_t* mem) {
+    uint32_t rn = (uint32_t)REG_LOAD(HOLE_RN_OFF);
+    uint32_t rm = (uint32_t)REG_LOAD(HOLE_RM_OFF);
+    uint32_t result = rn + rm;
+    if ((uintptr_t)HOLE_RD_OFF != XZR_OFF) REG_STORE(HOLE_RD_OFF, (uint64_t)result);
+
+    uint32_t nzcv;
+    uint32_t scratch = rn;
+    __asm__ volatile(
+        "addl %[rm_val], %[scratch]\n\t"
+        "pushfq\n\t"
+        "popq %%rax\n\t"
+        "xorl %[nzcv], %[nzcv]\n\t"
+        "bt $7, %%eax\n\t"
+        "jnc 1f\n\t"
+        "orl $0x80000000, %[nzcv]\n\t"
+        "1: bt $6, %%eax\n\t"
+        "jnc 2f\n\t"
+        "orl $0x40000000, %[nzcv]\n\t"
+        "2: bt $0, %%eax\n\t"
+        "jnc 3f\n\t"
+        "orl $0x20000000, %[nzcv]\n\t"
+        "3: bt $11, %%eax\n\t"
+        "jnc 4f\n\t"
+        "orl $0x10000000, %[nzcv]\n\t"
+        "4:\n\t"
+        : [nzcv] "=&r"(nzcv), [scratch] "+r"(scratch)
+        : [rm_val] "r"(rm)
+        : "rax", "cc", "memory"
+    );
+    *(uint32_t*)((char*)regs + NZCV_OFF) = nzcv;
+    PRESERVE_MEM();
+}
+
+
+void stencil_subs_reg_w(uint64_t* regs, uint8_t* mem) {
+    uint32_t rn = (uint32_t)REG_LOAD(HOLE_RN_OFF);
+    uint32_t rm = (uint32_t)REG_LOAD(HOLE_RM_OFF);
+    uint32_t result = rn - rm;
+    if ((uintptr_t)HOLE_RD_OFF != XZR_OFF) REG_STORE(HOLE_RD_OFF, (uint64_t)result);
+
+    uint32_t nzcv;
+    uint32_t scratch = rn;
+    __asm__ volatile(
+        "subl %[rm_val], %[scratch]\n\t"
+        "pushfq\n\t"
+        "popq %%rax\n\t"
+        "xorl %[nzcv], %[nzcv]\n\t"
+        "bt $7, %%eax\n\t"
+        "jnc 1f\n\t"
+        "orl $0x80000000, %[nzcv]\n\t"
+        "1: bt $6, %%eax\n\t"
+        "jnc 2f\n\t"
+        "orl $0x40000000, %[nzcv]\n\t"
+        "2: bt $0, %%eax\n\t"
+        "jc 3f\n\t"
+        "orl $0x20000000, %[nzcv]\n\t"
+        "3: bt $11, %%eax\n\t"
+        "jnc 4f\n\t"
+        "orl $0x10000000, %[nzcv]\n\t"
+        "4:\n\t"
+        : [nzcv] "=&r"(nzcv), [scratch] "+r"(scratch)
+        : [rm_val] "r"(rm)
+        : "rax", "cc", "memory"
+    );
+    *(uint32_t*)((char*)regs + NZCV_OFF) = nzcv;
+    PRESERVE_MEM();
+}
+
+
+void stencil_ands_imm_w(uint64_t* regs, uint8_t* mem) {
+    /* ANDS Wd, Wn, #imm: C and V are always zero, so only N and Z separate
+     * this from the X template — and only N actually differs, since the W-form
+     * bitmask immediate has a clear upper half that zeroes it in the result
+     * either way. N is bit 31 here, not bit 63. */
+    uint32_t rn = (uint32_t)REG_LOAD(HOLE_RN_OFF);
+    uint32_t imm = (uint32_t)LOAD_HOLE_64(HOLE_IMM);
+    uint32_t result = rn & imm;
+    if ((uintptr_t)HOLE_RD_OFF != XZR_OFF) REG_STORE(HOLE_RD_OFF, (uint64_t)result);
+
+    uint32_t nzcv = 0;
+    if (result & (1U << 31)) nzcv |= 0x80000000;
+    if (result == 0) nzcv |= 0x40000000;
+    *(uint32_t*)((char*)regs + NZCV_OFF) = nzcv;
+    PRESERVE_MEM();
+}

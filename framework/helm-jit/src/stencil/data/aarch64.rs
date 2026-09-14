@@ -31,6 +31,17 @@ fn is_complex_addressing(insn: &Instruction) -> bool {
     insn.extend_type != 0 || insn.rm != 0 || insn.pre_index || insn.post_index
 }
 
+/// Pick the X- or W-form template for an opcode whose 64-bit template does not
+/// describe its 32-bit behaviour.
+#[inline]
+fn sf_pick<'a>(insn: &Instruction, x_form: &'a Stencil, w_form: &'a Stencil) -> &'a Stencil {
+    if insn.sf {
+        x_form
+    } else {
+        w_form
+    }
+}
+
 /// Look up a stencil for an AArch64 instruction.
 ///
 /// Returns `Some(Found(&Stencil))` for supported opcodes,
@@ -48,8 +59,6 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
     //
     // Opcodes where the 64-bit template diverges from W-form semantics and
     // must still be rejected:
-    //   - Flag-setting: AddsImm/SubsImm/AndsImm/AddsReg/SubsReg — N/V depend
-    //     on operand width (sign bit at 31 vs 63).
     //   - Division: Sdiv/Udiv — `(a/b) mod 2^32 ≠ (a%2^32 / b%2^32) mod 2^32`.
     //     W-form needs sign/zero-extend of the low 32 bits before dividing.
     //   - Bitfield: Sbfm/Ubfm — `immr`/`imms` are 32-bit-relative for sf=0.
@@ -60,19 +69,13 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
     //
     // Rev is no longer in that list: it has a W-form template of its own
     // (STENCIL_REV_W) and is dispatched on `sf` below. See #712.
+    //
+    // Nor are the flag-setters AddsImm/SubsImm/AndsImm/AddsReg/SubsReg: each
+    // has a `_W` template that computes NZCV over 32 bits, and each is
+    // dispatched on `sf` below. See #714.
     let needs_sf_reject = matches!(
         insn.opcode,
-        Opcode::AddsImm
-            | Opcode::SubsImm
-            | Opcode::AndsImm
-            | Opcode::AddsReg
-            | Opcode::SubsReg
-            | Opcode::Sdiv
-            | Opcode::Udiv
-            | Opcode::Sbfm
-            | Opcode::Ubfm
-            | Opcode::Clz
-            | Opcode::Extr
+        Opcode::Sdiv | Opcode::Udiv | Opcode::Sbfm | Opcode::Ubfm | Opcode::Clz | Opcode::Extr
     );
     if needs_sf_reject && !insn.sf {
         return Some(Rejected(generic::W_REGISTER));
@@ -100,12 +103,14 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
         // Data processing — immediate
         Opcode::AddImm => &STENCIL_ADD_IMM,
         Opcode::SubImm => &STENCIL_SUB_IMM,
-        Opcode::AddsImm => &STENCIL_ADDS_IMM,
-        Opcode::SubsImm => &STENCIL_SUBS_IMM,
+        // Flag-setting: NZCV is width-dependent, so each width gets its own
+        // template rather than one template plus the W-rezero epilogue (#714).
+        Opcode::AddsImm => sf_pick(insn, &STENCIL_ADDS_IMM, &STENCIL_ADDS_IMM_W),
+        Opcode::SubsImm => sf_pick(insn, &STENCIL_SUBS_IMM, &STENCIL_SUBS_IMM_W),
         Opcode::AndImm => &STENCIL_AND_IMM,
         Opcode::OrrImm => &STENCIL_ORR_IMM,
         Opcode::EorImm => &STENCIL_EOR_IMM,
-        Opcode::AndsImm => &STENCIL_ANDS_IMM,
+        Opcode::AndsImm => sf_pick(insn, &STENCIL_ANDS_IMM, &STENCIL_ANDS_IMM_W),
 
         // MOV variants
         Opcode::Movz => &STENCIL_MOVZ,
@@ -115,8 +120,8 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
         // Data processing — register
         Opcode::AddReg => &STENCIL_ADD_REG,
         Opcode::SubReg => &STENCIL_SUB_REG,
-        Opcode::AddsReg => &STENCIL_ADDS_REG,
-        Opcode::SubsReg => &STENCIL_SUBS_REG,
+        Opcode::AddsReg => sf_pick(insn, &STENCIL_ADDS_REG, &STENCIL_ADDS_REG_W),
+        Opcode::SubsReg => sf_pick(insn, &STENCIL_SUBS_REG, &STENCIL_SUBS_REG_W),
         Opcode::AndReg => &STENCIL_AND_REG,
         Opcode::OrrReg => &STENCIL_ORR_REG,
         Opcode::EorReg => &STENCIL_EOR_REG,
@@ -162,13 +167,7 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
         Opcode::Clz => &STENCIL_CLZ,
         // REV Wd, Wn reverses four bytes, REV Xd, Xn reverses eight -- two
         // templates, not one template plus the W-rezero epilogue (#712).
-        Opcode::Rev => {
-            if insn.sf {
-                &STENCIL_REV
-            } else {
-                &STENCIL_REV_W
-            }
-        }
+        Opcode::Rev => sf_pick(insn, &STENCIL_REV, &STENCIL_REV_W),
 
         // Loads — immediate offset only (register-offset → interpreter fallback)
         Opcode::Ldr if is_complex_addressing(insn) => {
