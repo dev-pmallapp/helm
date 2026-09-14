@@ -1,6 +1,6 @@
 # Plan P1 — Runtime: active vCPU, JIT, dispatch, atomics
 
-**Goal:** Fix **multi-vCPU semantic gaps** called out in [`cursor-v2-runtime.md`](../research/cursor-v2-runtime.md) and align with [`aarch64-fs-smp-virt-progress.md`](aarch64-fs-smp-virt-progress.md) (IRQ line per CPU, not CPU0 only).  
+**Goal:** Fix **multi-vCPU semantic gaps** called out in `docs/research/cursor-v2-runtime.md` (archived) and align with [`aarch64-fs-smp-virt-progress.md`](aarch64-fs-smp-virt-progress.md) (IRQ line per CPU, not CPU0 only).  
 **Depends on:** P0 correctness merged or at least GIC + Virtqueue paths stable for testing.
 
 ---

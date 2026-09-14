@@ -1,6 +1,6 @@
 # helm-ng Developer Testing Guide
 
-> Cross-references: [`docs/architecture/traits.md`](architecture/traits.md) | [`docs/api.md`](api.md)
+> Cross-references: `docs/architecture/traits.md` (archived) | [`docs/api.md`](api.md)
 
 ---
 
@@ -1925,4 +1925,4 @@ bash scripts/diff_test.sh tests/binaries/riscv64/
 
 ---
 
-*Cross-references: [`docs/architecture/traits.md`](architecture/traits.md) for `TimingModel` and ISA trait definitions; [`docs/api.md`](api.md) for the full `HelmEngine`, `ArchState`, `MemoryMap`, and `HartException` API surface.*
+*Cross-references: `docs/architecture/traits.md` (archived) for `TimingModel` and ISA trait definitions; [`docs/api.md`](api.md) for the full `HelmEngine`, `ArchState`, `MemoryMap`, and `HartException` API surface.*

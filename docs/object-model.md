@@ -1,6 +1,6 @@
 # helm-ng Object Model
 
-> Cross-references: [`api.md`](./api.md) · [`architecture/python-rust-boundary.md`](./architecture/python-rust-boundary.md)
+> Cross-references: [`api.md`](./api.md) · `docs/architecture/python-rust-boundary.md` (archived)
 
 This page describes the **current public object model** exposed by the
 `helm` Python package and how it maps onto the Rust simulation core.

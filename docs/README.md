@@ -67,20 +67,20 @@ selects the default two-level L1D/L2 estimator. Use the Python
 
 ## Quick Links
 
-- [Architecture Overview](architecture/overview.md) — system design and
-  positioning vs QEMU/gem5/Simics
-- [Crate Map](architecture/crate-map.md) — all 27 crates with
-  dependency graph
-- [Execution Pipeline](architecture/execution-pipeline.md) —
-  fetch-decode-execute data flow
-- [Memory Model](architecture/memory-model.md) — address spaces, MMU,
-  TLB, cache hierarchy
-- [Timing Model](architecture/timing-model.md) — VirtualTiming through
-  AccurateTiming
-- [Device Model](architecture/device-model.md) — Device trait, MMIO,
-  interrupt wiring
-- [Comparisons](architecture/comparison-qemu.md) — how helm-ng relates
-  to QEMU, gem5, Simics, and Higan
+- [System Architecture](ARCHITECTURE.md) — type hierarchy, crate map,
+  execution pipeline, memory and device models
+- [SimObject Model](object-model.md) — lifecycle, wiring rules,
+  checkpoint protocol
+- [Trait Reference](traits.md) — `ExecContext`, `SimObject`, `Device`,
+  `TimingModel` and the rest
+- [API Reference](api.md) — Rust and Python
+- [Testing Strategy](testing.md)
+- [Open Work Items](TODO.md), and the live plans under
+  [`plans/`](plans/cursor-plan-00-roadmap.md)
+
+The per-topic architecture notes that used to be listed here were archived
+along with the rest of the stale documentation tree; recover one with
+`git show docs-archive-20260914:docs/architecture/crate-map.md`.
 
 ## Building the Docs
 

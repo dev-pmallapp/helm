@@ -2,13 +2,13 @@
 
 **Created:** 2026-04-07  
 **Updated:** 2026-04-17  
-**Purpose:** Map [`docs/research/`](../research/) audits (`cursor-v2-*`, [`cursor-cross-cutting.md`](../research/cursor-cross-cutting.md)) onto **actionable plans** in this directory and existing product plans.
+**Purpose:** Map `docs/research` (archived) audits (`cursor-v2-*`, `docs/research/cursor-cross-cutting.md` (archived)) onto **actionable plans** in this directory and existing product plans.
 
 ---
 
 ## RISC-V SE (status in tree)
 
-Implementation lives in code; track remaining work via cursor plans and [`cursor-v2-runtime.md`](../research/cursor-v2-runtime.md).
+Implementation lives in code; track remaining work via cursor plans and `docs/research/cursor-v2-runtime.md` (archived).
 
 | Item | Location / note |
 |------|-----------------|
@@ -25,9 +25,9 @@ These are **not** fully replaced by the cursor execution series; keep them for d
 
 | Plan | Topic | Relationship to cursor research |
 |------|--------|--------------------------------|
-| [`smp-timing-model-analysis.md`](smp-timing-model-analysis.md) | Timing models × cooperative scheduling | Aligns with [`cursor-v2-runtime.md`](../research/cursor-v2-runtime.md) **active vCPU** and probe threading notes |
+| [`smp-timing-model-analysis.md`](smp-timing-model-analysis.md) | Timing models × cooperative scheduling | Aligns with `docs/research/cursor-v2-runtime.md` (archived) **active vCPU** and probe threading notes |
 | [`aarch64-fs-smp-virt-progress.md`](aarch64-fs-smp-virt-progress.md) | SMP, GIC SGIs/PPIs, PSCI | **Direct overlap** with [`cursor-plan-02-runtime-active-vcpu.md`](cursor-plan-02-runtime-active-vcpu.md); IRQ **line** polling per vCPU is fixed in code — doc still lists GIC banking/routing gaps |
-| [`aarch64-fs-virt-machine-completeness.md`](aarch64-fs-virt-machine-completeness.md) | QEMU virt parity, DTB in Rust | Overlaps [`cursor-v2-python.md`](../research/cursor-v2-python.md) platform coupling |
+| [`aarch64-fs-virt-machine-completeness.md`](aarch64-fs-virt-machine-completeness.md) | QEMU virt parity, DTB in Rust | Overlaps `docs/research/cursor-v2-python.md` (archived) platform coupling |
 | [`aarch64-se-real-guest-threads.md`](aarch64-se-real-guest-threads.md) | SE `clone`/host threads | Separate long-horizon |
 | [`jit-rmsb-phase1-phase2.md`](jit-rmsb-phase1-phase2.md) | JIT performance phases | Orthogonal to correctness fixes; run after FS JIT vCPU context is stable |
 
@@ -71,13 +71,13 @@ The cross-cutting doc defines **Critical / High** items. Execution order:
 
 | Research | Use when |
 |----------|----------|
-| [`cursor-v2-overview.md`](../research/cursor-v2-overview.md) | Taxonomy (design vs correctness vs ...) |
-| [`cursor-v2-framework.md`](../research/cursor-v2-framework.md) | `framework/*` |
-| [`cursor-v2-debug.md`](../research/cursor-v2-debug.md) | `debug/*` |
-| [`cursor-v2-hw.md`](../research/cursor-v2-hw.md) | `hw/*` |
-| [`cursor-v2-runtime.md`](../research/cursor-v2-runtime.md) | `helm-arch`, `helm-engine`, ... |
-| [`cursor-v2-python.md`](../research/cursor-v2-python.md) | `helm-python` |
-| [`cursor-cross-cutting.md`](../research/cursor-cross-cutting.md) | Workspace-wide patterns + priority matrix |
+| `docs/research/cursor-v2-overview.md` (archived) | Taxonomy (design vs correctness vs ...) |
+| `docs/research/cursor-v2-framework.md` (archived) | `framework/*` |
+| `docs/research/cursor-v2-debug.md` (archived) | `debug/*` |
+| `docs/research/cursor-v2-hw.md` (archived) | `hw/*` |
+| `docs/research/cursor-v2-runtime.md` (archived) | `helm-arch`, `helm-engine`, ... |
+| `docs/research/cursor-v2-python.md` (archived) | `helm-python` |
+| `docs/research/cursor-cross-cutting.md` (archived) | Workspace-wide patterns + priority matrix |
 
 ---
 

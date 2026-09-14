@@ -1,6 +1,6 @@
 # Plan P1 — HW: live IOMMU wiring, SMMU correctness, and MMIO size rollout
 
-**Goal:** Close the remaining hardware gaps from [`cursor-v2-hw.md`](../research/cursor-v2-hw.md), [`cursor-hw.md`](../research/cursor-hw.md), and [`cursor-cross-cutting.md`](../research/cursor-cross-cutting.md) after the recent SMMUv3 unit and harness work.  
+**Goal:** Close the remaining hardware gaps from `docs/research/cursor-v2-hw.md` (archived), `docs/research/cursor-hw.md` (archived), and `docs/research/cursor-cross-cutting.md` (archived) after the recent SMMUv3 unit and harness work.  
 **Depends on:** P0 merged or at least stable on VirtIO fault handling and PCI narrow-access pilot; current SMMUv3 harness coverage in `runtime/helm-engine/tests/smmuv3_harness.rs`.
 
 ---
@@ -23,7 +23,7 @@ Resolved in code:
 
 ## Track A — IOMMU TLB correctness: ASID-sensitive lookup -- DONE
 
-**Refs:** `hw/helm-hw-iommu/src/common/tlb.rs`, `hw/helm-hw-iommu/src/smmu/mod.rs`, [`cursor-cross-cutting.md`](../research/cursor-cross-cutting.md) HW-C4.
+**Refs:** `hw/helm-hw-iommu/src/common/tlb.rs`, `hw/helm-hw-iommu/src/smmu/mod.rs`, `docs/research/cursor-cross-cutting.md` (archived) HW-C4.
 
 ### Steps
 
@@ -53,7 +53,7 @@ Resolved in code:
 
 ## Track C — AMD-Vi and RISC-V IOMMU: remove silent “protection by bypass” -- DONE
 
-**Refs:** `hw/helm-hw-iommu/src/amdvi/mod.rs`, `hw/helm-hw-iommu/src/riscv_iommu/mod.rs`, [`cursor-v2-hw.md`](../research/cursor-v2-hw.md) HM1.
+**Refs:** `hw/helm-hw-iommu/src/amdvi/mod.rs`, `hw/helm-hw-iommu/src/riscv_iommu/mod.rs`, `docs/research/cursor-v2-hw.md` (archived) HM1.
 
 ### Steps
 
@@ -69,7 +69,7 @@ Resolved in code:
 
 ## Track D — MMIO `size` rollout beyond the PCI pilot -- DONE
 
-**Refs:** [`cursor-cross-cutting.md`](../research/cursor-cross-cutting.md) CC-8, `hw/helm-hw-pci/src/config.rs`, `hw/helm-hw-virtio/src/pci.rs`, `hw/helm-hw-virtio/src/proto/transport.rs`.
+**Refs:** `docs/research/cursor-cross-cutting.md` (archived) CC-8, `hw/helm-hw-pci/src/config.rs`, `hw/helm-hw-virtio/src/pci.rs`, `hw/helm-hw-virtio/src/proto/transport.rs`.
 
 ### Steps
 
