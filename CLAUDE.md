@@ -8,7 +8,7 @@ These four govern *how* work enters and leaves the repo, and who does it. The
 design rules further down govern what the code may look like; these govern the
 process, and they are not subject to "it was only a one-liner".
 
-### 1. Every defect goes through GitHub — no silent fixes
+### 1. Every defect goes through GitHub — issue, branch, TDD, PR, merge
 
 A problem that is worth fixing is worth a number. The moment a defect is
 identified — whether you were sent to fix it, tripped over it while fixing
@@ -43,6 +43,49 @@ gh issue create --title "helm-jit: <symptom>" --body-file <file> \
 - If the fix turns out to need a decision that is not yours (a design choice, a
   workaround versus a real fix), put the options on the issue rather than
   picking one silently.
+
+#### The delivery workflow — every step, every time
+
+Work does not land on `main` directly. One issue, one branch, one PR:
+
+```bash
+# 1. issue first — filed and labelled before any code (see above)
+gh issue create --title "…" --body-file <file> --label … --milestone …
+
+# 2. branch off main, named for the issue
+git switch -c fix/701-shifted-reg-add-sub-reads-sp     # feat/… for type:feature
+
+# 3. TDD — the failing test is its own commit, so the defect is in the history
+#    (see rule 2; do not skip to step 4 with the test unwritten)
+
+# 4. the fix, then the local gates CI will run anyway
+cargo fmt --all --check && cargo clippy --workspace --lib --bins -- -D warnings
+cargo test --workspace
+
+# 5. push the branch, never main
+git push -u origin fix/701-shifted-reg-add-sub-reads-sp
+
+# 6. PR, with the issue in the body so it links
+gh pr create --fill --body "…Closes #701."
+
+# 7. merge once CI is green, squash, and delete the branch
+gh pr checks --watch
+gh pr merge --squash --delete-branch
+```
+
+- **`git push` to `main` is not part of any workflow here.** If you have
+  commits sitting on `main`, move them to a branch before pushing.
+- **Branch name carries the issue number** — `fix/<n>-<slug>` for a defect,
+  `feat/<n>-<slug>` for a feature. One issue per branch; if the work splits,
+  the issues split first.
+- **Merge is squash-merge**, matching the existing history (#675, #677) — the
+  branch's commits collapse into one on `main`, so the PR body is what survives.
+  Make it say what changed and why, not just "fixes the thing".
+- **Do not merge on red CI.** If CI fails for a reason that predates your
+  branch, say so in the PR and on the issue rather than merging past it.
+- **Close the issue through the PR** (`Closes #<n>.` in the body) when the
+  acceptance passes. When it does not, use `Refs #<n>.` and close by hand with
+  the explanation rule 1 requires.
 
 ### 2. A fix without a regression test is not a fix — write the test first
 
