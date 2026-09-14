@@ -801,6 +801,12 @@ mod tests {
                 next_pc: 0x1010,
                 insns_retired: 4,
                 exit_code: 0,
+                // `context` was added to the event in 2242405 but this
+                // initialiser was not updated, so the only CI job that builds
+                // this test has failed to compile since 2026-04-19 (#708).
+                // `None` is deliberate: the test asserts that the subscription
+                // records the event, not that a register context round-trips.
+                context: None,
             });
         probes
             .trace_compile
