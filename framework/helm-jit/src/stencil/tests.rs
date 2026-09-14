@@ -1248,3 +1248,57 @@ fn fs_mode_svc_truncates_a_block_rather_than_rejecting_it() {
     let block = backend.compile_block(0x1000, &insns).expect("compiled");
     assert_eq!(block.insn_count, 1);
 }
+
+// ── Shifted-register ADD/SUB: reg 31 is XZR, not SP (issue #701) ───────────
+//
+// AArch64 spells register 31 as SP in some encodings and XZR in others, and
+// ADD/SUB span both: the *immediate* and *extended-register* forms read SP,
+// the *shifted-register* form reads XZR. Field extraction lumped `AddReg` and
+// `SubReg` in with the SP-reading forms, so `NEG X0, X0` -- which is
+// `SUB X0, XZR, X0`, and which compilers emit constantly -- became
+// `SUB X0, SP, X0`. It only shows up once SP holds something interesting, and
+// then it produces a plausible-looking pointer instead of a small negative
+// number, which is why L4Linux got as far as a page fault rather than an
+// immediate crash.
+
+#[test]
+fn stencil_vs_interp_neg_reads_xzr_not_sp() {
+    // 0xcb0003e0: SUB X0, XZR, X0 (the NEG X0, X0 alias) — caught at
+    // 0x813154b4 in an L4Linux boot, with SP = 0x81763cd0 and X0 = 16:
+    // the interpreter produced -16, the JIT produced SP - 16 = 0x81763cc0.
+    let mut init = InitState::default();
+    init.x[0] = 16;
+    assert_stencil_matches_interpreter(0xcb0003e0, 0x1000, &init, "NEG X0, X0");
+}
+
+#[test]
+fn stencil_vs_interp_add_shifted_reg_reads_xzr_not_sp() {
+    // 0x8b0103e2: ADD X2, XZR, X1 — the add side of the same encoding split.
+    let mut init = InitState::default();
+    init.x[1] = 0x1234;
+    assert_stencil_matches_interpreter(0x8b0103e2, 0x1000, &init, "ADD X2, XZR, X1");
+}
+
+#[test]
+fn stencil_vs_interp_sub_shifted_reg_discards_writes_to_xzr() {
+    // 0xcb02003f: SUB XZR, X1, X2. Reg 31 in the destination is XZR here too,
+    // so the result is discarded — treating it as SP corrupted the stack
+    // pointer outright.
+    let mut init = InitState::default();
+    init.x[1] = 0x9999;
+    init.x[2] = 0x1111;
+    assert_stencil_matches_interpreter(0xcb02003f, 0x1000, &init, "SUB XZR, X1, X2");
+}
+
+#[test]
+fn stencil_vs_interp_add_imm_and_ext_still_read_sp() {
+    // The other direction: the forms that genuinely do read SP must keep
+    // reading it, so the fix cannot over-correct into reading XZR everywhere.
+    let mut init = InitState::default();
+    init.sp = 0x0000_7FFF_FFF0_0000;
+    init.x[1] = 0x20;
+    // ADD X0, SP, #16 — immediate form, Rn = 31 is SP.
+    assert_stencil_matches_interpreter(0x910043e0, 0x1000, &init, "ADD X0, SP, #16");
+    // ADD X0, SP, X1 — extended-register form (UXTX), Rn = 31 is SP.
+    assert_stencil_matches_interpreter(0x8b2163e0, 0x1000, &init, "ADD X0, SP, X1");
+}

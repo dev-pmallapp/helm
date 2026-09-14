@@ -86,12 +86,14 @@ pub fn extract_fields_a64(insn: &Instruction, pc: u64) -> DecodedFields {
     };
 
     match insn.opcode {
-        Opcode::AddImm
-        | Opcode::SubImm
-        | Opcode::AddReg
-        | Opcode::SubReg
-        | Opcode::AddExt
-        | Opcode::SubExt => {
+        // Register 31 is SP in the immediate and extended-register forms of
+        // ADD/SUB, and XZR in the shifted-register form (`AddReg`/`SubReg`,
+        // see `decode_dp_add_sub_reg`). Lumping them together compiled
+        // `NEG X0, X0` -- i.e. `SUB X0, XZR, X0` -- as `SUB X0, SP, X0`,
+        // and `SUB XZR, X1, X2` wrote its result over SP (issue #701).
+        // `AddReg`/`SubReg` therefore keep the `xzr_slot` mapping applied
+        // above and are deliberately absent here.
+        Opcode::AddImm | Opcode::SubImm | Opcode::AddExt | Opcode::SubExt => {
             f.rd = sp_slot(insn.rd);
             f.rn = sp_slot(insn.rn);
         }

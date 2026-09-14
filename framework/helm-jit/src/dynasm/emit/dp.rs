@@ -157,9 +157,12 @@ pub fn emit_adds_subs_imm(ops: &mut Assembler, insn: &Instruction) {
 /// Emit `ADD/SUB Xd, Xn, Xm{, shift #amt}`.
 pub fn emit_add_sub_reg(ops: &mut Assembler, insn: &Instruction) {
     let is_sub = insn.opcode == Opcode::SubReg;
-    let rn = sp_slot(insn.rn);
+    // Shifted-register form: reg 31 is XZR in every position. SP appears only
+    // in the immediate and extended-register forms, which `emit_add_sub_imm`
+    // and `emit_add_sub_ext` handle (issue #701).
+    let rn = src_slot(insn.rn);
     let rm = src_slot(insn.rm);
-    let rd = sp_slot(insn.rd);
+    let rd = dst_slot(insn.rd);
 
     if insn.sf {
         load_guest_to_rax(ops, rn);
