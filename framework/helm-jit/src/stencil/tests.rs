@@ -1325,6 +1325,21 @@ fn assert_stencil_compiles_and_matches(raw: u32, pc: u64, init: &InitState, labe
         ),
     }
 
+    // The inner helper also returns early when `compile_block` yields None
+    // (an unrepresentable hole, say), which would make this pass without ever
+    // running a byte of JIT code. Compile it here first so that path fails.
+    let decoded = fields::extract_fields_a64(&insn, pc);
+    let stencil = match data::lookup_stencil_a64(&insn) {
+        Some(data::StencilLookup::Found(s)) => s,
+        _ => unreachable!("checked above"),
+    };
+    assert!(
+        compiler::compile_block(pc, &[(stencil, decoded)]).is_some(),
+        "[{label}] lookup found a stencil for {:?} but compile_block refused it, \
+         so nothing would have executed",
+        insn.opcode
+    );
+
     assert_stencil_matches_interpreter(raw, pc, init, label);
 }
 
@@ -1528,6 +1543,90 @@ fn w_form_flag_setters_sweep_every_carry_and_overflow_boundary() {
             0x1000,
             &init,
             &format!("ANDS W0, W1, #0xffff0000 with W1={v:#x}"),
+        );
+    }
+}
+
+#[test]
+fn a_w_form_flag_setter_no_longer_truncates_the_block_it_sits_in() {
+    // The backend compiles the prefix and *breaks* when instruction i>0 is
+    // rejected, so before #714 a `CMP W`/`SUBS W` anywhere in a block ended it
+    // there and everything after it ran on the interpreter. The fallback
+    // histogram counted one reject; the real cost was every instruction behind
+    // it in the block. This asserts the whole block compiles now.
+    use crate::backend::JitBackend;
+    use crate::stencil::backend::StencilBackend;
+
+    let insns = [
+        aarch64_decode(0x91000421, 0x1000).expect("decode ADD X1, X1, #1"),
+        aarch64_decode(0x7100043f, 0x1004).expect("decode CMP W1, #1"),
+        aarch64_decode(0x2b020020, 0x1008).expect("decode ADDS W0, W1, W2"),
+        aarch64_decode(0x72103c20, 0x100c).expect("decode ANDS W0, W1, #0xffff0000"),
+        aarch64_decode(0xaa0203e3, 0x1010).expect("decode MOV X3, X2"),
+    ];
+    let mut backend = StencilBackend::new_aarch64();
+
+    let block = backend.compile_block(0x1000, &insns).expect("compiled");
+    assert_eq!(
+        block.insn_count, 5,
+        "block truncated at a W-form flag-setter — the tail fell back to the interpreter"
+    );
+    assert!(backend.last_reject_reason().is_none());
+}
+
+#[test]
+fn a_w_form_flag_setter_is_not_rejected_as_the_first_instruction() {
+    // The other half of the same contract: rejected at i==0 the backend
+    // returns None outright and the whole block is interpreted. That is what
+    // the `w-register` histogram entry was counting.
+    use crate::backend::JitBackend;
+    use crate::stencil::backend::StencilBackend;
+
+    for (raw, label) in [
+        (0x31000420u32, "ADDS W0, W1, #1"),
+        (0x71000420, "SUBS W0, W1, #1"),
+        (0x2b020020, "ADDS W0, W1, W2"),
+        (0x6b020020, "SUBS W0, W1, W2"),
+        (0x72103c20, "ANDS W0, W1, #0xffff0000"),
+    ] {
+        let insns = [aarch64_decode(raw, 0x1000).expect("decode")];
+        let mut backend = StencilBackend::new_aarch64();
+        assert!(
+            backend.compile_block(0x1000, &insns).is_some(),
+            "[{label}] backend refused the block: {:?}",
+            backend.last_reject_reason()
+        );
+    }
+}
+
+#[test]
+fn opcodes_still_rejected_for_sf0_keep_reporting_w_register() {
+    // The other direction: dropping five opcodes from the blanket sf=0
+    // rejection must not drop the other six with them. Each of these still
+    // diverges from its 64-bit template — on operand extension or on a
+    // width-relative immediate, not on flag width — so each must still reject
+    // rather than quietly miscompile.
+    use crate::backend::JitBackend;
+    use crate::stencil::backend::StencilBackend;
+
+    for (raw, label) in [
+        (0x1ac20c20u32, "SDIV W0, W1, W2"),
+        (0x1ac20820, "UDIV W0, W1, W2"),
+        (0x13017c20, "ASR W0, W1, #1"),
+        (0x53017c20, "LSR W0, W1, #1"),
+        (0x5ac01020, "CLZ W0, W1"),
+        (0x13820820, "EXTR W0, W1, W2, #2"),
+    ] {
+        let insns = [aarch64_decode(raw, 0x1000).expect("decode")];
+        let mut backend = StencilBackend::new_aarch64();
+        assert!(
+            backend.compile_block(0x1000, &insns).is_none(),
+            "[{label}] compiled, but its 64-bit template does not describe the W form"
+        );
+        assert_eq!(
+            backend.last_reject_reason(),
+            Some("w-register"),
+            "[{label}] rejected for the wrong reason"
         );
     }
 }
