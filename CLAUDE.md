@@ -165,14 +165,29 @@ In practice:
 
 - `AGENT.md` — Agent onboarding: crate map, design rules, execution modes, object model
 - `docs/ARCHITECTURE.md` — Full system architecture and type hierarchy
-- `docs/design/HLD.md` — Canonical top-level design doc and crate DAG
 - `docs/object-model.md` — SimObject lifecycle, wiring rules, checkpoint protocol
 - `docs/traits.md` — All trait definitions (ExecContext, SimObject, Device, TimingModel, etc.)
 - `docs/api.md` — Rust and Python API reference
 - `docs/testing.md` — Testing strategy
 - `docs/TODO.md` — Open work items
 - `docs/plans/cursor-plan-00-roadmap.md` — Cursor execution hub (includes RISC-V SE status)
-- `docs/design/<crate>/` — Per-crate HLD + LLD-*.md + TEST.md
+
+The per-crate design tree (`docs/design/`), the architecture notes
+(`docs/architecture/`), the author guides (`docs/api/`) and the research notes
+(`docs/research/`) were removed as stale — they had not been touched since
+April/May 2026 while the code moved on, so they described a system that no
+longer existed. Source comments still cite them by path (`// Dual-impl per
+docs/design/helm-report/HLD.md § 13`); read those as historical rationale, and
+recover the file itself from the archive tag if you need it:
+
+```bash
+git show docs-archive-20260914:docs/design/helm-report/HLD.md
+git checkout docs-archive-20260914 -- docs/design   # the whole tree
+```
+
+Do not treat a recovered document as current. If one turns out to still be
+worth having, bring it back deliberately as its own change rather than
+restoring the tree wholesale.
 
 ## Build Commands
 

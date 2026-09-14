@@ -444,9 +444,15 @@ _(See `## Commit Identity (AI agents)` below for author/committer policy.)_
 | Add a bus type | `helm-devices/src/bus/{new_bus}/` |
 | Add a stat counter | `helm-stats::StatsRegistry::perf_counter("path.name", "desc")` |
 | Debug a checkpoint | All persistent state must be in `AttrStore` with `AttrKind::Required` |
-| Understand timing models | `docs/design/helm-timing/HLD.md` + `LLD-timing-models.md` |
-| Understand device design | `docs/design/helm-devices/HLD.md` + `LLD-device-sdk.md` |
+| Understand timing models | `framework/helm-timing/src/` — the design doc is archived, see below |
+| Understand device design | `framework/helm-devices/src/` — the design doc is archived, see below |
 | Understand RISC-V SE status | `docs/plans/cursor-plan-00-roadmap.md` § RISC-V SE |
+
+> **Archived design docs.** `docs/design/`, `docs/architecture/`, `docs/api/`
+> and `docs/research/` were removed as stale — untouched since April/May 2026
+> while the code moved on. Source comments still cite them by path; treat those
+> as historical rationale, not as a description of the current system. Recover
+> one with `git show docs-archive-20260914:<path>`.
 
 ---
 
