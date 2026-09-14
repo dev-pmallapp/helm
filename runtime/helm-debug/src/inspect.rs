@@ -63,7 +63,11 @@ impl InspectionResult {
         value: impl Into<String>,
     ) {
         let device_name = device_name.into();
-        if let Some(device) = self.devices.iter_mut().find(|device| device.name == device_name) {
+        if let Some(device) = self
+            .devices
+            .iter_mut()
+            .find(|device| device.name == device_name)
+        {
             device.fields.insert(field_name.into(), value.into());
             return;
         }

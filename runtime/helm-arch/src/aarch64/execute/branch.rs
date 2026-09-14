@@ -12,8 +12,8 @@ use helm_probe::{probe, BranchEvent, BranchKind, CpuProbes};
 const HCR_HCD: u64 = 1 << 29;
 const HCR_TSC: u64 = 1 << 19;
 const HCR_TGE: u64 = 1 << 27;
-const SCR_SMD: u64 = 1 << 7;  // SCR_EL3.SMD (bit[7]): disable SMC at EL1/EL2
-const SCR_HCE: u64 = 1 << 8;  // SCR_EL3.HCE (bit[8]): HVC enable
+const SCR_SMD: u64 = 1 << 7; // SCR_EL3.SMD (bit[7]): disable SMC at EL1/EL2
+const SCR_HCE: u64 = 1 << 8; // SCR_EL3.HCE (bit[8]): HVC enable
 const SCR_TWI: u64 = 1 << 12; // SCR_EL3.TWI (bit[12]): trap WFI to EL3
 const SCR_TWE: u64 = 1 << 13; // SCR_EL3.TWE (bit[13]): trap WFE to EL3
 

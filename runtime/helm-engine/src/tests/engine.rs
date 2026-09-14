@@ -2198,7 +2198,10 @@ fn jit_trace_guard_exit_retires_after_repeated_se_hits() {
 
     let stats = engine.jit_perf_stats();
     assert_eq!(stats.traces_executed.get(), u64::from(GUARD_MISS_THRESHOLD));
-    assert_eq!(stats.trace_guard_exits.get(), u64::from(GUARD_MISS_THRESHOLD));
+    assert_eq!(
+        stats.trace_guard_exits.get(),
+        u64::from(GUARD_MISS_THRESHOLD)
+    );
     assert_eq!(stats.trace_retired.get(), 1);
     assert_eq!(stats.trace_cache_entries, 0);
     assert!(
@@ -2731,7 +2734,8 @@ fn jit_l4re_lockstep_register_comparison() {
     let stats = ej.jit_perf_stats();
     eprintln!(
         "  JIT: compiled={} fallbacks={}",
-        stats.blocks_compiled.get(), stats.fallback_count.get()
+        stats.blocks_compiled.get(),
+        stats.fallback_count.get()
     );
     for (op, cnt) in stats.unsupported_opcodes.snapshot() {
         eprintln!("    unsupported: {op} x{cnt}");

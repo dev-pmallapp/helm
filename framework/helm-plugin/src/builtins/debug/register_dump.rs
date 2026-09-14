@@ -45,7 +45,7 @@ fn parse_selection(spec: &str) -> RegisterSelection {
     }
 
     let mut out = Vec::new();
-    for token in spec.split(|c: char| matches!(c, '+' | '|' | ';' | ' ')) {
+    for token in spec.split(['+', '|', ';', ' ']) {
         let token = token.trim().to_ascii_lowercase();
         if token.is_empty() {
             continue;

@@ -81,10 +81,16 @@ pub fn update_sim_ctx(insns: u64, freq_hz: u64) {
     SIM_CTX.with(|cell| {
         let mut ctx = cell.borrow_mut();
         ctx.sim_insns = insns;
-        ctx.sim_ns = if freq_hz > 0 {
-            insns * 1_000_000_000 / freq_hz
-        } else {
-            insns
+        // Matched rather than written as `if freq_hz > 0 { .. }` so that the
+        // zero case reads as its own arm: `freq_hz == 0` means "no frequency
+        // known yet, store raw instruction counts", which is not the same
+        // statement as a checked division falling back to a default. Writing it
+        // as `checked_div` -- which is what clippy::manual_checked_ops asks for
+        // -- would also evaluate the multiply on the zero path, where it can
+        // overflow. See #706.
+        ctx.sim_ns = match freq_hz {
+            0 => insns,
+            hz => insns * 1_000_000_000 / hz,
         };
     });
 }

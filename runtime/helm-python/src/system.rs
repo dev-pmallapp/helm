@@ -272,17 +272,14 @@ impl HelmSystem {
         }
         self.clear_native_trigger_hits();
         let start = self.capture_run_start();
-        let sim = match self.sim.as_mut() {
-            Some(s) => s,
-            None => {
-                let stop = helm_debug::RuntimeStopState {
-                    stop: helm_debug::RuntimeStopView::ErrorNotInstantiated,
-                    last_native_hit: None,
-                };
-                let rendered = stop.render();
-                self.record_stop_state(stop);
-                return rendered;
-            }
+        let Some(sim) = self.sim.as_mut() else {
+            let stop = helm_debug::RuntimeStopState {
+                stop: helm_debug::RuntimeStopView::ErrorNotInstantiated,
+                last_native_hit: None,
+            };
+            let rendered = stop.render();
+            self.record_stop_state(stop);
+            return rendered;
         };
         let stop = match sim.run(max_insns) {
             StopReason::Exit { code } => {
@@ -357,17 +354,14 @@ impl HelmSystem {
         }
         self.clear_native_trigger_hits();
         let start = self.capture_run_start();
-        let sim = match self.sim.as_mut() {
-            Some(s) => s,
-            None => {
-                let stop = helm_debug::RuntimeStopState {
-                    stop: helm_debug::RuntimeStopView::ErrorNotInstantiated,
-                    last_native_hit: None,
-                };
-                let rendered = stop.render();
-                self.record_stop_state(stop);
-                return rendered;
-            }
+        let Some(sim) = self.sim.as_mut() else {
+            let stop = helm_debug::RuntimeStopState {
+                stop: helm_debug::RuntimeStopView::ErrorNotInstantiated,
+                last_native_hit: None,
+            };
+            let rendered = stop.render();
+            self.record_stop_state(stop);
+            return rendered;
         };
         let stop = match sim.run_jit(max_insns) {
             StopReason::Exit { code } => {
@@ -915,9 +909,8 @@ impl HelmSystem {
             })?;
             let reg = sim.stats_registry();
             let read: &dyn StatsRegistryRead = reg;
-            let to_pyerr = |e: std::io::Error| {
-                PyErr::new::<pyo3::exceptions::PyOSError, _>(e.to_string())
-            };
+            let to_pyerr =
+                |e: std::io::Error| PyErr::new::<pyo3::exceptions::PyOSError, _>(e.to_string());
             emit_config_ini_with_params(read, &params, &dir.join("config.ini"))
                 .map_err(to_pyerr)?;
             emit_config_json(read, &dir.join("config.json")).map_err(to_pyerr)?;
@@ -1046,8 +1039,12 @@ impl HelmSystem {
                 Box::new(helm_engine::helm_plugin::builtins::trace::BranchTrace::new())
             }
             "watchpoint" => Box::new(helm_engine::helm_plugin::builtins::debug::Watchpoint::new()),
-            "jit-execlog" | "jit_execlog" => Box::new(helm_engine::helm_plugin::builtins::trace::JitExecLog::new()),
-            "jit-rejects" | "jit_rejects" => Box::new(helm_engine::helm_plugin::builtins::trace::JitRejects::new()),
+            "jit-execlog" | "jit_execlog" => {
+                Box::new(helm_engine::helm_plugin::builtins::trace::JitExecLog::new())
+            }
+            "jit-rejects" | "jit_rejects" => {
+                Box::new(helm_engine::helm_plugin::builtins::trace::JitRejects::new())
+            }
             other => {
                 return Err(pyo3::exceptions::PyValueError::new_err(format!(
                     "unknown plugin '{other}'"
@@ -2495,7 +2492,7 @@ impl HelmSystem {
         &helm_debug::ReplayCheckpointRecord,
     )> {
         let history = match runtime_id
-            .or_else(|| segment.runtime_id)
+            .or(segment.runtime_id)
             .or_else(|| self.current_debug_runtime_id())
         {
             Some(runtime_id) => self
@@ -2601,7 +2598,7 @@ impl HelmSystem {
         segment: &helm_debug::ReplaySegment,
     ) -> Option<&helm_debug::ReplayCutPoint> {
         let history = match runtime_id
-            .or_else(|| segment.runtime_id)
+            .or(segment.runtime_id)
             .or_else(|| self.current_debug_runtime_id())
         {
             Some(runtime_id) => self

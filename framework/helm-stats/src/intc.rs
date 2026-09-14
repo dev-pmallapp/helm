@@ -61,11 +61,7 @@ impl StatsProducer for IntcStats {
             "Interrupts acknowledged by a CPU",
             self.irq_acked.clone(),
         );
-        scope.adopt_counter(
-            "irq_eoi",
-            "Interrupts EOI'd by a CPU",
-            self.irq_eoi.clone(),
-        );
+        scope.adopt_counter("irq_eoi", "Interrupts EOI'd by a CPU", self.irq_eoi.clone());
     }
 }
 

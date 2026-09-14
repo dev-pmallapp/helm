@@ -79,7 +79,7 @@ mod live {
                 .iter()
                 .map(|kv| (kv.key().clone(), kv.value().load(Ordering::Relaxed)))
                 .collect();
-            out.sort_by(|a, b| b.1.cmp(&a.1));
+            out.sort_by_key(|slot| std::cmp::Reverse(slot.1));
             out
         }
 
@@ -93,9 +93,7 @@ mod live {
 
         /// Look up the count for `key`. Returns `None` if absent.
         pub fn value(&self, key: &str) -> Option<u64> {
-            self.slots
-                .get(key)
-                .map(|slot| slot.load(Ordering::Relaxed))
+            self.slots.get(key).map(|slot| slot.load(Ordering::Relaxed))
         }
 
         /// Number of distinct labels seen.
@@ -115,7 +113,10 @@ mod live {
 #[cfg(not(feature = "stats"))]
 mod noop {
     /// ZST no-op label counter.
-    #[derive(Clone, Copy, Default)]
+    ///
+    /// Deliberately **not** `Copy`, for the same reason as `PerfCounter`: the
+    /// `stats` build wraps an `Arc<DashMap<..>>` and is `Clone`-only. See #706.
+    #[derive(Clone, Default)]
     pub struct LabelCounter;
 
     impl LabelCounter {

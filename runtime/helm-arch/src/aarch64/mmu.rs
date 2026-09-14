@@ -292,11 +292,13 @@ impl Tlb {
     /// Borrow the live `PerfCounter` handles. Used by
     /// `helm-engine`'s elaboration walker to register them into the
     /// `StatsRegistry` under the canonical `system.cpu.mmu.*` paths.
-    pub fn perf_counters(
-        &self,
-    ) -> [(&'static str, &helm_stats::PerfCounter, &'static str); 4] {
+    pub fn perf_counters(&self) -> [(&'static str, &helm_stats::PerfCounter, &'static str); 4] {
         [
-            ("tlb_hits", &self.hits, "MMU translations served from the software TLB"),
+            (
+                "tlb_hits",
+                &self.hits,
+                "MMU translations served from the software TLB",
+            ),
             (
                 "tlb_misses",
                 &self.misses,

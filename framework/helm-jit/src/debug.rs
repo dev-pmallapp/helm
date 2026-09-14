@@ -328,7 +328,10 @@ impl JitDebugController {
     /// checks entirely when this is `false`.
     #[inline]
     pub fn is_active(&self) -> bool {
-        !self.breakpoints.is_empty() || self.trace_window.is_some() || self.force_interpreter || self.verify
+        !self.breakpoints.is_empty()
+            || self.trace_window.is_some()
+            || self.force_interpreter
+            || self.verify
     }
 }
 

@@ -673,9 +673,7 @@ fn do_reset(state: &mut VirtioPciState) {
     state.msix_enabled = false;
     state.msix_function_mask = false;
     state.msix_config = 0xFFFF;
-    for vector in &mut state.queue_msix_vectors {
-        *vector = 0xFFFF;
-    }
+    state.queue_msix_vectors.fill(0xFFFF);
     for vector in &mut state.msix_vectors {
         *vector = MsixVector::default();
     }
@@ -713,7 +711,7 @@ impl VirtioPciPendingProcessor {
         }
 
         let events = state.backend.process_pending(mem, &mut queues);
-        for (idx, queue) in indices.into_iter().zip(queues.into_iter()) {
+        for (idx, queue) in indices.into_iter().zip(queues) {
             let (last_avail_idx, used_idx) = queue.progress();
             state.queues[idx].last_avail_idx = last_avail_idx;
             state.queues[idx].used_idx = used_idx;

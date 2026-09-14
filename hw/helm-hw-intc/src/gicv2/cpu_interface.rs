@@ -93,6 +93,11 @@ impl Default for Gicv2CpuInterface {
 // ── Device trait ─────────────────────────────────────────────────────────────
 
 impl Device for Gicv2CpuInterface {
+    // The in-region RAZ arm (`0x01C..=0xFFFF`) deliberately overlaps the
+    // specific register arms above it: match arms are ordered, so every named
+    // register is matched first and the range is reached only by the
+    // offsets its comment lists. See #706.
+    #[allow(clippy::match_overlapping_arm)]
     fn read(&mut self, offset: u64, _size: usize) -> u64 {
         let mut s = self.shared.lock().unwrap();
         let cpu_idx = self.selected_cpu_idx(&s);

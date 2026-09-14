@@ -73,14 +73,20 @@ pub enum NativeTriggerHitView {
 /// Generic runtime stop view for user-facing rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeStopView {
-    Exit { code: i32 },
+    Exit {
+        code: i32,
+    },
     Quantum,
     Exception(String),
     Unsupported,
-    JitBreakpoint { pc: Option<u64> },
+    JitBreakpoint {
+        pc: Option<u64>,
+    },
     /// A `jit-verify` run found a block whose result disagrees with the
     /// interpreter, and `verify_stop` asked to halt on it.
-    JitVerifyMismatch { pc: Option<u64> },
+    JitVerifyMismatch {
+        pc: Option<u64>,
+    },
     ErrorNotInstantiated,
 }
 
@@ -181,11 +187,14 @@ impl NativeTriggerState {
         addr: u64,
         action: &str,
     ) {
-        self.last_hit_by_runtime.insert(runtime_id, NativeTriggerHitView::Breakpoint(BreakpointHitView {
-            breakpoint_id,
-            addr,
-            action: action.to_string(),
-        }));
+        self.last_hit_by_runtime.insert(
+            runtime_id,
+            NativeTriggerHitView::Breakpoint(BreakpointHitView {
+                breakpoint_id,
+                addr,
+                action: action.to_string(),
+            }),
+        );
     }
 
     pub fn note_watchpoint_hit(

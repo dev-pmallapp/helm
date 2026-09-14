@@ -228,7 +228,10 @@ mod tests {
         let mut sys = HelmAddressSpace::new(ram);
         let fw_cfg_idx = sys.add_device(0x0902_0000, Box::new(FwCfgMmio::new(1)));
 
-        select(sys.device_as_mut::<FwCfgMmio>(fw_cfg_idx).unwrap(), FW_CFG_ID);
+        select(
+            sys.device_as_mut::<FwCfgMmio>(fw_cfg_idx).unwrap(),
+            FW_CFG_ID,
+        );
 
         let desc_addr = 0x4000_0100u64;
         let dest_addr = 0x4000_0200u64;
@@ -256,7 +259,10 @@ mod tests {
         let mut sys = HelmAddressSpace::new(ram);
         let fw_cfg_idx = sys.add_device(0x0902_0000, Box::new(FwCfgMmio::new(4)));
 
-        select(sys.device_as_mut::<FwCfgMmio>(fw_cfg_idx).unwrap(), FW_CFG_NB_CPUS);
+        select(
+            sys.device_as_mut::<FwCfgMmio>(fw_cfg_idx).unwrap(),
+            FW_CFG_NB_CPUS,
+        );
 
         let desc_addr = 0x4000_0100u64;
         let dest_addr = 0x4000_0200u64;

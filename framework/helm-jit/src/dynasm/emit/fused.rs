@@ -34,10 +34,13 @@ pub fn emit_fused_pair(
 ) -> bool {
     match pair {
         FusedPair::CmpBranch { cmp, branch } => {
-            emit_f1_cmp_branch(ops, cmp, branch, patch_sites, insn_idx)
+            emit_f1_cmp_branch(ops, cmp, branch, patch_sites, insn_idx);
         }
         FusedPair::SubsBne { subs, bne } => emit_f2_subs_bne(ops, subs, bne, patch_sites, insn_idx),
     }
+    // Both emitters return `()`: each places a `not_taken` label and lets the
+    // fall-through path continue in compiled code, so a fused pair never
+    // terminates the block on all paths.
     false
 }
 

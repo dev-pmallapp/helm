@@ -19,7 +19,7 @@ impl HotBlocks {
     pub fn top(&self, n: usize) -> Vec<(u64, u64)> {
         let guard = self.counts.lock().unwrap();
         let mut v: Vec<(u64, u64)> = guard.iter().map(|(&pc, &c)| (pc, c)).collect();
-        v.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        v.sort_unstable_by_key(|e| std::cmp::Reverse(e.1));
         v.truncate(n);
         v
     }

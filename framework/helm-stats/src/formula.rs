@@ -61,15 +61,24 @@ mod live {
         pub fn label_total(path: impl Into<String>) -> Self {
             Self::LabelTotal(path.into())
         }
+        // `add`/`sub`/`mul`/`div` are constructors for an expression-tree node,
+        // not arithmetic: each boxes its operands into a `Formula` that is
+        // evaluated later against a registry. They take no `self`, so the
+        // std operator traits cannot express them, and the names are part of
+        // the public API mirrored by the feature-off stub below. See #706.
+        #[allow(clippy::should_implement_trait)]
         pub fn add(a: Self, b: Self) -> Self {
             Self::Add(Box::new(a), Box::new(b))
         }
+        #[allow(clippy::should_implement_trait)]
         pub fn sub(a: Self, b: Self) -> Self {
             Self::Sub(Box::new(a), Box::new(b))
         }
+        #[allow(clippy::should_implement_trait)]
         pub fn mul(a: Self, b: Self) -> Self {
             Self::Mul(Box::new(a), Box::new(b))
         }
+        #[allow(clippy::should_implement_trait)]
         pub fn div(a: Self, b: Self) -> Self {
             Self::Div(Box::new(a), Box::new(b))
         }
@@ -126,18 +135,22 @@ mod noop {
             Self
         }
         #[inline(always)]
+        #[allow(clippy::should_implement_trait)]
         pub fn add(_a: Self, _b: Self) -> Self {
             Self
         }
         #[inline(always)]
+        #[allow(clippy::should_implement_trait)]
         pub fn sub(_a: Self, _b: Self) -> Self {
             Self
         }
         #[inline(always)]
+        #[allow(clippy::should_implement_trait)]
         pub fn mul(_a: Self, _b: Self) -> Self {
             Self
         }
         #[inline(always)]
+        #[allow(clippy::should_implement_trait)]
         pub fn div(_a: Self, _b: Self) -> Self {
             Self
         }

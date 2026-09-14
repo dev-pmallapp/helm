@@ -285,7 +285,7 @@ pub fn validate(tree: &DecodeTree) -> Vec<Diagnostic> {
         }
     }
 
-    diags.sort_by(|a, b| b.severity.cmp(&a.severity));
+    diags.sort_by_key(|d| std::cmp::Reverse(d.severity));
     diags
 }
 

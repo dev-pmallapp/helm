@@ -19,8 +19,8 @@
 use crate::cache::Cache;
 use crate::cpu::Cpu;
 use crate::devices::{
-    GicV2, PciRamBar, PciVirtioBlk, PciVirtioConsole, PciVirtioNet, PciVirtioRng,
-    PciVirtioRngMmio, Pl011,
+    GicV2, PciRamBar, PciVirtioBlk, PciVirtioConsole, PciVirtioNet, PciVirtioRng, PciVirtioRngMmio,
+    Pl011,
 };
 use crate::memory_space::MemorySpace;
 use crate::ram::Ram;
@@ -103,7 +103,10 @@ pub(crate) fn collect_params(
                 vec![
                     ("vendor_id".to_string(), format!("0x{:04x}", dev.vendor_id)),
                     ("device_id".to_string(), format!("0x{:04x}", dev.device_id)),
-                    ("class_code".to_string(), format!("0x{:06x}", dev.class_code)),
+                    (
+                        "class_code".to_string(),
+                        format!("0x{:06x}", dev.class_code),
+                    ),
                     ("bus".to_string(), format!("{}", dev.bus)),
                     ("slot".to_string(), format!("{}", dev.slot)),
                     ("function".to_string(), format!("{}", dev.function)),
@@ -117,7 +120,10 @@ pub(crate) fn collect_params(
                 vec![
                     ("vendor_id".to_string(), format!("0x{:04x}", dev.vendor_id)),
                     ("device_id".to_string(), format!("0x{:04x}", dev.device_id)),
-                    ("class_code".to_string(), format!("0x{:06x}", dev.class_code)),
+                    (
+                        "class_code".to_string(),
+                        format!("0x{:06x}", dev.class_code),
+                    ),
                     ("bus".to_string(), format!("{}", dev.bus)),
                     ("slot".to_string(), format!("{}", dev.slot)),
                     ("function".to_string(), format!("{}", dev.function)),

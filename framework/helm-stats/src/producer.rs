@@ -66,12 +66,7 @@ mod live {
         }
 
         /// Register-or-fetch a histogram at `prefix.leaf`.
-        pub fn histogram(
-            &mut self,
-            leaf: &str,
-            desc: &str,
-            edges: &[u64],
-        ) -> Arc<PerfHistogram> {
+        pub fn histogram(&mut self, leaf: &str, desc: &str, edges: &[u64]) -> Arc<PerfHistogram> {
             let path = join_path(&self.prefix, leaf);
             self.registry.histogram(&path, desc, edges)
         }
@@ -102,23 +97,13 @@ mod live {
 
         /// Adopt a pre-existing label counter handle at
         /// `prefix.leaf`.
-        pub fn adopt_label_counter(
-            &mut self,
-            leaf: &str,
-            desc: &str,
-            counter: LabelCounter,
-        ) {
+        pub fn adopt_label_counter(&mut self, leaf: &str, desc: &str, counter: LabelCounter) {
             let path = join_path(&self.prefix, leaf);
             self.registry.adopt_label_counter(&path, desc, counter);
         }
 
         /// Adopt a pre-existing histogram handle at `prefix.leaf`.
-        pub fn adopt_histogram(
-            &mut self,
-            leaf: &str,
-            desc: &str,
-            histogram: Arc<PerfHistogram>,
-        ) {
+        pub fn adopt_histogram(&mut self, leaf: &str, desc: &str, histogram: Arc<PerfHistogram>) {
             let path = join_path(&self.prefix, leaf);
             self.registry.adopt_histogram(&path, desc, histogram);
         }

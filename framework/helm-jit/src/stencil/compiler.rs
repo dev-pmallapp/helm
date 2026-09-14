@@ -94,8 +94,7 @@ fn emit_w_rezero(buf: &mut [u8], pos: &mut usize, rd: u8) {
     let upper_off = (regs::reg_offset(rd as usize) as u32) + 4;
     let off = upper_off.to_le_bytes();
     buf[*pos..*pos + W_REZERO_INLINE_LEN].copy_from_slice(&[
-        0xC7, 0x87, off[0], off[1], off[2], off[3],
-        0x00, 0x00, 0x00, 0x00,
+        0xC7, 0x87, off[0], off[1], off[2], off[3], 0x00, 0x00, 0x00, 0x00,
     ]);
     *pos += W_REZERO_INLINE_LEN;
 }
@@ -107,9 +106,7 @@ fn emit_w_rezero_r12(buf: &mut [u8], pos: &mut usize, rd: u8) {
     let upper_off = (regs::reg_offset(rd as usize) as u32) + 4;
     let off = upper_off.to_le_bytes();
     buf[*pos..*pos + W_REZERO_TRAMPOLINE_LEN].copy_from_slice(&[
-        0x41, 0xC7, 0x84, 0x24,
-        off[0], off[1], off[2], off[3],
-        0x00, 0x00, 0x00, 0x00,
+        0x41, 0xC7, 0x84, 0x24, off[0], off[1], off[2], off[3], 0x00, 0x00, 0x00, 0x00,
     ]);
     *pos += W_REZERO_TRAMPOLINE_LEN;
 }
@@ -420,7 +417,11 @@ const FAULT_EXIT_LEN: usize = 35;
 /// Size of a non-leaf trampoline wrapper for a single stencil.
 fn trampoline_size(s: &Stencil, f: &DecodedFields, _insn_count: u32) -> usize {
     let xzr_len = if writes_xzr(f) { 12 } else { 0 };
-    let w_len = if needs_w_rezero(f) { w_rezero_trampoline_len(f.rd) } else { 0 };
+    let w_len = if needs_w_rezero(f) {
+        w_rezero_trampoline_len(f.rd)
+    } else {
+        0
+    };
     let fault_len = if s.can_fault {
         FAULT_CHECK_LEN + FAULT_EXIT_LEN
     } else {
@@ -509,7 +510,11 @@ fn emit_trampoline(
     let needs_xzr = writes_xzr(fields);
     let needs_w = needs_w_rezero(fields);
     let xzr_len = if needs_xzr { 12 } else { 0 };
-    let w_len = if needs_w { w_rezero_trampoline_len(fields.rd) } else { 0 };
+    let w_len = if needs_w {
+        w_rezero_trampoline_len(fields.rd)
+    } else {
+        0
+    };
     let fault_len = if stencil.can_fault {
         FAULT_CHECK_LEN + FAULT_EXIT_LEN
     } else {

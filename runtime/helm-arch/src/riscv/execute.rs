@@ -298,7 +298,17 @@ pub fn execute(insn: Instruction, ctx: &mut impl ExecContext) -> Result<(), Hart
         DIVU { rd, rs1, rs2 } => {
             let a = ctx.read_int_reg(rs1 as usize);
             let b = ctx.read_int_reg(rs2 as usize);
-            wri(ctx, rd, if b == 0 { u64::MAX } else { a / b });
+            // RISC-V: DIVU by zero yields 2^XLEN - 1. Matched so the
+            // architectural result is its own arm rather than a `unwrap_or`
+            // fallback (clippy::manual_checked_ops). See #706.
+            wri(
+                ctx,
+                rd,
+                match b {
+                    0 => u64::MAX,
+                    d => a / d,
+                },
+            );
         }
         REM { rd, rs1, rs2 } => {
             let a = ctx.read_int_reg(rs1 as usize) as i64;
@@ -341,7 +351,15 @@ pub fn execute(insn: Instruction, ctx: &mut impl ExecContext) -> Result<(), Hart
         DIVUW { rd, rs1, rs2 } => {
             let a = ctx.read_int_reg(rs1 as usize) as u32;
             let b = ctx.read_int_reg(rs2 as usize) as u32;
-            wri(ctx, rd, sext32(if b == 0 { u32::MAX } else { a / b }));
+            // RISC-V: DIVUW by zero yields 2^32 - 1, sign-extended. See #706.
+            wri(
+                ctx,
+                rd,
+                sext32(match b {
+                    0 => u32::MAX,
+                    d => a / d,
+                }),
+            );
         }
         REMW { rd, rs1, rs2 } => {
             let a = ctx.read_int_reg(rs1 as usize) as i32;

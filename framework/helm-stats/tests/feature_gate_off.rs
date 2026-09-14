@@ -45,10 +45,7 @@ fn formula_is_zst() {
 fn formula_eval_returns_zero() {
     let r = StatsRegistry::new();
     let f = PerfFormula::div(
-        PerfFormula::add(
-            PerfFormula::counter("a"),
-            PerfFormula::histogram_total("b"),
-        ),
+        PerfFormula::add(PerfFormula::counter("a"), PerfFormula::histogram_total("b")),
         PerfFormula::label_total("c"),
     );
     // Without `formulas` (and without `stats`) every reference and

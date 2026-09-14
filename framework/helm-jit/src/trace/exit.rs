@@ -254,7 +254,10 @@ mod tests {
         }
         let r = handle_guard_exit_with_stats(&mut trace, EXIT_GUARD_BASE, &stats).unwrap();
         assert!(r.retire_trace);
-        assert_eq!(stats.trace_guard_exits.get(), u64::from(GUARD_MISS_THRESHOLD));
+        assert_eq!(
+            stats.trace_guard_exits.get(),
+            u64::from(GUARD_MISS_THRESHOLD)
+        );
         assert_eq!(stats.trace_retired.get(), 0);
     }
 

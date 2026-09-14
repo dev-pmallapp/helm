@@ -111,18 +111,12 @@ impl PciConfigSpace {
                     0
                 }
             }
-            4 => {
-                if off + 3 < 256 {
-                    u32::from_le_bytes([
-                        self.data[off],
-                        self.data[off + 1],
-                        self.data[off + 2],
-                        self.data[off + 3],
-                    ])
-                } else {
-                    0
-                }
-            }
+            4 if off + 3 < 256 => u32::from_le_bytes([
+                self.data[off],
+                self.data[off + 1],
+                self.data[off + 2],
+                self.data[off + 3],
+            ]),
             _ => 0,
         }
     }

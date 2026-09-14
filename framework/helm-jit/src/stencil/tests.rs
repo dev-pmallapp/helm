@@ -698,8 +698,8 @@ fn stencil_vs_interp_add_imm_w() {
     // X6 (slot 6) is not pinned — W-rezero uses spilled path (flat memory).
     // Set upper 32 bits of X7 to verify the W-result is zero-extended.
     init.x[7] = 0xDEAD_BEEF_0000_0064; // Rn=W7
-    // ADD W6, W7, #1  — re-encode 0x11000420 with Rn=7, Rd=6:
-    // sf=0 AddImm: bits[4:0]=Rd, bits[9:5]=Rn; base 0x11000000 | imm12=1<<10=0x400
+                                       // ADD W6, W7, #1  — re-encode 0x11000420 with Rn=7, Rd=6:
+                                       // sf=0 AddImm: bits[4:0]=Rd, bits[9:5]=Rn; base 0x11000000 | imm12=1<<10=0x400
     let raw = 0x110004_00u32 | (7 << 5) | 6; // 0x110004e6
     assert_stencil_matches_interpreter(raw, 0x1000, &init, "ADD W6, W7, #1");
 }
@@ -708,7 +708,7 @@ fn stencil_vs_interp_add_imm_w() {
 fn stencil_vs_interp_sub_imm_w() {
     let mut init = InitState::default();
     init.x[7] = 100; // Rn=W7 (not pinned)
-    // SUB W6, W7, #10  (sf=0, imm12=10<<10=0x2800) re-encoded
+                     // SUB W6, W7, #10  (sf=0, imm12=10<<10=0x2800) re-encoded
     let raw = 0x510028_00u32 | (7 << 5) | 6; // Rn=7, Rd=6
     assert_stencil_matches_interpreter(raw, 0x1000, &init, "SUB W6, W7, #10");
 }
@@ -718,7 +718,7 @@ fn stencil_vs_interp_orr_reg_w() {
     let mut init = InitState::default();
     init.x[7] = 0xAA; // Rn=W7
     init.x[8] = 0x55; // Rm=W8 (W8 not pinned; slot 8)
-    // ORR W6, W7, W8  — base ORR-reg sf=0: 0x2a000000 | Rm<<16 | Rn<<5 | Rd
+                      // ORR W6, W7, W8  — base ORR-reg sf=0: 0x2a000000 | Rm<<16 | Rn<<5 | Rd
     let raw: u32 = 0x2a000000 | (8 << 16) | (7 << 5) | 6;
     assert_stencil_matches_interpreter(raw, 0x1000, &init, "ORR W6, W7, W8");
 }
@@ -734,8 +734,8 @@ fn stencil_vs_interp_movz_w() {
 fn stencil_vs_interp_and_imm_w() {
     let mut init = InitState::default();
     init.x[7] = 0xFFFF_FFFF_FFFF_00FF; // Rn=W7 (not pinned)
-    // AND W6, W7, #0xFF  — base AND-imm sf=0: 0x12000000 | N=0,immr=0,imms=7 | Rn<<5 | Rd
-    // imms=7=0b000111, immr=0: encoding bits[22:10] = 0b0_000000_000111 = 0x1C
+                                       // AND W6, W7, #0xFF  — base AND-imm sf=0: 0x12000000 | N=0,immr=0,imms=7 | Rn<<5 | Rd
+                                       // imms=7=0b000111, immr=0: encoding bits[22:10] = 0b0_000000_000111 = 0x1C
     let raw: u32 = 0x121f01e0 & !0x3FF | (7 << 5) | 6; // Rn=7, Rd=6
     assert_stencil_matches_interpreter(raw, 0x1000, &init, "AND W6, W7, #0xFF");
 }
@@ -1151,7 +1151,6 @@ fn every_memory_stencil_reports_faults() {
         );
     }
 }
-
 
 #[test]
 fn w_form_stores_do_not_truncate_their_source_register() {

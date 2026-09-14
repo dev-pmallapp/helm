@@ -164,7 +164,10 @@ pub fn derive_ich_misr_el2(a: &Aarch64ArchState) -> u64 {
     // the rule that maintenance interrupts only fire while the virtual
     // CPU interface is enabled. This bit is *not* gated by a dedicated
     // HCR enable; the EOI request itself comes from the LR.
-    let any_eoi_pending = a.ich_lr_el2.iter().any(|lr| lr_requests_eoi_maintenance(*lr));
+    let any_eoi_pending = a
+        .ich_lr_el2
+        .iter()
+        .any(|lr| lr_requests_eoi_maintenance(*lr));
     if any_eoi_pending {
         misr |= ICH_MISR_EOI;
     }
@@ -188,9 +191,7 @@ pub fn derive_ich_misr_el2(a: &Aarch64ArchState) -> u64 {
     }
 
     // NP (No Pending): NPIE set, and zero LRs are in pending state.
-    if hcr & ICH_HCR_NPIE != 0
-        && !a.ich_lr_el2.iter().any(|lr| lr_is_pending(*lr))
-    {
+    if hcr & ICH_HCR_NPIE != 0 && !a.ich_lr_el2.iter().any(|lr| lr_is_pending(*lr)) {
         misr |= ICH_MISR_NP;
     }
 
@@ -375,7 +376,7 @@ mod tests {
     fn next_pending_virtual_irq_picks_lowest_priority_first() {
         let mut a = Aarch64ArchState::new();
         a.ich_hcr_el2 = 1; // En=1
-        // VENG0=1, VPMR=0xF0 (only priorities < 0xF0 fire).
+                           // VENG0=1, VPMR=0xF0 (only priorities < 0xF0 fire).
         a.ich_vmcr_el2 = ICH_VMCR_VENG0 | (0xF0 << 24);
 
         a.ich_lr_el2[3] = lr_full(LR_STATE_PENDING, 0, 0x80, 33);

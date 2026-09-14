@@ -158,8 +158,10 @@ fn msr_mrs_hstr_el2() {
 #[test]
 fn msr_mrs_ich_hcr_el2() {
     // ICH_HCR_EL2 = s3_4_c12_c11_0
-    let (mut c, mut m) =
-        cpu_with_code(&[encode_msr(1, 3, 4, 12, 11, 0), encode_mrs(2, 3, 4, 12, 11, 0)]);
+    let (mut c, mut m) = cpu_with_code(&[
+        encode_msr(1, 3, 4, 12, 11, 0),
+        encode_mrs(2, 3, 4, 12, 11, 0),
+    ]);
     c.current_el = 2;
     c.x[1] = 0x0000_0000_0000_00C5;
     step(&mut c, &mut m).unwrap();
@@ -171,8 +173,10 @@ fn msr_mrs_ich_hcr_el2() {
 #[test]
 fn msr_mrs_ich_vmcr_el2() {
     // ICH_VMCR_EL2 = s3_4_c12_c11_7
-    let (mut c, mut m) =
-        cpu_with_code(&[encode_msr(1, 3, 4, 12, 11, 7), encode_mrs(2, 3, 4, 12, 11, 7)]);
+    let (mut c, mut m) = cpu_with_code(&[
+        encode_msr(1, 3, 4, 12, 11, 7),
+        encode_mrs(2, 3, 4, 12, 11, 7),
+    ]);
     c.current_el = 2;
     c.x[1] = 0x00FF_0000_0000_0203;
     step(&mut c, &mut m).unwrap();

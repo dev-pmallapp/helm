@@ -52,9 +52,7 @@ impl GicDistState {
             num_irqs: num_irqs.min(MAX_IRQS as u32),
             physical_level: [0; NUM_REGS],
         };
-        for t in &mut state.targets {
-            *t = 1;
-        }
+        state.targets.fill(1);
         state
     }
 }

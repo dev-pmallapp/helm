@@ -48,7 +48,7 @@ use helm_core::{ExecContext, HartException};
 use helm_event::{EventData, EventId, EventQueue, Tick};
 pub use helm_memory::FlatMem;
 pub use helm_stats::{
-    CpuStats, IntcStats, IommuStats, IoStats, JitPerfStats, MemStats, PerfCounter, PerfFormula,
+    CpuStats, IntcStats, IoStats, IommuStats, JitPerfStats, MemStats, PerfCounter, PerfFormula,
     PerfHistogram, StatsProducer, StatsRegistry, StatsRegistryRead, StatsScope,
 };
 use helm_timing::{
@@ -700,7 +700,10 @@ impl<T: TimingModel> HelmEngine<T> {
     }
 
     fn debug_aarch64_state_for_selected_runtime(&self) -> Option<&Aarch64ArchState> {
-        let core = self.session.runtimes.runtime(self.selected_debug_runtime_id())?;
+        let core = self
+            .session
+            .runtimes
+            .runtime(self.selected_debug_runtime_id())?;
         match core {
             session::HelmCore::Aarch64(runtime) => match runtime.mode() {
                 Some(ExecMode::System) => runtime.state_for_vcpu(self.active_fs_vcpu),
@@ -724,7 +727,11 @@ impl<T: TimingModel> HelmEngine<T> {
     }
 
     fn debug_riscv_state_for_selected_runtime(&self) -> Option<&RiscvCore> {
-        match self.session.runtimes.runtime(self.selected_debug_runtime_id())? {
+        match self
+            .session
+            .runtimes
+            .runtime(self.selected_debug_runtime_id())?
+        {
             session::HelmCore::Riscv(runtime) => Some(runtime),
             session::HelmCore::Aarch64(_) => None,
         }
@@ -1406,8 +1413,7 @@ impl<T: TimingModel> HelmEngine<T> {
             // are interior-mutable, so a single registration is
             // enough -- subsequent reads see live updates.
             {
-                let mut jit_scope =
-                    StatsScope::new(&mut self.stats_registry, "system.cpu.jit");
+                let mut jit_scope = StatsScope::new(&mut self.stats_registry, "system.cpu.jit");
                 self.jit_stats.register_stats(&mut jit_scope);
             }
             // Wire the CPU producer per vCPU. Counters are
@@ -1430,8 +1436,7 @@ impl<T: TimingModel> HelmEngine<T> {
             // single registration is enough.
             {
                 let mem_stats = self.memory.stats.clone();
-                let mut mem_scope =
-                    StatsScope::new(&mut self.stats_registry, "system.mem");
+                let mut mem_scope = StatsScope::new(&mut self.stats_registry, "system.mem");
                 mem_stats.register_stats(&mut mem_scope);
             }
             // Per-region MemStats fan-out at
@@ -1454,8 +1459,7 @@ impl<T: TimingModel> HelmEngine<T> {
             // itself shares storage via Arc<AtomicU64> so subsequent
             // hot-path increments inside the GIC remain visible.
             if let Some(intc) = self.gic_intc_stats() {
-                let mut gic_scope =
-                    StatsScope::new(&mut self.stats_registry, "system.gic");
+                let mut gic_scope = StatsScope::new(&mut self.stats_registry, "system.gic");
                 intc.register_stats(&mut gic_scope);
             }
             // Wire the SMMUv3 IommuStats producer at
@@ -1472,8 +1476,7 @@ impl<T: TimingModel> HelmEngine<T> {
             // the arm-virt board has a PL031 installed. Counters are
             // interior-mutable; cloning the handle is cheap.
             if let Some(rtc) = self.rtc_stats() {
-                let mut rtc_scope =
-                    StatsScope::new(&mut self.stats_registry, "system.rtc");
+                let mut rtc_scope = StatsScope::new(&mut self.stats_registry, "system.rtc");
                 rtc.register_stats(&mut rtc_scope);
             }
             // Wire the fw_cfg `FwCfgStats` producer at
@@ -1481,8 +1484,7 @@ impl<T: TimingModel> HelmEngine<T> {
             // FwCfgMmio installed (always true today, but the
             // accessor is `Option`-typed for symmetry).
             if let Some(fw_cfg) = self.fw_cfg_stats() {
-                let mut fw_cfg_scope =
-                    StatsScope::new(&mut self.stats_registry, "system.fw_cfg");
+                let mut fw_cfg_scope = StatsScope::new(&mut self.stats_registry, "system.fw_cfg");
                 fw_cfg.register_stats(&mut fw_cfg_scope);
             }
             // Wire the PCI host bridge `PciBusStats` producer at
@@ -1491,8 +1493,7 @@ impl<T: TimingModel> HelmEngine<T> {
             // itself (e.g. "pci0").
             if let Some((name, pci)) = self.pci_bus_stats() {
                 let path = format!("system.pci.{name}");
-                let mut pci_scope =
-                    StatsScope::new(&mut self.stats_registry, path);
+                let mut pci_scope = StatsScope::new(&mut self.stats_registry, path);
                 pci.register_stats(&mut pci_scope);
             }
             // Walk every caller-registered durable producer.
@@ -1641,11 +1642,7 @@ impl<T: TimingModel> HelmEngine<T> {
     /// `refresh_engine_snapshot` to wire MMU stats without a
     /// snapshot copy.
     fn adopt_per_vcpu_mmu_counters(&mut self) {
-        let Some(machine) = self
-            .session
-            .aarch64()
-            .and_then(Aarch64Core::machine)
-        else {
+        let Some(machine) = self.session.aarch64().and_then(Aarch64Core::machine) else {
             return;
         };
         let single = machine.vcpus.len() <= 1;
@@ -2141,7 +2138,8 @@ impl<T: TimingModel> HelmEngine<T> {
 
             match result {
                 Ok(()) => {
-                    self.insns_retired += 1; self.cpu_stats_active().committed_insns.inc();
+                    self.insns_retired += 1;
+                    self.cpu_stats_active().committed_insns.inc();
                     self.session.on_progress(RunStep::RetiredInstruction);
                 }
                 Err(exc) => {
@@ -2157,7 +2155,8 @@ impl<T: TimingModel> HelmEngine<T> {
                     }
                     match stop {
                         StopReason::Quantum => {
-                            self.insns_retired += 1; self.cpu_stats_active().committed_insns.inc();
+                            self.insns_retired += 1;
+                            self.cpu_stats_active().committed_insns.inc();
                             self.session.on_progress(RunStep::YieldedQuantum);
                         }
                         ref s @ StopReason::Exit { .. } | ref s @ StopReason::Exception(_) => {
@@ -2202,7 +2201,8 @@ impl<T: TimingModel> HelmEngine<T> {
             };
             match result {
                 Ok(()) => {
-                    self.insns_retired += 1; self.cpu_stats_active().committed_insns.inc();
+                    self.insns_retired += 1;
+                    self.cpu_stats_active().committed_insns.inc();
                     self.session.on_progress(RunStep::RetiredInstruction);
                     self.maybe_log_fs_smp_progress();
                     // Only update probe insn count when probe subscribers exist.
@@ -2231,7 +2231,8 @@ impl<T: TimingModel> HelmEngine<T> {
                     match stop {
                         // Syscall handled OK — count it and keep running.
                         StopReason::Quantum => {
-                            self.insns_retired += 1; self.cpu_stats_active().committed_insns.inc();
+                            self.insns_retired += 1;
+                            self.cpu_stats_active().committed_insns.inc();
                             self.session.on_progress(RunStep::YieldedQuantum);
                             self.maybe_log_fs_smp_progress();
                             if helm_diag::is_monitor_active() {
@@ -2544,12 +2545,14 @@ impl<T: TimingModel> HelmEngine<T> {
         // current world instead of always treating the CPU as Secure.
         let current_is_secure = a64.current_el == 3 || (a64.scr_el3 & 1 == 0);
         match machine.gic.as_ref() {
-            Some(HelmGic::V2(shared)) => {
-                shared.lock().unwrap().set_current_is_secure(current_is_secure)
-            }
-            Some(HelmGic::V3(shared)) => {
-                shared.lock().unwrap().set_current_is_secure(current_is_secure)
-            }
+            Some(HelmGic::V2(shared)) => shared
+                .lock()
+                .unwrap()
+                .set_current_is_secure(current_is_secure),
+            Some(HelmGic::V3(shared)) => shared
+                .lock()
+                .unwrap()
+                .set_current_is_secure(current_is_secure),
             None => {}
         }
         // This CPU was selected to run — clear WFI idle state.
@@ -4002,48 +4005,48 @@ impl HelmSim {
                 Self::IntervalTiming(e) => e.debug_aarch64_state_mut_for_selected_runtime(),
                 Self::AccurateTiming(e) => e.debug_aarch64_state_mut_for_selected_runtime(),
             }
-                .map(|a64| {
-                    for (name, value) in restored {
-                        if name.starts_with("debug.") {
-                            continue;
-                        } else if name == "pc" {
-                            a64.pc = *value;
-                        } else if name == "sp" {
-                            a64.write_xsp(31, *value);
-                        } else if name == "nzcv" {
-                            a64.nzcv = *value as u32;
-                        } else if let Some(idx) =
-                            name.strip_prefix('x').and_then(|s| s.parse::<usize>().ok())
-                        {
-                            if idx < 31 {
-                                a64.x[idx] = *value;
-                            }
+            .map(|a64| {
+                for (name, value) in restored {
+                    if name.starts_with("debug.") {
+                        continue;
+                    } else if name == "pc" {
+                        a64.pc = *value;
+                    } else if name == "sp" {
+                        a64.write_xsp(31, *value);
+                    } else if name == "nzcv" {
+                        a64.nzcv = *value as u32;
+                    } else if let Some(idx) =
+                        name.strip_prefix('x').and_then(|s| s.parse::<usize>().ok())
+                    {
+                        if idx < 31 {
+                            a64.x[idx] = *value;
                         }
                     }
-                })
-                .is_some(),
+                }
+            })
+            .is_some(),
             Some(Isa::RiscV) => match self {
                 Self::VirtualTiming(e) => e.debug_riscv_state_mut_for_selected_runtime(),
                 Self::IntervalTiming(e) => e.debug_riscv_state_mut_for_selected_runtime(),
                 Self::AccurateTiming(e) => e.debug_riscv_state_mut_for_selected_runtime(),
             }
-                .map(|rv| {
-                    for (name, value) in restored {
-                        if name.starts_with("debug.") {
-                            continue;
-                        } else if name == "pc" {
-                            rv.pc = *value;
-                        } else if let Some(idx) =
-                            name.strip_prefix('x').and_then(|s| s.parse::<usize>().ok())
-                        {
-                            if idx < rv.iregs.len() && idx != 0 {
-                                rv.iregs[idx] = *value;
-                            }
+            .map(|rv| {
+                for (name, value) in restored {
+                    if name.starts_with("debug.") {
+                        continue;
+                    } else if name == "pc" {
+                        rv.pc = *value;
+                    } else if let Some(idx) =
+                        name.strip_prefix('x').and_then(|s| s.parse::<usize>().ok())
+                    {
+                        if idx < rv.iregs.len() && idx != 0 {
+                            rv.iregs[idx] = *value;
                         }
                     }
-                    rv.iregs[0] = 0;
-                })
-                .is_some(),
+                }
+                rv.iregs[0] = 0;
+            })
+            .is_some(),
             _ => false,
         }
     }

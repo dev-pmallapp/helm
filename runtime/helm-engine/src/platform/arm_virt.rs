@@ -567,8 +567,7 @@ pub fn install_arm_virt_pci_virtio_blk(
     let disk = RamBlockBackend::zeroed(capacity_bytes);
     let blk = VirtioBlk::new(Box::new(disk), read_only);
     let stats = blk.stats.clone();
-    let (endpoint, bar0, bar4) =
-        helm_hw_virtio::pci::build_virtio_pci_pair(Box::new(blk), base)?;
+    let (endpoint, bar0, bar4) = helm_hw_virtio::pci::build_virtio_pci_pair(Box::new(blk), base)?;
     attach_pci_endpoint(sys_mem, pci_idx, bdf, Box::new(endpoint))?;
 
     register_arm_virt_pci_bar_device(sys_mem, bdf, 0, base, "PciVirtioBlk", Box::new(bar0))?;
@@ -598,8 +597,7 @@ pub fn install_arm_virt_pci_virtio_net(
         find_arm_virt_pci_bus_index(sys_mem).ok_or(ArmVirtPciInstallError::NoLivePciBus)?;
     let net = VirtioNet::new(mac);
     let stats = net.stats.clone();
-    let (endpoint, bar0, bar4) =
-        helm_hw_virtio::pci::build_virtio_pci_pair(Box::new(net), base)?;
+    let (endpoint, bar0, bar4) = helm_hw_virtio::pci::build_virtio_pci_pair(Box::new(net), base)?;
     attach_pci_endpoint(sys_mem, pci_idx, bdf, Box::new(endpoint))?;
 
     register_arm_virt_pci_bar_device(sys_mem, bdf, 0, base, "PciVirtioNet", Box::new(bar0))?;

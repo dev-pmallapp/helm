@@ -120,7 +120,7 @@ impl Device for Gicv3Redistributor {
                 0x0C04 => u64::from(redist.sgi_ppi_config[1]),
                 // GICR_IGRPMODR0 (0x0D00): Group Modifier — Secure EL1/EL3 only.
                 // Non-Secure reads return 0 (RAZ). (IHI0069H §9.9.9)
-                0x0D00 => if is_secure { u64::from(redist.sgi_ppi_igrpmodr) } else { 0 },
+                0x0D00 if is_secure => u64::from(redist.sgi_ppi_igrpmodr),
                 // All other reserved and unimplemented SGI_base offsets: RAZ silently.
                 _ => 0,
             }
@@ -248,10 +248,8 @@ impl Device for Gicv3Redistributor {
                     redist.sgi_ppi_config[1] = val32;
                 }
                 // GICR_IGRPMODR0 (0x0D00): Group Modifier — Secure only; WI from NS. (IHI0069H §9.9.9)
-                0x0D00 => {
-                    if is_secure {
-                        redist.sgi_ppi_igrpmodr = val32;
-                    }
+                0x0D00 if is_secure => {
+                    redist.sgi_ppi_igrpmodr = val32;
                 }
                 // All other reserved and unimplemented SGI_base writes: WI silently.
                 _ => {}
@@ -318,7 +316,11 @@ mod tests {
         gicr.write(SGI_IGRPMODR0, 4, 0xFFFF_FFFF);
         assert_eq!(gicr.read(SGI_IGRPMODR0, 4), 0, "must read as zero to NS");
         shared.lock().unwrap().set_current_is_secure(true);
-        assert_eq!(gicr.read(SGI_IGRPMODR0, 4), 0, "the earlier NS write must not have landed");
+        assert_eq!(
+            gicr.read(SGI_IGRPMODR0, 4),
+            0,
+            "the earlier NS write must not have landed"
+        );
     }
 
     #[test]

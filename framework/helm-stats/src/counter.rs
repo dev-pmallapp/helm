@@ -59,7 +59,14 @@ mod live {
 #[cfg(not(feature = "stats"))]
 mod noop {
     /// ZST no-op counter. All methods are inlined empty bodies.
-    #[derive(Clone, Copy, Debug, Default)]
+    ///
+    /// Deliberately **not** `Copy`: the `stats` build's `PerfCounter` wraps an
+    /// `Arc<AtomicU64>` and is `Clone`-only, so a `Copy` stub made the type's
+    /// capabilities depend on a feature flag. That tripped
+    /// `clippy::clone_on_copy` on 39 `.clone()` calls which the `stats` build
+    /// requires -- the lint was right about the stub, not about the callers.
+    /// See #706.
+    #[derive(Clone, Debug, Default)]
     pub struct PerfCounter;
 
     impl PerfCounter {

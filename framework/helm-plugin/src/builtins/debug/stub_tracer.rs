@@ -101,7 +101,7 @@ impl HelmPlugin for StubTracer {
 
         eprintln!("╠══ Top unique encodings ════════════════════════════════════");
         let mut by_enc: Vec<_> = d.by_encoding.iter().collect();
-        by_enc.sort_by(|a, b| b.1 .2.cmp(&a.1 .2));
+        by_enc.sort_by_key(|e| std::cmp::Reverse(e.1 .2));
         for (raw, (name, first_pc, count)) in by_enc.iter().take(20) {
             eprintln!("║  {raw:#010x}  {name:<16} first@{first_pc:#010x}  count={count}");
         }

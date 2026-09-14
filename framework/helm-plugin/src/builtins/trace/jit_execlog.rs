@@ -183,7 +183,10 @@ mod tests {
     fn records_block_within_window() {
         let mut log = JitExecLog::new();
         let mut reg = HelmPluginRegistry::new();
-        log.install(&mut reg, &HelmPluginArgs::parse("pc_start=0x1000,pc_end=0x2000"));
+        log.install(
+            &mut reg,
+            &HelmPluginArgs::parse("pc_start=0x1000,pc_end=0x2000"),
+        );
         reg.fire_jit_block(&make_info(0x1000, 0x1010, 4));
         assert_eq!(log.lines().len(), 1);
     }

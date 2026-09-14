@@ -50,11 +50,7 @@ impl StatsProducer for CpuStats {
             "Instructions committed by the CPU",
             self.committed_insns.clone(),
         );
-        commit.adopt_counter(
-            "cycles",
-            "CPU cycles consumed",
-            self.cycles.clone(),
-        );
+        commit.adopt_counter("cycles", "CPU cycles consumed", self.cycles.clone());
         commit.adopt_label_counter(
             "committed_ops",
             "Per-class committed-op breakdown",

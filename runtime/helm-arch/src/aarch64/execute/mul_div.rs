@@ -66,7 +66,14 @@ pub fn exec_mul_div(
                     a.read_x(insn.rm) as u32 as u64,
                 )
             };
-            let quot = if rm == 0 { 0 } else { rn / rm };
+            // ARM: UDIV by zero yields zero, it does not trap. Written as a
+            // match so the architectural rule is its own arm --
+            // `checked_div(..).unwrap_or(0)`, which clippy::manual_checked_ops
+            // asks for, reads as a fallback rather than as the spec. See #706.
+            let quot = match rm {
+                0 => 0,
+                d => rn / d,
+            };
             a.write_x(insn.rd, if insn.sf { quot } else { quot & 0xFFFF_FFFF });
         }
         Sdiv => {

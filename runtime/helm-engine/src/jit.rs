@@ -645,9 +645,9 @@ impl<T: TimingModel> HelmEngine<T> {
         cached_tier: helm_jit::cache::JitTier,
     ) -> bool {
         static REG_NAMES: [&str; 31] = [
-            "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12",
-            "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24",
-            "x25", "x26", "x27", "x28", "x29", "x30",
+            "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+            "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25",
+            "x26", "x27", "x28", "x29", "x30",
         ];
 
         let jit_regs: [u64; 31] = {
@@ -895,7 +895,11 @@ impl<T: TimingModel> HelmEngine<T> {
             // ── JIT interpreter fallback range ───────────────────────────
             if let Some((start, end)) = self.jit_interp_range {
                 let in_range = pc >= start && pc < end;
-                let use_interp = if self.jit_interp_invert { !in_range } else { in_range };
+                let use_interp = if self.jit_interp_invert {
+                    !in_range
+                } else {
+                    in_range
+                };
                 if use_interp {
                     self.commit_aarch64_jit_state(&mut flat_regs, retired);
                     let batch = budget_remaining.min(1_000_000);
@@ -1030,7 +1034,11 @@ impl<T: TimingModel> HelmEngine<T> {
                     helm_probe::update_probe_insn_count(self.insns_retired.saturating_add(retired));
                     self.emit_jit_cache_event(pc, helm_probe::JitCacheOp::Hit, hit.exec_count);
                     let retired_before = retired;
-                    let pre_block_snapshot = if self.jit_debug.verify { Some(flat_regs) } else { None };
+                    let pre_block_snapshot = if self.jit_debug.verify {
+                        Some(flat_regs)
+                    } else {
+                        None
+                    };
                     let cached_tier = hit.tier;
                     let exit_code = if hit.exec_count == helm_jit::cache::PROMOTE_THRESHOLD
                         && hit.tier == helm_jit::cache::JitTier::Stencil
@@ -1138,22 +1146,20 @@ impl<T: TimingModel> HelmEngine<T> {
                         }
                         if self.plugins.has_jit_block_callbacks() {
                             let ctx = Self::jit_block_context_from_flat(&flat_regs);
-                            self.plugins.fire_jit_block(
-                                &helm_plugin::JitBlockInfo {
-                                    pc,
-                                    next_pc,
-                                    insns_retired: blk_retired,
-                                    exit_code,
-                                    context: helm_plugin::ArchContext::Aarch64 {
-                                        x: ctx.x,
-                                        sp: ctx.sp,
-                                        pc: ctx.pc,
-                                        nzcv: ctx.nzcv,
-                                        current_el: ctx.current_el,
-                                        tpidrro_el0: 0,
-                                    },
+                            self.plugins.fire_jit_block(&helm_plugin::JitBlockInfo {
+                                pc,
+                                next_pc,
+                                insns_retired: blk_retired,
+                                exit_code,
+                                context: helm_plugin::ArchContext::Aarch64 {
+                                    x: ctx.x,
+                                    sp: ctx.sp,
+                                    pc: ctx.pc,
+                                    nzcv: ctx.nzcv,
+                                    current_el: ctx.current_el,
+                                    tpidrro_el0: 0,
                                 },
-                            );
+                            });
                         }
                     }
                     match exit_code {
@@ -1368,8 +1374,7 @@ impl<T: TimingModel> HelmEngine<T> {
             let pc = flat_regs[regs::REG_PC_RV64];
 
             let cache_ref = unsafe { &mut *cache };
-            if let BlockCacheProbe::Hit(hit) = probe_block_cache(cache_ref, &self.jit_stats, pc)
-            {
+            if let BlockCacheProbe::Hit(hit) = probe_block_cache(cache_ref, &self.jit_stats, pc) {
                 helm_probe::update_probe_insn_count(self.insns_retired.saturating_add(retired));
                 self.emit_jit_cache_event(pc, helm_probe::JitCacheOp::Hit, hit.exec_count);
                 let mut budget_remaining = max_insns.saturating_sub(retired);
@@ -1476,7 +1481,9 @@ impl<T: TimingModel> HelmEngine<T> {
                         block.insn_count
                     );
                     self.jit_stats.blocks_compiled.inc();
-                    self.jit_stats.compiled_guest_insns.add(u64::from(block.insn_count));
+                    self.jit_stats
+                        .compiled_guest_insns
+                        .add(u64::from(block.insn_count));
                     cache_ref.insert(block);
                     // Loop back to execute the newly cached block.
                 }

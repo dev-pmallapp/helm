@@ -74,23 +74,51 @@ impl StatsProducer for JitPerfStats {
         // registry's HashMap entry stores the existing handle and
         // subsequent `counter_value()` reads see live updates.
         let pairs: &[(&str, &PerfCounter, &str)] = &[
-            ("block_cache_hits", &self.block_cache_hits, "JIT block cache hits"),
-            ("block_cache_misses", &self.block_cache_misses, "JIT block cache misses"),
-            ("blocks_compiled", &self.blocks_compiled, "JIT blocks compiled"),
+            (
+                "block_cache_hits",
+                &self.block_cache_hits,
+                "JIT block cache hits",
+            ),
+            (
+                "block_cache_misses",
+                &self.block_cache_misses,
+                "JIT block cache misses",
+            ),
+            (
+                "blocks_compiled",
+                &self.blocks_compiled,
+                "JIT blocks compiled",
+            ),
             (
                 "compiled_guest_insns",
                 &self.compiled_guest_insns,
                 "Guest instructions covered by compiled blocks",
             ),
-            ("blocks_executed", &self.blocks_executed, "JIT blocks executed"),
-            ("traces_compiled", &self.traces_compiled, "JIT traces compiled"),
+            (
+                "blocks_executed",
+                &self.blocks_executed,
+                "JIT blocks executed",
+            ),
+            (
+                "traces_compiled",
+                &self.traces_compiled,
+                "JIT traces compiled",
+            ),
             (
                 "trace_guest_insns",
                 &self.trace_guest_insns,
                 "Guest instructions covered by compiled traces",
             ),
-            ("traces_executed", &self.traces_executed, "JIT traces executed"),
-            ("trace_cache_hits", &self.trace_cache_hits, "JIT trace cache hits"),
+            (
+                "traces_executed",
+                &self.traces_executed,
+                "JIT traces executed",
+            ),
+            (
+                "trace_cache_hits",
+                &self.trace_cache_hits,
+                "JIT trace cache hits",
+            ),
             (
                 "trace_cache_misses",
                 &self.trace_cache_misses,
@@ -106,7 +134,11 @@ impl StatsProducer for JitPerfStats {
                 &self.trace_retired,
                 "JIT traces retired by the cache",
             ),
-            ("fallback_count", &self.fallback_count, "JIT fallback events"),
+            (
+                "fallback_count",
+                &self.fallback_count,
+                "JIT fallback events",
+            ),
             (
                 "fallback_insns",
                 &self.fallback_insns,

@@ -10,193 +10,192 @@ pub use noop::CsvFormatter;
 #[cfg(feature = "report")]
 mod live {
 
-use crate::format::ReportFormatter;
-use crate::snapshot::HelmSpySnapshot;
+    use crate::format::ReportFormatter;
+    use crate::snapshot::HelmSpySnapshot;
 
-const CSV_COLUMNS: [&str; 3] = ["timestamp_ns", "metric", "value"];
+    const CSV_COLUMNS: [&str; 3] = ["timestamp_ns", "metric", "value"];
 
-fn push_csv_header(out: &mut String) {
-    out.push_str(CSV_COLUMNS[0]);
-    out.push(',');
-    out.push_str(CSV_COLUMNS[1]);
-    out.push(',');
-    out.push_str(CSV_COLUMNS[2]);
-    out.push('\n');
-}
-
-fn push_csv_row(out: &mut String, timestamp_ns: u64, metric: &str, value: &str) {
-    out.push_str(&timestamp_ns.to_string());
-    out.push(',');
-    if metric.contains(',') {
-        out.push('"');
-        out.push_str(metric);
-        out.push('"');
-    } else {
-        out.push_str(metric);
+    fn push_csv_header(out: &mut String) {
+        out.push_str(CSV_COLUMNS[0]);
+        out.push(',');
+        out.push_str(CSV_COLUMNS[1]);
+        out.push(',');
+        out.push_str(CSV_COLUMNS[2]);
+        out.push('\n');
     }
-    out.push(',');
-    out.push_str(value);
-    out.push('\n');
-}
 
-/// CSV formatter: `timestamp_ns,metric,value` lines.
-///
-/// The first line is always the header row. Subsequent lines are one metric per row.
-/// Floating-point values are formatted with 6 decimal places.
-#[derive(Default)]
-pub struct CsvFormatter;
-
-impl ReportFormatter for CsvFormatter {
-    fn format_session(&self, s: &HelmSpySnapshot) -> Vec<u8> {
-        let mut out = String::with_capacity(1024);
-        let ts = s.snapshot_ns;
-
-        push_csv_header(&mut out);
-
-        let mut row = |metric: &str, value: &str| push_csv_row(&mut out, ts, metric, value);
-
-        row("sim_insns", &s.insn_count.to_string());
-        row("sim_ticks", &s.tick_count.to_string());
-        row("sim_ipc", &format!("{:.6}", s.ipc()));
-        if let Some(ref filter) = s.scoreboard_filter {
-            row("scoreboard_pc_start", &format!("{:#x}", filter.start));
-            row("scoreboard_pc_end", &format!("{:#x}", filter.end));
+    fn push_csv_row(out: &mut String, timestamp_ns: u64, metric: &str, value: &str) {
+        out.push_str(&timestamp_ns.to_string());
+        out.push(',');
+        if metric.contains(',') {
+            out.push('"');
+            out.push_str(metric);
+            out.push('"');
+        } else {
+            out.push_str(metric);
         }
-        if let Some(ref filter) = s.scoreboard_addr_filter {
-            row("scoreboard_addr_start", &format!("{:#x}", filter.start));
-            row("scoreboard_addr_end", &format!("{:#x}", filter.end));
-        }
-        row(
-            "branch_direction_taken",
-            &s.branch_direction.taken.to_string(),
-        );
-        row(
-            "branch_direction_not_taken",
-            &s.branch_direction.not_taken.to_string(),
-        );
-        row("mmu_tlb_hits", &s.mmu_activity.tlb_hits.to_string());
-        row("mmu_tlb_misses", &s.mmu_activity.tlb_misses.to_string());
-        row("mmu_stage1_walks", &s.mmu_activity.stage1_walks.to_string());
-        row("mmu_stage2_walks", &s.mmu_activity.stage2_walks.to_string());
+        out.push(',');
+        out.push_str(value);
+        out.push('\n');
+    }
 
-        if let Some(ref stats) = s.user_stage2_insn_abort {
-            row("user_stage2_insn_abort_events", &stats.events.to_string());
-            row("user_stage2_insn_abort_repeats", &stats.repeats.to_string());
-        }
-        row(
-            "jit_block_compile_events",
-            &s.jit_activity.block_compile_events.to_string(),
-        );
-        row(
-            "jit_block_compile_guest_insns",
-            &s.jit_activity.block_compile_guest_insns.to_string(),
-        );
-        row(
-            "jit_block_execute_events",
-            &s.jit_activity.block_execute_events.to_string(),
-        );
-        row(
-            "jit_block_retired_insns",
-            &s.jit_activity.block_retired_insns.to_string(),
-        );
-        row(
-            "jit_trace_compile_events",
-            &s.jit_activity.trace_compile_events.to_string(),
-        );
-        row(
-            "jit_trace_compile_guest_insns",
-            &s.jit_activity.trace_compile_guest_insns.to_string(),
-        );
-        row(
-            "jit_trace_execute_events",
-            &s.jit_activity.trace_execute_events.to_string(),
-        );
-        row(
-            "jit_trace_execute_insns",
-            &s.jit_activity.trace_execute_insns.to_string(),
-        );
-        row(
-            "jit_fallback_events",
-            &s.jit_activity.fallback_events.to_string(),
-        );
-        row(
-            "jit_fallback_insns",
-            &s.jit_activity.fallback_insns.to_string(),
-        );
-        row(
-            "jit_cache_hit_events",
-            &s.jit_activity.cache_hit_events.to_string(),
-        );
-        row(
-            "jit_cache_miss_events",
-            &s.jit_activity.cache_miss_events.to_string(),
-        );
-        row(
-            "jit_cache_promote_events",
-            &s.jit_activity.cache_promote_events.to_string(),
-        );
-        row(
-            "jit_guard_exit_events",
-            &s.jit_activity.guard_exit_events.to_string(),
-        );
-        row(
-            "jit_guard_retire_events",
-            &s.jit_activity.guard_retire_events.to_string(),
-        );
+    /// CSV formatter: `timestamp_ns,metric,value` lines.
+    ///
+    /// The first line is always the header row. Subsequent lines are one metric per row.
+    /// Floating-point values are formatted with 6 decimal places.
+    #[derive(Default)]
+    pub struct CsvFormatter;
 
-        let total = s.insn_mix_total().max(1);
-        for (class, count) in &s.insn_mix {
-            row(&format!("insn_mix.{class}"), &count.to_string());
-            let pct = 100.0 * (*count as f64) / (total as f64);
-            row(&format!("insn_mix.{class}.pct"), &format!("{pct:.2}"));
-        }
+    impl ReportFormatter for CsvFormatter {
+        fn format_session(&self, s: &HelmSpySnapshot) -> Vec<u8> {
+            let mut out = String::with_capacity(1024);
+            let ts = s.snapshot_ns;
 
-        if let Some(ref c) = s.cache_l1d {
-            row(&format!("cache_{}.hits", c.name), &c.hits.to_string());
-            row(&format!("cache_{}.misses", c.name), &c.misses.to_string());
+            push_csv_header(&mut out);
+
+            let mut row = |metric: &str, value: &str| push_csv_row(&mut out, ts, metric, value);
+
+            row("sim_insns", &s.insn_count.to_string());
+            row("sim_ticks", &s.tick_count.to_string());
+            row("sim_ipc", &format!("{:.6}", s.ipc()));
+            if let Some(ref filter) = s.scoreboard_filter {
+                row("scoreboard_pc_start", &format!("{:#x}", filter.start));
+                row("scoreboard_pc_end", &format!("{:#x}", filter.end));
+            }
+            if let Some(ref filter) = s.scoreboard_addr_filter {
+                row("scoreboard_addr_start", &format!("{:#x}", filter.start));
+                row("scoreboard_addr_end", &format!("{:#x}", filter.end));
+            }
             row(
-                &format!("cache_{}.hit_rate", c.name),
-                &format!("{:.6}", c.hit_rate),
-            );
-        }
-
-        if let Some(ref bp) = s.branch_pred {
-            row(
-                &format!("branch_pred_{}.predictions", bp.name),
-                &bp.predictions.to_string(),
+                "branch_direction_taken",
+                &s.branch_direction.taken.to_string(),
             );
             row(
-                &format!("branch_pred_{}.mispredictions", bp.name),
-                &bp.mispredictions.to_string(),
+                "branch_direction_not_taken",
+                &s.branch_direction.not_taken.to_string(),
+            );
+            row("mmu_tlb_hits", &s.mmu_activity.tlb_hits.to_string());
+            row("mmu_tlb_misses", &s.mmu_activity.tlb_misses.to_string());
+            row("mmu_stage1_walks", &s.mmu_activity.stage1_walks.to_string());
+            row("mmu_stage2_walks", &s.mmu_activity.stage2_walks.to_string());
+
+            if let Some(ref stats) = s.user_stage2_insn_abort {
+                row("user_stage2_insn_abort_events", &stats.events.to_string());
+                row("user_stage2_insn_abort_repeats", &stats.repeats.to_string());
+            }
+            row(
+                "jit_block_compile_events",
+                &s.jit_activity.block_compile_events.to_string(),
             );
             row(
-                &format!("branch_pred_{}.miss_rate", bp.name),
-                &format!("{:.6}", bp.miss_rate),
+                "jit_block_compile_guest_insns",
+                &s.jit_activity.block_compile_guest_insns.to_string(),
             );
+            row(
+                "jit_block_execute_events",
+                &s.jit_activity.block_execute_events.to_string(),
+            );
+            row(
+                "jit_block_retired_insns",
+                &s.jit_activity.block_retired_insns.to_string(),
+            );
+            row(
+                "jit_trace_compile_events",
+                &s.jit_activity.trace_compile_events.to_string(),
+            );
+            row(
+                "jit_trace_compile_guest_insns",
+                &s.jit_activity.trace_compile_guest_insns.to_string(),
+            );
+            row(
+                "jit_trace_execute_events",
+                &s.jit_activity.trace_execute_events.to_string(),
+            );
+            row(
+                "jit_trace_execute_insns",
+                &s.jit_activity.trace_execute_insns.to_string(),
+            );
+            row(
+                "jit_fallback_events",
+                &s.jit_activity.fallback_events.to_string(),
+            );
+            row(
+                "jit_fallback_insns",
+                &s.jit_activity.fallback_insns.to_string(),
+            );
+            row(
+                "jit_cache_hit_events",
+                &s.jit_activity.cache_hit_events.to_string(),
+            );
+            row(
+                "jit_cache_miss_events",
+                &s.jit_activity.cache_miss_events.to_string(),
+            );
+            row(
+                "jit_cache_promote_events",
+                &s.jit_activity.cache_promote_events.to_string(),
+            );
+            row(
+                "jit_guard_exit_events",
+                &s.jit_activity.guard_exit_events.to_string(),
+            );
+            row(
+                "jit_guard_retire_events",
+                &s.jit_activity.guard_retire_events.to_string(),
+            );
+
+            let total = s.insn_mix_total().max(1);
+            for (class, count) in &s.insn_mix {
+                row(&format!("insn_mix.{class}"), &count.to_string());
+                let pct = 100.0 * (*count as f64) / (total as f64);
+                row(&format!("insn_mix.{class}.pct"), &format!("{pct:.2}"));
+            }
+
+            if let Some(ref c) = s.cache_l1d {
+                row(&format!("cache_{}.hits", c.name), &c.hits.to_string());
+                row(&format!("cache_{}.misses", c.name), &c.misses.to_string());
+                row(
+                    &format!("cache_{}.hit_rate", c.name),
+                    &format!("{:.6}", c.hit_rate),
+                );
+            }
+
+            if let Some(ref bp) = s.branch_pred {
+                row(
+                    &format!("branch_pred_{}.predictions", bp.name),
+                    &bp.predictions.to_string(),
+                );
+                row(
+                    &format!("branch_pred_{}.mispredictions", bp.name),
+                    &bp.mispredictions.to_string(),
+                );
+                row(
+                    &format!("branch_pred_{}.miss_rate", bp.name),
+                    &format!("{:.6}", bp.miss_rate),
+                );
+            }
+
+            out.into_bytes()
         }
 
-        out.into_bytes()
-    }
-
-    fn format_counter(&self, name: &str, value: u64, _unit: &str) -> Vec<u8> {
-        let mut out = String::new();
-        push_csv_row(&mut out, 0, name, &value.to_string());
-        out.into_bytes()
-    }
-
-    fn format_histogram(&self, name: &str, bins: &[(&str, u64)]) -> Vec<u8> {
-        let mut out = String::new();
-        for (label, count) in bins {
-            push_csv_row(&mut out, 0, &format!("{name}.{label}"), &count.to_string());
+        fn format_counter(&self, name: &str, value: u64, _unit: &str) -> Vec<u8> {
+            let mut out = String::new();
+            push_csv_row(&mut out, 0, name, &value.to_string());
+            out.into_bytes()
         }
-        out.into_bytes()
-    }
 
-    fn content_type(&self) -> &'static str {
-        "text/csv; charset=utf-8"
-    }
-}
+        fn format_histogram(&self, name: &str, bins: &[(&str, u64)]) -> Vec<u8> {
+            let mut out = String::new();
+            for (label, count) in bins {
+                push_csv_row(&mut out, 0, &format!("{name}.{label}"), &count.to_string());
+            }
+            out.into_bytes()
+        }
 
+        fn content_type(&self) -> &'static str {
+            "text/csv; charset=utf-8"
+        }
+    }
 }
 
 #[cfg(not(feature = "report"))]

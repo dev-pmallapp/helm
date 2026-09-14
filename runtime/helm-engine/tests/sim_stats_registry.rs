@@ -81,9 +81,7 @@ fn stats_registry_exposes_engine_and_jit_paths() {
     assert!(reg
         .label_total("system.cpu.jit.unsupported_opcodes")
         .is_some());
-    assert!(reg
-        .label_total("system.cpu.jit.reject_reasons")
-        .is_some());
+    assert!(reg.label_total("system.cpu.jit.reject_reasons").is_some());
 }
 
 #[test]
@@ -97,14 +95,13 @@ fn jit_counter_increments_visible_via_registry() {
     let stats = sim.jit_perf_stats();
     stats.blocks_compiled.add(5);
     stats.fallback_count.inc();
-    stats.unsupported_opcodes.bump_static("ldp_unsupported_size");
+    stats
+        .unsupported_opcodes
+        .bump_static("ldp_unsupported_size");
 
     // Re-borrow the registry; it must reflect those increments.
     let reg = sim.stats_registry();
-    assert_eq!(
-        reg.counter_value("system.cpu.jit.blocks_compiled"),
-        Some(5)
-    );
+    assert_eq!(reg.counter_value("system.cpu.jit.blocks_compiled"), Some(5));
     assert_eq!(reg.counter_value("system.cpu.jit.fallback_count"), Some(1));
     let snap = reg
         .label_snapshot("system.cpu.jit.unsupported_opcodes")
@@ -214,9 +211,7 @@ fn arm_virt_mmu_counters_appear_under_per_vcpu_paths() {
 #[test]
 fn arm_virt_pl011_perf_counters_share_storage() {
     let sim = build_arm_virt_sim();
-    let (tx, rx) = sim
-        .pl011_perf_counters()
-        .expect("arm-virt sim has a PL011");
+    let (tx, rx) = sim.pl011_perf_counters().expect("arm-virt sim has a PL011");
     // Increment via the borrowed handles -- subsequent reads via the
     // engine getter must see the increment, proving the registry
     // view shares the underlying Arc<AtomicU64>.
@@ -243,9 +238,7 @@ fn cpu_commit_and_branch_paths_registered() {
         );
     }
     // committed_ops is a label counter, surfaced via label_total.
-    assert!(reg
-        .label_total("system.cpu.commit.committed_ops")
-        .is_some());
+    assert!(reg.label_total("system.cpu.commit.committed_ops").is_some());
 }
 
 #[test]
@@ -273,7 +266,10 @@ fn memory_inventory_snapshot_present() {
     let bytes = reg
         .counter_value("system.mem.bytes_mapped")
         .expect("bytes_mapped registered");
-    assert!(bytes >= (1u64 << 20), "expected >= 1 MiB mapped, got {bytes}");
+    assert!(
+        bytes >= (1u64 << 20),
+        "expected >= 1 MiB mapped, got {bytes}"
+    );
 }
 
 #[test]
@@ -396,10 +392,7 @@ fn iostats_producer_registered_at_canonical_path() {
     let reg = sim.stats_registry();
     assert_eq!(reg.counter_value("system.virtio.blk0.tx_bytes"), Some(1024));
     assert_eq!(reg.counter_value("system.virtio.blk0.requests"), Some(1));
-    assert_eq!(
-        reg.counter_value("system.virtio.blk0.descriptors"),
-        Some(2)
-    );
+    assert_eq!(reg.counter_value("system.virtio.blk0.descriptors"), Some(2));
 }
 
 #[test]

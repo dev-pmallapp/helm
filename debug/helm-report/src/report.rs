@@ -13,82 +13,81 @@ pub use noop::Report;
 #[cfg(feature = "report")]
 mod live {
 
-use crate::{error::SinkError, format::ReportFormatter, sink::Sink, snapshot::HelmSpySnapshot};
-use std::sync::Arc;
+    use crate::{error::SinkError, format::ReportFormatter, sink::Sink, snapshot::HelmSpySnapshot};
+    use std::sync::Arc;
 
-/// Pairs an immutable session snapshot with a formatter and one or more sinks.
-///
-/// `deliver()` formats the snapshot exactly once, then writes the resulting
-/// bytes to each sink in order. Errors from individual sinks are accumulated;
-/// a failure from one sink does NOT prevent delivery to subsequent sinks.
-pub struct Report {
-    session: Arc<HelmSpySnapshot>,
-    formatter: Box<dyn ReportFormatter>,
-    sinks: Vec<Box<dyn Sink>>,
-}
-
-impl Report {
-    pub fn new(
+    /// Pairs an immutable session snapshot with a formatter and one or more sinks.
+    ///
+    /// `deliver()` formats the snapshot exactly once, then writes the resulting
+    /// bytes to each sink in order. Errors from individual sinks are accumulated;
+    /// a failure from one sink does NOT prevent delivery to subsequent sinks.
+    pub struct Report {
         session: Arc<HelmSpySnapshot>,
         formatter: Box<dyn ReportFormatter>,
         sinks: Vec<Box<dyn Sink>>,
-    ) -> Self {
-        Report {
-            session,
-            formatter,
-            sinks,
-        }
     }
 
-    /// Format once; write to all sinks. Collects all errors.
-    pub fn deliver(&self) -> Result<(), SinkError> {
-        let data = self.formatter.format_session(&self.session);
-        let mut errors = Vec::new();
-        for sink in &self.sinks {
-            if let Err(e) = sink.write(&data) {
-                errors.push(e);
+    impl Report {
+        pub fn new(
+            session: Arc<HelmSpySnapshot>,
+            formatter: Box<dyn ReportFormatter>,
+            sinks: Vec<Box<dyn Sink>>,
+        ) -> Self {
+            Report {
+                session,
+                formatter,
+                sinks,
             }
         }
-        self.flush_all_inner(&mut errors);
-        if errors.is_empty() {
-            Ok(())
-        } else if errors.len() == 1 {
-            Err(SinkError::Io(errors.remove(0)))
-        } else {
-            Err(SinkError::MultipleErrors(errors))
+
+        /// Format once; write to all sinks. Collects all errors.
+        pub fn deliver(&self) -> Result<(), SinkError> {
+            let data = self.formatter.format_session(&self.session);
+            let mut errors = Vec::new();
+            for sink in &self.sinks {
+                if let Err(e) = sink.write(&data) {
+                    errors.push(e);
+                }
+            }
+            self.flush_all_inner(&mut errors);
+            if errors.is_empty() {
+                Ok(())
+            } else if errors.len() == 1 {
+                Err(SinkError::Io(errors.remove(0)))
+            } else {
+                Err(SinkError::MultipleErrors(errors))
+            }
         }
-    }
 
-    /// Format once; write to a single additional sink (ad-hoc delivery).
-    /// Does not affect the permanent sink list.
-    pub fn deliver_to(&self, sink: &dyn Sink) -> Result<(), SinkError> {
-        let data = self.formatter.format_session(&self.session);
-        sink.write(&data).map_err(SinkError::Io)?;
-        sink.flush().map_err(SinkError::Io)
-    }
-
-    /// Flush all registered sinks.
-    pub fn flush_all(&self) -> Result<(), SinkError> {
-        let mut errors = Vec::new();
-        self.flush_all_inner(&mut errors);
-        if errors.is_empty() {
-            Ok(())
-        } else if errors.len() == 1 {
-            Err(SinkError::Io(errors.remove(0)))
-        } else {
-            Err(SinkError::MultipleErrors(errors))
+        /// Format once; write to a single additional sink (ad-hoc delivery).
+        /// Does not affect the permanent sink list.
+        pub fn deliver_to(&self, sink: &dyn Sink) -> Result<(), SinkError> {
+            let data = self.formatter.format_session(&self.session);
+            sink.write(&data).map_err(SinkError::Io)?;
+            sink.flush().map_err(SinkError::Io)
         }
-    }
 
-    fn flush_all_inner(&self, errors: &mut Vec<std::io::Error>) {
-        for sink in &self.sinks {
-            if let Err(e) = sink.flush() {
-                errors.push(e);
+        /// Flush all registered sinks.
+        pub fn flush_all(&self) -> Result<(), SinkError> {
+            let mut errors = Vec::new();
+            self.flush_all_inner(&mut errors);
+            if errors.is_empty() {
+                Ok(())
+            } else if errors.len() == 1 {
+                Err(SinkError::Io(errors.remove(0)))
+            } else {
+                Err(SinkError::MultipleErrors(errors))
+            }
+        }
+
+        fn flush_all_inner(&self, errors: &mut Vec<std::io::Error>) {
+            for sink in &self.sinks {
+                if let Err(e) = sink.flush() {
+                    errors.push(e);
+                }
             }
         }
     }
-}
-
 }
 
 #[cfg(not(feature = "report"))]

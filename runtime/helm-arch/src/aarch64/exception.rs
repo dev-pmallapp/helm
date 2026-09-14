@@ -150,13 +150,10 @@ pub fn route_sync_exception(a: &Aarch64ArchState, syndrome: u32) -> u8 {
                     3
                 }
             }
-            EC_SYSREG_TRAP => {
-                if a.hcr_el2 & HCR_TVM != 0 {
-                    2
-                } else {
-                    1
-                }
-            }
+            // A trapped system-register access is taken to EL2 when
+            // HCR_EL2.TVM is set; otherwise it falls through to the EL1
+            // default in the wildcard arm below. See #706.
+            EC_SYSREG_TRAP if a.hcr_el2 & HCR_TVM != 0 => 2,
             _ => 1,
         },
         2 => match syndrome {

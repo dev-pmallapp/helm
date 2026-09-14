@@ -61,7 +61,7 @@ pub(crate) fn instantiate_system(
         if !port_refs.is_empty() {
             log::info!("Port references collected: {} wiring(s)", port_refs.len());
             for (device_name, attr_name, pref) in &port_refs {
-                log::debug!("  {}.{} -> {:?}", device_name, attr_name, pref,);
+                log::debug!("  {}.{} -> {:?}", device_name, attr_name, pref);
             }
         }
 
@@ -129,10 +129,7 @@ pub(crate) fn wire_device_back_refs(system_py: &Py<HelmSystem>, py: Python<'_>) 
 /// Engine-level producers (the JIT counters, CPU/MMU snapshot
 /// scalars) are registered separately by `HelmEngine::stats_registry()`
 /// itself; this walker only wires user-visible SimObject children.
-pub(crate) fn register_stats_producers(
-    system_py: &Py<HelmSystem>,
-    py: Python<'_>,
-) -> PyResult<()> {
+pub(crate) fn register_stats_producers(system_py: &Py<HelmSystem>, py: Python<'_>) -> PyResult<()> {
     use crate::devices::Pl011;
     use helm_engine::{PerfCounter, StatsProducer, StatsScope};
 
@@ -320,8 +317,8 @@ fn install_pci_virtio_rng_mmio(
                 "PciVirtioRngMmio requires an instantiated AArch64 system board",
             )
         })?;
-    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> = result
-        .map_err(|err: InstantiateAttachmentError| {
+    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> =
+        result.map_err(|err: InstantiateAttachmentError| {
             pyo3::exceptions::PyValueError::new_err(err.to_string())
         })?;
     for (bus, slot, func, stats) in installed {
@@ -348,8 +345,8 @@ fn install_pci_virtio_rng(
                 "PciVirtioRng requires an instantiated AArch64 system board",
             )
         })?;
-    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> = result
-        .map_err(|err: InstantiateAttachmentError| {
+    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> =
+        result.map_err(|err: InstantiateAttachmentError| {
             pyo3::exceptions::PyValueError::new_err(err.to_string())
         })?;
     for (bus, slot, func, stats) in installed {
@@ -376,8 +373,8 @@ fn install_pci_virtio_blk(
                 "PciVirtioBlk requires an instantiated AArch64 system board",
             )
         })?;
-    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> = result
-        .map_err(|err: InstantiateAttachmentError| {
+    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> =
+        result.map_err(|err: InstantiateAttachmentError| {
             pyo3::exceptions::PyValueError::new_err(err.to_string())
         })?;
     // Register each VirtIO BLK device's IoStats under
@@ -407,8 +404,8 @@ fn install_pci_virtio_net(
                 "PciVirtioNet requires an instantiated AArch64 system board",
             )
         })?;
-    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> = result
-        .map_err(|err: InstantiateAttachmentError| {
+    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> =
+        result.map_err(|err: InstantiateAttachmentError| {
             pyo3::exceptions::PyValueError::new_err(err.to_string())
         })?;
     for (bus, slot, func, stats) in installed {
@@ -437,8 +434,8 @@ fn install_pci_virtio_console(
                 "PciVirtioConsole requires an instantiated AArch64 system board",
             )
         })?;
-    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> = result
-        .map_err(|err: InstantiateAttachmentError| {
+    let installed: Vec<(u8, u8, u8, helm_engine::IoStats)> =
+        result.map_err(|err: InstantiateAttachmentError| {
             pyo3::exceptions::PyValueError::new_err(err.to_string())
         })?;
     for (bus, slot, func, stats) in installed {
@@ -542,8 +539,14 @@ fn install_pci_virtio_net_on_system_memory(
     let mut out = Vec::new();
     for dev in devices {
         let mac = parse_mac(&dev.mac)?;
-        let stats =
-            install_arm_virt_pci_virtio_net(sys_mem, dev.bus, dev.slot, dev.function, dev.base, mac)?;
+        let stats = install_arm_virt_pci_virtio_net(
+            sys_mem,
+            dev.bus,
+            dev.slot,
+            dev.function,
+            dev.base,
+            mac,
+        )?;
         out.push((dev.bus, dev.slot, dev.function, stats));
     }
 

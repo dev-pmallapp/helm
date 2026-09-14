@@ -265,8 +265,8 @@ mod stencil_build {
         // R_X86_64_PLT32 (type 4)  — PC-relative 32-bit (call rel32).
         // R_X86_64_32    (type 10) — absolute 32-bit unsigned.
         // R_X86_64_32S   (type 11) — absolute 32-bit signed.
-        let mut relocs_by_offset:
-            BTreeMap<u64, (object::SymbolIndex, i64, RelocKindCode)> = BTreeMap::new();
+        let mut relocs_by_offset: BTreeMap<u64, (object::SymbolIndex, i64, RelocKindCode)> =
+            BTreeMap::new();
         for (offset, reloc) in text_section.relocations() {
             if let RelocationTarget::Symbol(sym_idx) = reloc.target() {
                 let kind = match reloc.flags() {

@@ -196,7 +196,9 @@ pub extern "C" fn jit_fs_mem_read(ctx: *mut u8, addr: u64, size: u32, out: *mut 
             0
         }
         Err(e) => {
-            log::trace!("jit_fs_mem_read: read failed addr={addr:#x} pa={pa:#x} size={size}: {e:?}");
+            log::trace!(
+                "jit_fs_mem_read: read failed addr={addr:#x} pa={pa:#x} size={size}: {e:?}"
+            );
             1
         }
     }

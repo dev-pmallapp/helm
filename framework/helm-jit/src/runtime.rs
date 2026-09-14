@@ -407,11 +407,7 @@ pub trait JitRuntimeHost {
 }
 
 /// Probe the JIT block cache and update shared hit/miss counters.
-pub fn probe_block_cache(
-    cache: &mut JitCache,
-    stats: &JitPerfStats,
-    pc: u64,
-) -> BlockCacheProbe {
+pub fn probe_block_cache(cache: &mut JitCache, stats: &JitPerfStats, pc: u64) -> BlockCacheProbe {
     if let Some(hit) = cache.lookup_hot(pc) {
         stats.block_cache_hits.inc();
         BlockCacheProbe::Hit(hit)
@@ -1570,10 +1566,7 @@ mod tests {
             &insns,
         );
 
-        assert!(matches!(
-            result,
-            CompileOnMiss::UnsupportedStart { .. }
-        ));
+        assert!(matches!(result, CompileOnMiss::UnsupportedStart { .. }));
         assert_eq!(stats.blocks_compiled.get(), 0);
         assert_eq!(stats.compiled_guest_insns.get(), 0);
         assert!(cache.lookup(0x3000).is_none());

@@ -1,0 +1,13 @@
+# Pin the toolchain so CI and a local checkout cannot disagree.
+#
+# `.github/workflows/ci.yml` installs `dtolnay/rust-toolchain@stable`, a
+# floating channel. Before this file existed, stable moved to 1.98.1 on its own
+# and took the Rustfmt and Clippy jobs red with it -- 161 formatting hunks
+# across 48 files, plus a `clippy::manual_checked_ops` lint that did not exist
+# in 1.97. Nothing in the repo had changed. See #706.
+#
+# Bumping this version is a deliberate, reviewable commit: run `cargo fmt --all`
+# and `cargo clippy --workspace --lib --bins -- -D warnings` in the same change.
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]

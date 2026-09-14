@@ -54,9 +54,9 @@ pub trait StatsRegistryRead {
 #[cfg(feature = "stats")]
 mod live {
     use super::StatsRegistryRead;
-    use crate::{LabelCounter, PerfCounter, PerfHistogram};
     #[cfg(feature = "formulas")]
     use crate::PerfFormula;
+    use crate::{LabelCounter, PerfCounter, PerfHistogram};
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -96,9 +96,10 @@ mod live {
             desc: &str,
             boundaries: &[u64],
         ) -> Arc<PerfHistogram> {
-            let entry = self.histograms.entry(path.to_string()).or_insert_with(|| {
-                (PerfHistogram::new(boundaries.to_vec()), desc.to_string())
-            });
+            let entry = self
+                .histograms
+                .entry(path.to_string())
+                .or_insert_with(|| (PerfHistogram::new(boundaries.to_vec()), desc.to_string()));
             Arc::clone(&entry.0)
         }
 
@@ -123,24 +124,14 @@ mod live {
 
         /// Adopt an externally-owned label counter handle into the
         /// registry at `path`. Replaces any existing slot at `path`.
-        pub fn adopt_label_counter(
-            &mut self,
-            path: &str,
-            desc: &str,
-            counter: LabelCounter,
-        ) {
+        pub fn adopt_label_counter(&mut self, path: &str, desc: &str, counter: LabelCounter) {
             self.label_counters
                 .insert(path.to_string(), (counter, desc.to_string()));
         }
 
         /// Adopt an externally-owned histogram handle at `path`.
         /// Replaces any existing slot at `path`.
-        pub fn adopt_histogram(
-            &mut self,
-            path: &str,
-            desc: &str,
-            histogram: Arc<PerfHistogram>,
-        ) {
+        pub fn adopt_histogram(&mut self, path: &str, desc: &str, histogram: Arc<PerfHistogram>) {
             self.histograms
                 .insert(path.to_string(), (histogram, desc.to_string()));
         }
@@ -213,7 +204,12 @@ mod live {
                         desc,
                     );
                 }
-                line(&mut out, &format!("{path}::total"), &total.to_string(), desc);
+                line(
+                    &mut out,
+                    &format!("{path}::total"),
+                    &total.to_string(),
+                    desc,
+                );
             });
             self.for_each_label(&mut |path, snapshot, desc| {
                 let total: u64 = snapshot.iter().map(|(_, v)| *v).sum();
@@ -225,7 +221,12 @@ mod live {
                         desc,
                     );
                 }
-                line(&mut out, &format!("{path}::total"), &total.to_string(), desc);
+                line(
+                    &mut out,
+                    &format!("{path}::total"),
+                    &total.to_string(),
+                    desc,
+                );
             });
             self.for_each_formula(&mut |path, val, desc| {
                 line(&mut out, path, &format!("{val:.6}"), desc);
@@ -480,8 +481,7 @@ mod tests {
 
         let dump = reg.dump_json();
         if cfg!(feature = "stats") {
-            let value: serde_json::Value =
-                serde_json::from_str(&dump).expect("registry JSON");
+            let value: serde_json::Value = serde_json::from_str(&dump).expect("registry JSON");
             assert_eq!(value["jit.blocks"], 3);
             assert_eq!(value["jit.block.size"], serde_json::json!([1, 0, 1]));
         } else {

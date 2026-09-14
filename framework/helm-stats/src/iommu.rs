@@ -39,21 +39,13 @@ impl StatsProducer for IommuStats {
             "IOVA->PA translations issued",
             self.translations.clone(),
         );
-        scope.adopt_counter(
-            "tlb_hits",
-            "IOMMU TLB hits",
-            self.tlb_hits.clone(),
-        );
+        scope.adopt_counter("tlb_hits", "IOMMU TLB hits", self.tlb_hits.clone());
         scope.adopt_counter(
             "tlb_misses",
             "IOMMU TLB misses (page-table walks)",
             self.tlb_misses.clone(),
         );
-        scope.adopt_counter(
-            "faults",
-            "IOMMU translation faults",
-            self.faults.clone(),
-        );
+        scope.adopt_counter("faults", "IOMMU translation faults", self.faults.clone());
     }
 }
 
@@ -75,7 +67,10 @@ mod tests {
             let mut scope = StatsScope::new(&mut reg, "system.iommu.smmu");
             stats.register_stats(&mut scope);
         }
-        assert_eq!(reg.counter_value("system.iommu.smmu.translations"), Some(10));
+        assert_eq!(
+            reg.counter_value("system.iommu.smmu.translations"),
+            Some(10)
+        );
         assert_eq!(reg.counter_value("system.iommu.smmu.tlb_hits"), Some(8));
         assert_eq!(reg.counter_value("system.iommu.smmu.tlb_misses"), Some(2));
         assert_eq!(reg.counter_value("system.iommu.smmu.faults"), Some(1));

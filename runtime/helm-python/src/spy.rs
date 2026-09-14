@@ -416,8 +416,8 @@ impl HelmSpy {
     #[pyo3(signature = (uri, *, format="text"))]
     fn write_report(&self, py: Python<'_>, uri: &str, format: &str) -> PyResult<()> {
         use helm_report::{
-            sink_from_uri, CsvFormatter, HelmstatsFormatter, JsonFormatter, Report, ReportFormatter,
-            TextFormatter,
+            sink_from_uri, CsvFormatter, HelmstatsFormatter, JsonFormatter, Report,
+            ReportFormatter, TextFormatter,
         };
         use std::sync::Arc;
 

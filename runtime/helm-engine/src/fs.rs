@@ -1909,14 +1909,15 @@ mod tests {
         a64.daif = 0;
         fs.irq_pending = true;
 
-        let captured: Arc<Mutex<Vec<(PCause, u8, u8, u64)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        let captured: Arc<Mutex<Vec<(PCause, u8, u8, u64)>>> = Arc::new(Mutex::new(Vec::new()));
         let captured_cb = Arc::clone(&captured);
         plugins.on_exception(Box::new(move |info: &ExceptionInfo| {
-            captured_cb
-                .lock()
-                .unwrap()
-                .push((info.cause, info.from_el, info.target_el, info.vector_pc));
+            captured_cb.lock().unwrap().push((
+                info.cause,
+                info.from_el,
+                info.target_el,
+                info.vector_pc,
+            ));
         }));
 
         let result = step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins);
@@ -1928,7 +1929,7 @@ mod tests {
         assert_eq!(events[0].1, 1); // from_el
         assert_eq!(events[0].2, 1); // target_el (no HCR.IMO/SCR.IRQ -> EL1)
         assert_eq!(events[0].3, 0x1000 + 0x280); // VBAR_EL1 + IRQ_EL1_SP1
-        // The architecture event field has been drained.
+                                                 // The architecture event field has been drained.
         assert!(a64.pending_exception_event.is_none());
     }
 
@@ -1951,17 +1952,16 @@ mod tests {
         }));
 
         // Pre-load a stale event that a prior step might have left behind.
-        a64.pending_exception_event =
-            Some(helm_arch::aarch64::exception::ExceptionEvent {
-                cause: helm_arch::aarch64::exception::ExceptionCause::Sync,
-                from_el: 1,
-                target_el: 2,
-                vector_pc: 0,
-                elr: 0,
-                spsr: 0,
-                esr: 0,
-                far: 0,
-            });
+        a64.pending_exception_event = Some(helm_arch::aarch64::exception::ExceptionEvent {
+            cause: helm_arch::aarch64::exception::ExceptionCause::Sync,
+            from_el: 1,
+            target_el: 2,
+            vector_pc: 0,
+            elr: 0,
+            spsr: 0,
+            esr: 0,
+            far: 0,
+        });
 
         let result = step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins);
         assert!(result.is_ok());

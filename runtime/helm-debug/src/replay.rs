@@ -262,8 +262,14 @@ impl ReplayAnchorSelection {
         let values = vec![
             ("anchor.runtime_present", runtime_present),
             ("anchor.runtime_id", runtime_id),
-            ("anchor.checkpoint.version", u64::from(self.checkpoint.version)),
-            ("anchor.checkpoint.entry_count", u64::from(self.checkpoint.entry_count)),
+            (
+                "anchor.checkpoint.version",
+                u64::from(self.checkpoint.version),
+            ),
+            (
+                "anchor.checkpoint.entry_count",
+                u64::from(self.checkpoint.entry_count),
+            ),
             ("anchor.checkpoint.pc_present", checkpoint_pc_present),
             ("anchor.checkpoint.pc", checkpoint_pc),
             ("anchor.checkpoint.insn_count", self.checkpoint.insn_count),
@@ -277,36 +283,54 @@ impl ReplayAnchorSelection {
                 self.checkpoint.watchpoint_count as u64,
             ),
             ("anchor.segment.kind", segment_kind),
-            ("anchor.segment.requested_insns", self.segment_requested_insns),
+            (
+                "anchor.segment.requested_insns",
+                self.segment_requested_insns,
+            ),
             ("anchor.segment.start_pc", self.segment_start_pc),
             ("anchor.segment.end_pc", self.segment_end_pc),
-            ("anchor.segment.start_insn_count", self.segment_start_insn_count),
+            (
+                "anchor.segment.start_insn_count",
+                self.segment_start_insn_count,
+            ),
             ("anchor.segment.end_insn_count", self.segment_end_insn_count),
-            ("anchor.segment.start_cycle_count", self.segment_start_cycle_count),
-            ("anchor.segment.end_cycle_count", self.segment_end_cycle_count),
+            (
+                "anchor.segment.start_cycle_count",
+                self.segment_start_cycle_count,
+            ),
+            (
+                "anchor.segment.end_cycle_count",
+                self.segment_end_cycle_count,
+            ),
         ];
         mgr.save_values(&values)
     }
 
     pub fn from_bytes(data: &[u8]) -> Result<Self, DebugError> {
         let restored = CheckpointManager::new().restore_values(data)?;
-        let map: std::collections::HashMap<&str, u64> =
-            restored.iter().map(|(key, value)| (key.as_str(), *value)).collect();
+        let map: std::collections::HashMap<&str, u64> = restored
+            .iter()
+            .map(|(key, value)| (key.as_str(), *value))
+            .collect();
         let runtime_id = if map.get("anchor.runtime_present").copied().unwrap_or(0) != 0 {
-            map.get("anchor.runtime_id").copied().map(|value| value as usize)
+            map.get("anchor.runtime_id")
+                .copied()
+                .map(|value| value as usize)
         } else {
             None
         };
         let checkpoint = ReplayCheckpointSummary {
-            version: map
-                .get("anchor.checkpoint.version")
-                .copied()
-                .unwrap_or(1) as u32,
+            version: map.get("anchor.checkpoint.version").copied().unwrap_or(1) as u32,
             entry_count: map
                 .get("anchor.checkpoint.entry_count")
                 .copied()
                 .unwrap_or(0) as u32,
-            pc: if map.get("anchor.checkpoint.pc_present").copied().unwrap_or(0) != 0 {
+            pc: if map
+                .get("anchor.checkpoint.pc_present")
+                .copied()
+                .unwrap_or(0)
+                != 0
+            {
                 map.get("anchor.checkpoint.pc").copied()
             } else {
                 None
@@ -339,10 +363,7 @@ impl ReplayAnchorSelection {
                 .get("anchor.segment.requested_insns")
                 .copied()
                 .unwrap_or(0),
-            segment_start_pc: map
-                .get("anchor.segment.start_pc")
-                .copied()
-                .unwrap_or(0),
+            segment_start_pc: map.get("anchor.segment.start_pc").copied().unwrap_or(0),
             segment_end_pc: map.get("anchor.segment.end_pc").copied().unwrap_or(0),
             segment_start_insn_count: map
                 .get("anchor.segment.start_insn_count")
@@ -381,8 +402,12 @@ impl ReplayAnchorCandidate {
                 {
                     return None;
                 }
-                let insn_gap = segment.start_insn_count.saturating_sub(checkpoint.insn_count);
-                let cycle_gap = segment.start_cycle_count.saturating_sub(checkpoint.cycle_count);
+                let insn_gap = segment
+                    .start_insn_count
+                    .saturating_sub(checkpoint.insn_count);
+                let cycle_gap = segment
+                    .start_cycle_count
+                    .saturating_sub(checkpoint.cycle_count);
                 let exact_pc_match = checkpoint.pc == Some(segment.start_pc);
                 let rationale = if exact_pc_match {
                     format!(
@@ -632,7 +657,10 @@ mod tests {
             }]),
         };
         debug_intent.append_values(&mut values);
-        let refs: Vec<(&str, u64)> = values.iter().map(|(key, value)| (key.as_str(), *value)).collect();
+        let refs: Vec<(&str, u64)> = values
+            .iter()
+            .map(|(key, value)| (key.as_str(), *value))
+            .collect();
         let checkpoint = CheckpointManager::new().save_values(&refs);
 
         let mut inspection = InspectionResult::new(0x4000);
@@ -710,16 +738,37 @@ mod tests {
         assert_eq!(plan.checkpoint.breakpoint_count, 1);
         assert_eq!(plan.checkpoint.watchpoint_count, 1);
         assert_eq!(plan.cut_point.as_ref().map(|cut| cut.insn_count), Some(12));
-        assert_eq!(plan.segment.as_ref().map(|segment| segment.insn_delta), Some(8));
+        assert_eq!(
+            plan.segment.as_ref().map(|segment| segment.insn_delta),
+            Some(8)
+        );
         assert_eq!(plan.inspection.arch.as_deref(), Some("aarch64"));
         assert_eq!(plan.inspection.symbol_count, 1);
         assert_eq!(plan.target, "native_breakpoint");
-        assert!(plan.steps.iter().any(|step| step.contains("restore checkpoint version 1")));
-        assert!(plan.steps.iter().any(|step| step.contains("select debug connection 3 (core3)")));
-        assert!(plan.steps.iter().any(|step| step.contains("seek the recorded cut point")));
-        assert!(plan.steps.iter().any(|step| step.contains("re-run the recorded run window")));
-        assert!(plan.steps.iter().any(|step| step.contains("re-establish 1 breakpoints and 1 watchpoints")));
-        assert!(plan.steps.iter().any(|step| step.contains("devices [uart]")));
+        assert!(plan
+            .steps
+            .iter()
+            .any(|step| step.contains("restore checkpoint version 1")));
+        assert!(plan
+            .steps
+            .iter()
+            .any(|step| step.contains("select debug connection 3 (core3)")));
+        assert!(plan
+            .steps
+            .iter()
+            .any(|step| step.contains("seek the recorded cut point")));
+        assert!(plan
+            .steps
+            .iter()
+            .any(|step| step.contains("re-run the recorded run window")));
+        assert!(plan
+            .steps
+            .iter()
+            .any(|step| step.contains("re-establish 1 breakpoints and 1 watchpoints")));
+        assert!(plan
+            .steps
+            .iter()
+            .any(|step| step.contains("devices [uart]")));
     }
 
     #[test]

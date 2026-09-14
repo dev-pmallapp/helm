@@ -3,9 +3,9 @@
 #![allow(missing_docs)]
 #![allow(unused_imports)]
 
+use crate::stencil::data::reject as generic;
 use crate::stencil::data::StencilLookup;
 use crate::stencil::data::StencilLookup::{Found, Rejected};
-use crate::stencil::data::reject as generic;
 use crate::stencil::types::{HelperFn, HoleKind, RegField, RelocKind, Stencil, StencilReloc};
 use helm_arch::aarch64::insn::{Instruction, Opcode};
 
@@ -161,7 +161,9 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
         Opcode::Rev => &STENCIL_REV,
 
         // Loads — immediate offset only (register-offset → interpreter fallback)
-        Opcode::Ldr if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Ldr if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Ldr => match insn.size {
             3 => &STENCIL_LDR64,
             2 => &STENCIL_LDR32,
@@ -169,21 +171,33 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
             0 => &STENCIL_LDR8,
             _ => return Some(Rejected(generic::UNSUPPORTED_SIZE)),
         },
-        Opcode::Ldrb if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Ldrb if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Ldrb => &STENCIL_LDR8,
-        Opcode::Ldrh if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Ldrh if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Ldrh => &STENCIL_LDR16,
-        Opcode::Ldrsw if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Ldrsw if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Ldrsw => &STENCIL_LDRSW,
-        Opcode::Ldrsh if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Ldrsh if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Ldrsh if !insn.sf => return Some(Rejected(reject::LDRSH_W_FORM)),
         Opcode::Ldrsh => &STENCIL_LDRSH,
-        Opcode::Ldrsb if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Ldrsb if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Ldrsb if !insn.sf => return Some(Rejected(reject::LDRSB_W_FORM)),
         Opcode::Ldrsb => &STENCIL_LDRSB,
 
         // Stores — immediate offset only
-        Opcode::Str if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Str if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Str => match insn.size {
             3 => &STENCIL_STR64,
             2 => &STENCIL_STR32,
@@ -191,31 +205,55 @@ pub fn lookup(insn: &Instruction) -> Option<StencilLookup> {
             0 => &STENCIL_STR8,
             _ => return Some(Rejected(generic::UNSUPPORTED_SIZE)),
         },
-        Opcode::Strb if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Strb if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Strb => &STENCIL_STR8,
-        Opcode::Strh if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Strh if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Strh => &STENCIL_STR16,
 
         // Load/store pair — immediate offset only.
         // Note: insn.size for LDP/STP is the raw opc field, not element size.
         // Use insn.sf (set by decode_ldst_pair) to distinguish 32/64-bit.
-        Opcode::Ldp if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Ldp if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         // LDPSW decodes as Ldp with sf=0 and the signedness in `signed_load`,
         // so it must be checked before the sf split -- dispatching on sf alone
         // sends it to the zero-extending LDP32 template (issue #678).
         Opcode::Ldp if insn.signed_load => &STENCIL_LDPSW,
-        Opcode::Ldp => if insn.sf { &STENCIL_LDP64 } else { &STENCIL_LDP32 },
-        Opcode::Stp if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
-        Opcode::Stp => if insn.sf { &STENCIL_STP64 } else { &STENCIL_STP32 },
+        Opcode::Ldp => {
+            if insn.sf {
+                &STENCIL_LDP64
+            } else {
+                &STENCIL_LDP32
+            }
+        }
+        Opcode::Stp if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
+        Opcode::Stp => {
+            if insn.sf {
+                &STENCIL_STP64
+            } else {
+                &STENCIL_STP32
+            }
+        }
 
         // Unscaled loads/stores
-        Opcode::Ldur if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Ldur if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Ldur => match insn.size {
             3 => &STENCIL_LDUR64,
             2 => &STENCIL_LDUR32,
             _ => return Some(Rejected(generic::UNSUPPORTED_SIZE)),
         },
-        Opcode::Stur if is_complex_addressing(insn) => return Some(Rejected(generic::COMPLEX_ADDRESSING)),
+        Opcode::Stur if is_complex_addressing(insn) => {
+            return Some(Rejected(generic::COMPLEX_ADDRESSING))
+        }
         Opcode::Stur => match insn.size {
             3 => &STENCIL_STUR64,
             2 => &STENCIL_STUR32,

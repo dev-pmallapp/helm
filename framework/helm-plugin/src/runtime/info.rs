@@ -200,9 +200,9 @@ impl ArchContext {
                     .map(|idx| (format!("x{idx}"), x[idx])),
                 _ => None,
             },
-            Self::RiscV { x, pc } => match riscv_reg_index(&name) {
-                Some(None) => Some(("pc".to_string(), *pc)),
-                Some(Some((idx, label))) => Some((label.to_string(), x[idx])),
+            Self::RiscV { x, pc } => match riscv_reg_lookup(&name) {
+                Some(RiscvReg::Pc) => Some(("pc".to_string(), *pc)),
+                Some(RiscvReg::Gpr { idx, label }) => Some((label.to_string(), x[idx])),
                 None => None,
             },
             Self::None => None,
@@ -210,41 +210,150 @@ impl ArchContext {
     }
 }
 
-fn riscv_reg_index(name: &str) -> Option<Option<(usize, &'static str)>> {
+/// A RISC-V register name that resolved to something addressable.
+///
+/// This was an `Option<Option<(usize, &str)>>`, where the outer `None` meant
+/// "no such register", `Some(None)` meant "the PC", and `Some(Some(..))` meant
+/// a GPR. Naming the two inner cases makes the caller's match read as the three
+/// distinct outcomes it actually handles. See #706.
+enum RiscvReg {
+    /// The program counter -- a valid name, but not an index into `x`.
+    Pc,
+    /// A general-purpose register: its index in `x`, and its canonical label.
+    Gpr { idx: usize, label: &'static str },
+}
+
+fn riscv_reg_lookup(name: &str) -> Option<RiscvReg> {
     match name {
-        "pc" => Some(None),
-        "zero" | "x0" => Some(Some((0, "x0"))),
-        "ra" | "x1" => Some(Some((1, "ra"))),
-        "sp" | "x2" => Some(Some((2, "sp"))),
-        "gp" | "x3" => Some(Some((3, "gp"))),
-        "tp" | "x4" => Some(Some((4, "tp"))),
-        "t0" | "x5" => Some(Some((5, "t0"))),
-        "t1" | "x6" => Some(Some((6, "t1"))),
-        "t2" | "x7" => Some(Some((7, "t2"))),
-        "s0" | "fp" | "x8" => Some(Some((8, "fp"))),
-        "s1" | "x9" => Some(Some((9, "s1"))),
-        "a0" | "x10" => Some(Some((10, "a0"))),
-        "a1" | "x11" => Some(Some((11, "a1"))),
-        "a2" | "x12" => Some(Some((12, "a2"))),
-        "a3" | "x13" => Some(Some((13, "a3"))),
-        "a4" | "x14" => Some(Some((14, "a4"))),
-        "a5" | "x15" => Some(Some((15, "a5"))),
-        "a6" | "x16" => Some(Some((16, "a6"))),
-        "a7" | "x17" => Some(Some((17, "a7"))),
-        "s2" | "x18" => Some(Some((18, "s2"))),
-        "s3" | "x19" => Some(Some((19, "s3"))),
-        "s4" | "x20" => Some(Some((20, "s4"))),
-        "s5" | "x21" => Some(Some((21, "s5"))),
-        "s6" | "x22" => Some(Some((22, "s6"))),
-        "s7" | "x23" => Some(Some((23, "s7"))),
-        "s8" | "x24" => Some(Some((24, "s8"))),
-        "s9" | "x25" => Some(Some((25, "s9"))),
-        "s10" | "x26" => Some(Some((26, "s10"))),
-        "s11" | "x27" => Some(Some((27, "s11"))),
-        "t3" | "x28" => Some(Some((28, "t3"))),
-        "t4" | "x29" => Some(Some((29, "t4"))),
-        "t5" | "x30" => Some(Some((30, "t5"))),
-        "t6" | "x31" => Some(Some((31, "t6"))),
+        "pc" => Some(RiscvReg::Pc),
+        "zero" | "x0" => Some(RiscvReg::Gpr {
+            idx: 0,
+            label: "x0",
+        }),
+        "ra" | "x1" => Some(RiscvReg::Gpr {
+            idx: 1,
+            label: "ra",
+        }),
+        "sp" | "x2" => Some(RiscvReg::Gpr {
+            idx: 2,
+            label: "sp",
+        }),
+        "gp" | "x3" => Some(RiscvReg::Gpr {
+            idx: 3,
+            label: "gp",
+        }),
+        "tp" | "x4" => Some(RiscvReg::Gpr {
+            idx: 4,
+            label: "tp",
+        }),
+        "t0" | "x5" => Some(RiscvReg::Gpr {
+            idx: 5,
+            label: "t0",
+        }),
+        "t1" | "x6" => Some(RiscvReg::Gpr {
+            idx: 6,
+            label: "t1",
+        }),
+        "t2" | "x7" => Some(RiscvReg::Gpr {
+            idx: 7,
+            label: "t2",
+        }),
+        "s0" | "fp" | "x8" => Some(RiscvReg::Gpr {
+            idx: 8,
+            label: "fp",
+        }),
+        "s1" | "x9" => Some(RiscvReg::Gpr {
+            idx: 9,
+            label: "s1",
+        }),
+        "a0" | "x10" => Some(RiscvReg::Gpr {
+            idx: 10,
+            label: "a0",
+        }),
+        "a1" | "x11" => Some(RiscvReg::Gpr {
+            idx: 11,
+            label: "a1",
+        }),
+        "a2" | "x12" => Some(RiscvReg::Gpr {
+            idx: 12,
+            label: "a2",
+        }),
+        "a3" | "x13" => Some(RiscvReg::Gpr {
+            idx: 13,
+            label: "a3",
+        }),
+        "a4" | "x14" => Some(RiscvReg::Gpr {
+            idx: 14,
+            label: "a4",
+        }),
+        "a5" | "x15" => Some(RiscvReg::Gpr {
+            idx: 15,
+            label: "a5",
+        }),
+        "a6" | "x16" => Some(RiscvReg::Gpr {
+            idx: 16,
+            label: "a6",
+        }),
+        "a7" | "x17" => Some(RiscvReg::Gpr {
+            idx: 17,
+            label: "a7",
+        }),
+        "s2" | "x18" => Some(RiscvReg::Gpr {
+            idx: 18,
+            label: "s2",
+        }),
+        "s3" | "x19" => Some(RiscvReg::Gpr {
+            idx: 19,
+            label: "s3",
+        }),
+        "s4" | "x20" => Some(RiscvReg::Gpr {
+            idx: 20,
+            label: "s4",
+        }),
+        "s5" | "x21" => Some(RiscvReg::Gpr {
+            idx: 21,
+            label: "s5",
+        }),
+        "s6" | "x22" => Some(RiscvReg::Gpr {
+            idx: 22,
+            label: "s6",
+        }),
+        "s7" | "x23" => Some(RiscvReg::Gpr {
+            idx: 23,
+            label: "s7",
+        }),
+        "s8" | "x24" => Some(RiscvReg::Gpr {
+            idx: 24,
+            label: "s8",
+        }),
+        "s9" | "x25" => Some(RiscvReg::Gpr {
+            idx: 25,
+            label: "s9",
+        }),
+        "s10" | "x26" => Some(RiscvReg::Gpr {
+            idx: 26,
+            label: "s10",
+        }),
+        "s11" | "x27" => Some(RiscvReg::Gpr {
+            idx: 27,
+            label: "s11",
+        }),
+        "t3" | "x28" => Some(RiscvReg::Gpr {
+            idx: 28,
+            label: "t3",
+        }),
+        "t4" | "x29" => Some(RiscvReg::Gpr {
+            idx: 29,
+            label: "t4",
+        }),
+        "t5" | "x30" => Some(RiscvReg::Gpr {
+            idx: 30,
+            label: "t5",
+        }),
+        "t6" | "x31" => Some(RiscvReg::Gpr {
+            idx: 31,
+            label: "t6",
+        }),
         _ => None,
     }
 }

@@ -62,7 +62,7 @@ impl HelmPlugin for BranchTrace {
         );
 
         let mut entries: Vec<_> = guard.iter().collect();
-        entries.sort_by(|a, b| (b.1.taken + b.1.not_taken).cmp(&(a.1.taken + a.1.not_taken)));
+        entries.sort_by_key(|e| std::cmp::Reverse(e.1.taken + e.1.not_taken));
 
         for (pc, rec) in entries.iter().take(self.top_n) {
             let total = rec.taken + rec.not_taken;

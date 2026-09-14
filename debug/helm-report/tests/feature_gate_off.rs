@@ -13,10 +13,10 @@
 #![cfg(not(feature = "report"))]
 
 use helm_report::{
-    AsyncFileSink, BinaryTraceSink, CsvFormatter, FileSink, HelmSpySnapshot, HelmstatsFormatter,
-    JsonFormatter, JitActivitySnapshot, MmuActivitySnapshot, BranchDirectionSnapshot,
-    NullSink, PythonSink, Report, ReportFormatter, ReportSchedule, ReportTrigger,
-    Sink, StderrSink, TcpSink, TextFormatter, TraceFileHeader,
+    AsyncFileSink, BinaryTraceSink, BranchDirectionSnapshot, CsvFormatter, FileSink,
+    HelmSpySnapshot, HelmstatsFormatter, JitActivitySnapshot, JsonFormatter, MmuActivitySnapshot,
+    NullSink, PythonSink, Report, ReportFormatter, ReportSchedule, ReportTrigger, Sink, StderrSink,
+    TcpSink, TextFormatter, TraceFileHeader,
 };
 use std::sync::Arc;
 
@@ -27,7 +27,10 @@ fn empty_snapshot() -> HelmSpySnapshot {
     HelmSpySnapshot {
         insn_count: 0,
         insn_mix: Vec::new(),
-        branch_direction: BranchDirectionSnapshot { taken: 0, not_taken: 0 },
+        branch_direction: BranchDirectionSnapshot {
+            taken: 0,
+            not_taken: 0,
+        },
         mmu_activity: MmuActivitySnapshot::default(),
         hot_pcs: Vec::new(),
         branch_heatmap: Vec::new(),
@@ -182,7 +185,9 @@ fn report_schedule_check_is_noop() {
         schedule.check(0xdead_beef, i);
     }
     schedule.flush_at_exit();
-    schedule.deliver().expect("noop schedule deliver must be Ok");
+    schedule
+        .deliver()
+        .expect("noop schedule deliver must be Ok");
 }
 
 // The `helmstats` writer entry points must be ABSENT without the

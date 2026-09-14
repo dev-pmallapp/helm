@@ -271,12 +271,11 @@ impl Device for PciBus {
         self.stats.config_reads.inc();
         let (bdf, reg_offset) = Bdf::from_ecam_offset(offset);
         let key = (bdf.bus, bdf.device, bdf.function);
-        match self.endpoints.get(&key) {
-            Some(ep) => ep.config_read(reg_offset, size) as u64,
-            None => {
-                self.stats.missing_reads.inc();
-                0xFFFF_FFFF // PCI: all-Fs for missing device
-            }
+        if let Some(ep) = self.endpoints.get(&key) {
+            ep.config_read(reg_offset, size) as u64
+        } else {
+            self.stats.missing_reads.inc();
+            0xFFFF_FFFF // PCI: all-Fs for missing device
         }
     }
 

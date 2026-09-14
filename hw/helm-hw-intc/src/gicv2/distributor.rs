@@ -232,18 +232,18 @@ impl Device for Gicv2Distributor {
                 u64::from(val)
             }
             // PIDR/CIDR at 4KB-page mirror (0xFE0–0xFFC) and 64KB-page mirror (0xFFD0–0xFFFC).
-            0xFE0 | 0xFFE0 => 0x90,  // PIDR0
-            0xFE4 | 0xFFE4 => 0xB4,  // PIDR1
-            0xFE8 | 0xFFE8 => 0x2B,  // PIDR2 — GICv2 arch revision
-            0xFEC | 0xFFEC => 0x00,  // PIDR3
-            0xFF0 | 0xFFF0 => 0x0D,  // CIDR0
-            0xFF4 | 0xFFF4 => 0xF0,  // CIDR1
-            0xFF8 | 0xFFF8 => 0x05,  // CIDR2
-            0xFFC | 0xFFFC => 0xB1,  // CIDR3
-            0xFD0 | 0xFFD0 => 0x04,  // PIDR4
-            0xFD4 | 0xFFD4 => 0,     // PIDR5
-            0xFD8 | 0xFFD8 => 0,     // PIDR6
-            0xFDC | 0xFFDC => 0,     // PIDR7
+            0xFE0 | 0xFFE0 => 0x90, // PIDR0
+            0xFE4 | 0xFFE4 => 0xB4, // PIDR1
+            0xFE8 | 0xFFE8 => 0x2B, // PIDR2 — GICv2 arch revision
+            0xFEC | 0xFFEC => 0x00, // PIDR3
+            0xFF0 | 0xFFF0 => 0x0D, // CIDR0
+            0xFF4 | 0xFFF4 => 0xF0, // CIDR1
+            0xFF8 | 0xFFF8 => 0x05, // CIDR2
+            0xFFC | 0xFFFC => 0xB1, // CIDR3
+            0xFD0 | 0xFFD0 => 0x04, // PIDR4
+            0xFD4 | 0xFFD4 => 0,    // PIDR5
+            0xFD8 | 0xFFD8 => 0,    // PIDR6
+            0xFDC | 0xFFDC => 0,    // PIDR7
             // All other offsets in the 64 KB GICD region: RAZ per ARM IHI0048B.
             // Covers SPISR, NSACR, reserved, extended ranges, and any gaps between
             // implemented register groups. Software scanning the full region must see
@@ -632,23 +632,23 @@ mod tests {
     /// mirrors the `read()`/`write()` match arms above. Anything outside
     /// these must RAZ/WI per ARM IHI0048B.
     const DOCUMENTED_RANGES: &[(u64, u64)] = &[
-        (0x000, 0x000), // GICD_CTLR
-        (0x004, 0x004), // GICD_TYPER
-        (0x008, 0x008), // GICD_IIDR
-        (0x080, 0x09C), // GICD_IGROUPRn
-        (0x100, 0x11C), // GICD_ISENABLERn
-        (0x180, 0x19C), // GICD_ICENABLERn
-        (0x200, 0x21C), // GICD_ISPENDRn
-        (0x280, 0x29C), // GICD_ICPENDRn
-        (0x300, 0x31C), // GICD_ISACTIVERn
-        (0x380, 0x39C), // GICD_ICACTIVERn
-        (0x400, 0x4FC), // GICD_IPRIORITYRn
-        (0x800, 0x8FC), // GICD_ITARGETSRn
-        (0xC00, 0xC3C), // GICD_ICFGRn
-        (0xF00, 0xF00), // GICD_SGIR (write-only)
-        (0xF10, 0xF1C), // GICD_CPENDSGIRn
-        (0xF20, 0xF2C), // GICD_SPENDSGIRn
-        (0xFD0, 0xFFC), // PIDR4-7/PIDR0-3/CIDR0-3, 4KB-page mirror
+        (0x000, 0x000),   // GICD_CTLR
+        (0x004, 0x004),   // GICD_TYPER
+        (0x008, 0x008),   // GICD_IIDR
+        (0x080, 0x09C),   // GICD_IGROUPRn
+        (0x100, 0x11C),   // GICD_ISENABLERn
+        (0x180, 0x19C),   // GICD_ICENABLERn
+        (0x200, 0x21C),   // GICD_ISPENDRn
+        (0x280, 0x29C),   // GICD_ICPENDRn
+        (0x300, 0x31C),   // GICD_ISACTIVERn
+        (0x380, 0x39C),   // GICD_ICACTIVERn
+        (0x400, 0x4FC),   // GICD_IPRIORITYRn
+        (0x800, 0x8FC),   // GICD_ITARGETSRn
+        (0xC00, 0xC3C),   // GICD_ICFGRn
+        (0xF00, 0xF00),   // GICD_SGIR (write-only)
+        (0xF10, 0xF1C),   // GICD_CPENDSGIRn
+        (0xF20, 0xF2C),   // GICD_SPENDSGIRn
+        (0xFD0, 0xFFC),   // PIDR4-7/PIDR0-3/CIDR0-3, 4KB-page mirror
         (0xFFD0, 0xFFFC), // same, 64KB-page mirror
     ];
 

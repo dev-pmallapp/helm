@@ -83,10 +83,7 @@ mod tests {
         assert_eq!(reg.counter_value("system.virtio.net0.rx_bytes"), Some(64));
         assert_eq!(reg.counter_value("system.virtio.net0.requests"), Some(1));
         assert_eq!(reg.counter_value("system.virtio.net0.completions"), Some(1));
-        assert_eq!(
-            reg.counter_value("system.virtio.net0.descriptors"),
-            Some(3)
-        );
+        assert_eq!(reg.counter_value("system.virtio.net0.descriptors"), Some(3));
     }
 
     #[test]
