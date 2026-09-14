@@ -76,6 +76,23 @@ Workspace members: `framework/*`, `runtime/*`, `hw/*`, `debug/*`.
 
 ---
 
+## Hard Rules (Process) — see `CLAUDE.md`
+
+Three non-negotiable process rules govern how work enters and leaves this repo.
+They are stated in full at the top of `CLAUDE.md`; the short form is:
+
+1. **Every defect goes through GitHub before the fix is committed.** No silent
+   fixes, including ones you tripped over while working on something else.
+2. **Write the failing test first, and watch it fail for the right reason.**
+   A fix without a regression test is not a fix.
+3. **No orphan issues.** Every issue hangs off a `[Story]`, every Story off an
+   `[Epic]`; create the category first if none fits.
+
+The rules below govern what the *code* may look like. The ones above govern how
+it gets there, and are just as binding.
+
+---
+
 ## Key Design Rules (Never Violate These)
 
 1. **No dark state.** Every field that must survive checkpoint must be registered as an `AttrDescriptor`. Unregistered state = lost on restore. SIMICS invariant.

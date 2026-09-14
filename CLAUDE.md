@@ -2,6 +2,104 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Hard Rules (non-negotiable)
+
+These three govern *how* work enters and leaves the repo. The design rules
+further down govern what the code may look like; these govern the process, and
+they are not subject to "it was only a one-liner".
+
+### 1. Every defect goes through GitHub — no silent fixes
+
+A problem that is worth fixing is worth a number. The moment a defect is
+identified — whether you were sent to fix it, tripped over it while fixing
+something else, or a test surfaced it — it gets a GitHub issue **before** the
+fix is committed. "I found it and fixed it in the same session" is not an
+exemption; it is the most common way a defect ends up with no record of why the
+code looks the way it does.
+
+```bash
+gh issue create --title "helm-jit: <symptom>" --body-file <file> \
+    --label type:refactor --label area:framework \
+    --label phase:3 --label priority:p1 --milestone "M4 - JIT FS parity"
+```
+
+- **Exactly one label from each axis**: `type:*`, `area:*`, `phase:*`,
+  `priority:*`. An issue missing an axis is not filed correctly.
+- **A milestone is mandatory** (`M0`..`M5`).
+- **Title**: `<crate>: <symptom>`, stated as the observable failure, not the
+  suspected cause. Quantify when you can — `… — w-register is 45.6% of all JIT
+  fallbacks` beats `… — some fallbacks`.
+- **Body sections**, in this order: `## Summary`, `## Mechanism` (the specific
+  `file:line` and the code that is wrong), `## Evidence` (real output — a
+  `jit-verify` line, a `jit_rejects` histogram, a failing test), `## What a fix
+  needs`, `## Acceptance` (a command and the output that means "done").
+- **Commits reference the issue** in the trailer: `Closes #699.` when the commit
+  satisfies the acceptance, `Refs #700.` when it only moves it along.
+- **Close only when `## Acceptance` passes** — not when the diff lands. If you
+  fixed the mechanism but the acceptance run still fails, you have two honest
+  options: leave it open, or close it *and* hand the unmet criterion to a named
+  successor issue, spelled out in a closing comment. Never close on "the code is
+  right now"; the criterion has to live somewhere.
+- If the fix turns out to need a decision that is not yours (a design choice, a
+  workaround versus a real fix), put the options on the issue rather than
+  picking one silently.
+
+### 2. A fix without a regression test is not a fix — write the test first
+
+Follow TDD, in this order, and do not collapse the steps:
+
+1. **Reproduce it as a failing test** before touching the fix. The test must
+   fail for the *reason in the issue* — run it and read the failure. A test that
+   passes before your change proves nothing.
+2. **Fix it.**
+3. **Watch the test go green**, then run `cargo test --workspace`.
+
+Rules for the test itself:
+
+- It asserts on the **defect**, not on the implementation that happened to fix
+  it. `faulting_load_leaves_the_destination_register_untouched` survives a
+  rewrite of the trampoline; `trampoline_emits_35_bytes` does not.
+- It names the defect. A future reader must be able to tell what breaks if it
+  goes red, from the test name alone.
+- Its comment says **why the defect was possible**, with the issue number. See
+  `framework/helm-jit/src/stencil/tests.rs` for the house style.
+- Put it at the narrowest level that can catch it — a unit test beats a
+  full-boot run every time. Reach for an integration or boot-level gate only
+  when the defect cannot be reproduced below one.
+- A miscompile gets **both** directions: the case that was wrong *and* the
+  neighbouring case that was right, so the fix cannot over-correct. (`STR W0`
+  must not truncate its source; `LDR W0` must still zero-extend its
+  destination.)
+
+If a defect genuinely cannot be tested, that is a finding for the issue —
+write down why, and what would have to change to make it testable.
+
+### 3. Issues live under a category umbrella — create the category first
+
+No orphan issues. Every issue hangs off a **Story**, and every Story hangs off
+an **Epic**:
+
+```
+[Epic] <outcome, in user-visible terms>          ← e.g. #697
+  └── [Story] <capability that serves it>        ← e.g. #693
+        └── <defect / task>                      ← e.g. #698
+```
+
+- Before filing, find the Story it belongs to. If none fits, **create the
+  category first** — a new `[Story]`, and a new `[Epic]` if that is missing too
+  — then file the leaf under it. Filing the leaf and "sorting it later" is how
+  the backlog stops meaning anything.
+- Linkage is **markdown checklists in the parent's body**, not GitHub's native
+  sub-issue field. Add the new number to its Story's list, and mirror it in the
+  Epic's Stories section, in the same style already there.
+- Keep the parent honest: when a leaf closes, strike it in the parent
+  (`~~#678~~ **done**`) and update the Epic's Definition-of-done table in the
+  same commit's worth of work. A parent that still lists a closed issue as
+  blocking is a lie the next session will act on.
+- An Epic carries the acceptance for the whole outcome; a Story carries the
+  acceptance for its slice. A leaf that does not move some parent's acceptance
+  closer probably belongs in a different category.
+
 ## Project State
 
 Active implementation. AArch64 SE+FS pipeline working. RISC-V RV64I+Zicsr decode/execute implemented. **`LinuxRiscv64SyscallHandler` and `helm-riscv64` are in tree** (`runtime/helm-engine/src/se/linux_riscv64.rs`, `runtime/helm-cli/src/bin/helm_riscv64.rs`). **Current focus:** Extend RISC-V syscall coverage, M/A/F/D, and `riscv-tests` gate — see `docs/plans/cursor-plan-00-roadmap.md` (§ RISC-V SE).
