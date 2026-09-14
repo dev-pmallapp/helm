@@ -1,5 +1,22 @@
 # helm-ng
 
+**HELM** — **H**eterogeneous **E**xecution and **L**atency **M**odel.
+The `-ng` suffix is "next generation".
+
+The name states the two axes the simulator is built around. *Heterogeneous
+execution*: multiple ISAs and multiple execution modes coexisting in one
+machine, which is why ISA and mode are enum-dispatched once per Python call
+rather than baked into the type. *Latency model*: timing fidelity is a
+first-class, selectable dimension — `HelmEngine<T: TimingModel>` monomorphizes
+on it, and it is the sole generic parameter in the engine.
+
+Heterogeneous *machines* — a single system owning runtimes of different kinds —
+are a design direction rather than a shipped capability today. The runtime
+container is deliberately shaped as a `Vec<Runtime>`-backed owner so that path
+stays open, but it holds one runtime class at a time. The design note for that
+work lives in the archived docs tree:
+`git show docs-archive-20260914:docs/design/PERFORMANCE-SAFE-API-ENHANCEMENT.md`.
+
 **Next-generation, research-grade hardware simulator.** Rust core,
 Python-first interface, multi-ISA, multi-mode, multi-timing.
 
