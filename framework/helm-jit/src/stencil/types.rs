@@ -151,6 +151,12 @@ pub struct DecodedFields {
 
     // Control fields
     pub sf: u8,    // 0 = 32-bit, 1 = 64-bit
+    /// `rd` names a *source* register rather than a destination -- the case
+    /// for stores, where the AArch64 encoding puts Rt in the Rd field. The
+    /// sf=0 upper-half re-zero must not fire for these: `STR W0, [X1]` reads
+    /// X0 and writes nothing, so zeroing X0[63:32] afterwards corrupts a live
+    /// register.
+    pub rd_is_source: bool,
     pub shift: u8, // shift type (0=LSL, 1=LSR, 2=ASR, 3=ROR)
     pub cond: u8,  // 4-bit condition code
 

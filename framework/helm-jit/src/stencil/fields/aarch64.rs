@@ -77,6 +77,7 @@ pub fn extract_fields_a64(insn: &Instruction, pc: u64) -> DecodedFields {
         sf: if insn.sf { 1 } else { 0 },
         shift: insn.shift_type as u8,
         cond: insn.cond as u8,
+        rd_is_source: false,
         branch_target: 0,
         pc,
         next_pc: pc + 4,
@@ -108,6 +109,11 @@ pub fn extract_fields_a64(insn: &Instruction, pc: u64) -> DecodedFields {
         | Opcode::Ldur
         | Opcode::Stur => {
             f.rn = sp_slot(insn.rn);
+            // Stores read Rd (= Rt) instead of writing it; see `rd_is_source`.
+            f.rd_is_source = matches!(
+                insn.opcode,
+                Opcode::Str | Opcode::Strb | Opcode::Strh | Opcode::Stp | Opcode::Stur
+            );
         }
         _ => {}
     }

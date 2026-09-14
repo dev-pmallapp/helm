@@ -48,8 +48,14 @@ fn emit_xzr_rezero(buf: &mut [u8], offset: &mut usize) {
 // X registers and write the full 64-bit result to `[rdi + rd_off]`, so for safe
 // (non-flag-setting, non-bit-width-dependent) sf=0 instructions we follow the
 // stencil with a 4-byte zero-store to the upper 32 bits of Rd's flat slot.
-// Only emitted when sf=0 and Rd != XZR (XZR writes are already re-zeroed by
-// emit_xzr_rezero, and flag-setting/bit-width-dependent opcodes are rejected).
+// Only emitted when sf=0, Rd != XZR and Rd is actually written (XZR writes are
+// already re-zeroed by emit_xzr_rezero, and flag-setting/bit-width-dependent
+// opcodes are rejected).
+//
+// Stores are the exception to "Rd is written": the AArch64 encoding puts the
+// transferred register in the Rd field, and a W-form store is sf=0, so an
+// unconditional re-zero here silently truncated the *source* of every
+// `STR W`/`STRH`/`STRB`/`STUR W`/`STP W` -- see `rd_is_source`.
 //
 // IMPORTANT — the stencil backend has NO register pinning.
 // `regs::DEFAULT_BINDING` describes the dynasm backend's prologue/epilogue
@@ -63,7 +69,7 @@ fn emit_xzr_rezero(buf: &mut [u8], offset: &mut usize) {
 
 #[inline]
 fn needs_w_rezero(f: &DecodedFields) -> bool {
-    f.sf == 0 && usize::from(f.rd) != regs::REG_XZR
+    f.sf == 0 && !f.rd_is_source && usize::from(f.rd) != regs::REG_XZR
 }
 
 /// Bytes emitted by `emit_w_rezero` (mov dword [rdi + disp32], 0).

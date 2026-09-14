@@ -1152,3 +1152,52 @@ fn every_memory_stencil_reports_faults() {
     }
 }
 
+
+#[test]
+fn w_form_stores_do_not_truncate_their_source_register() {
+    // The sf=0 upper-half re-zero exists so a W-form *result* zero-extends.
+    // A store has no result: the AArch64 encoding puts the transferred
+    // register in the Rd field, so re-zeroing it truncated a live register --
+    // `STR W0, [X2]` used to leave X0 as its low 32 bits.
+    let cases: [(u32, &str); 5] = [
+        (0xb9000040, "STR W0, [X2]"),
+        (0x79000040, "STRH W0, [X2]"),
+        (0x39000040, "STRB W0, [X2]"),
+        (0xb8000040, "STUR W0, [X2]"),
+        (0x29000440, "STP W0, W1, [X2]"),
+    ];
+    for (raw, label) in cases {
+        let mut init = InitState::default();
+        init.x[0] = 0xAAAA_BBBB_CCCC_DDDD;
+        init.x[1] = 0x1111_2222_3333_4444;
+        init.x[2] = 0x4000;
+        let (exit, flat) = run_block_with_helpers(
+            &[raw],
+            0x4000_0000,
+            &init,
+            addr_mem_read as *const () as u64,
+            addr_mem_write as *const () as u64,
+        );
+        assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK, "[{label}]");
+        assert_eq!(flat[0], 0xAAAA_BBBB_CCCC_DDDD, "[{label}] X0 clobbered");
+        assert_eq!(flat[1], 0x1111_2222_3333_4444, "[{label}] X1 clobbered");
+    }
+}
+
+#[test]
+fn w_form_loads_still_zero_extend_the_destination() {
+    // The guard added for stores must not disarm the re-zero where it is
+    // load-bearing: a W-form load clears the upper half of Rd.
+    let mut init = InitState::default();
+    init.x[0] = 0xAAAA_BBBB_CCCC_DDDD;
+    init.x[2] = 0x4000;
+    let (exit, flat) = run_block_with_helpers(
+        &[0xb9400040], // LDR W0, [X2]
+        0x4000_0000,
+        &init,
+        addr_mem_read as *const () as u64,
+        addr_mem_write as *const () as u64,
+    );
+    assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK);
+    assert_eq!(flat[0], 0x4000);
+}
