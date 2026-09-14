@@ -1201,3 +1201,50 @@ fn w_form_loads_still_zero_extend_the_destination() {
     assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK);
     assert_eq!(flat[0], 0x4000);
 }
+
+// ── FS-mode SVC ────────────────────────────────────────────────────────────
+
+#[test]
+fn fs_mode_svc_is_left_to_the_interpreter() {
+    // `stencil_svc` implements the SE contract: return EXIT_SYSCALL and let
+    // the engine dispatch the call. In FS mode that turns a guest syscall
+    // into an engine-level stop instead of an entry into the guest's
+    // exception vector, which is how L4Linux userspace used to end the run.
+    use crate::backend::JitBackend;
+    use crate::stencil::backend::StencilBackend;
+
+    let svc = aarch64_decode(0xd4000001, 0x1000).expect("decode SVC #0");
+    let mut backend = StencilBackend::new_aarch64();
+
+    backend.set_system_mode(false);
+    assert!(
+        backend.compile_block(0x1000, &[svc]).is_some(),
+        "SE mode still compiles SVC"
+    );
+
+    backend.set_system_mode(true);
+    assert!(backend.compile_block(0x1000, &[svc]).is_none());
+    assert_eq!(
+        backend.last_reject_reason(),
+        Some(data::reject::SVC_FS_MODE)
+    );
+}
+
+#[test]
+fn fs_mode_svc_truncates_a_block_rather_than_rejecting_it() {
+    // An SVC part-way through a block is not a reason to give up on the
+    // instructions ahead of it: compile those and let the next dispatch
+    // start at the SVC.
+    use crate::backend::JitBackend;
+    use crate::stencil::backend::StencilBackend;
+
+    let insns = [
+        aarch64_decode(0x91000421, 0x1000).expect("decode ADD"),
+        aarch64_decode(0xd4000001, 0x1004).expect("decode SVC"),
+    ];
+    let mut backend = StencilBackend::new_aarch64();
+    backend.set_system_mode(true);
+
+    let block = backend.compile_block(0x1000, &insns).expect("compiled");
+    assert_eq!(block.insn_count, 1);
+}

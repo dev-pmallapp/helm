@@ -26,6 +26,8 @@ pub mod reject {
     pub const OPCODE_NOT_FOUND: &str = "opcode-not-found";
     /// Non-terminator immediate (e.g. ADRP pre-computed address) outside i32.
     pub const IMM_OOR: &str = "imm-oor";
+    /// SVC in FS mode: `stencil_svc` only implements the SE-mode contract.
+    pub const SVC_FS_MODE: &str = "svc-fs-mode";
 }
 
 /// Result of looking up a stencil for an instruction.

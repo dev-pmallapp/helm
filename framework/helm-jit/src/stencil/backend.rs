@@ -3,7 +3,7 @@
 
 #![allow(missing_docs)]
 
-use helm_arch::aarch64::insn::Instruction;
+use helm_arch::aarch64::insn::{Instruction, Opcode};
 
 use super::compiler;
 use super::data;
@@ -30,6 +30,8 @@ pub struct StencilBackend {
     mem_read_fn: u64,
     /// Runtime-selected memory write helper (0 = use default SE helper).
     mem_write_fn: u64,
+    /// Whether the engine is in FS (System) mode.
+    fs_mode: bool,
     /// Reason the most recent `compile_block` rejected the first instruction.
     last_reject_reason: Option<&'static str>,
 }
@@ -41,6 +43,7 @@ impl StencilBackend {
             isa,
             mem_read_fn: 0,
             mem_write_fn: 0,
+            fs_mode: false,
             last_reject_reason: None,
         }
     }
@@ -78,6 +81,20 @@ impl JitBackend for StencilBackend {
         // Look up stencils and extract fields for each instruction.
         let mut entries = Vec::new();
         for (i, insn) in insns.iter().enumerate() {
+            // `stencil_svc` returns EXIT_SYSCALL for the engine to dispatch,
+            // which is only right in SE mode. In FS mode an SVC must enter the
+            // guest's exception vector -- the dynasm backend routes it through
+            // `jit_svc_entry` for exactly that, and the stencil corpus has no
+            // equivalent. Hand it to the interpreter rather than turning a
+            // guest syscall into an engine-level stop.
+            if self.fs_mode && insn.opcode == Opcode::Svc {
+                if i == 0 {
+                    self.last_reject_reason = Some(data::reject::SVC_FS_MODE);
+                    return None;
+                }
+                break;
+            }
+
             let lookup = match data::lookup_stencil_a64(insn) {
                 Some(l) => l,
                 None => {
@@ -152,6 +169,10 @@ impl JitBackend for StencilBackend {
     fn set_mem_helpers(&mut self, read_fn: u64, write_fn: u64) {
         self.mem_read_fn = read_fn;
         self.mem_write_fn = write_fn;
+    }
+
+    fn set_system_mode(&mut self, fs: bool) {
+        self.fs_mode = fs;
     }
 
     fn last_reject_reason(&self) -> Option<&'static str> {

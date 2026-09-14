@@ -38,6 +38,17 @@ pub trait JitBackend: Send {
     /// helpers for the current execution mode (SE vs FS).
     fn set_mem_helpers(&mut self, _read_fn: u64, _write_fn: u64) {}
 
+    /// Tell the backend whether the engine is running in FS (System) mode.
+    ///
+    /// Called by the JIT dispatch loop alongside [`set_mem_helpers`]. A
+    /// template whose semantics differ between SE and FS -- an SVC that the
+    /// engine dispatches as a syscall versus one that must enter the guest's
+    /// exception vector -- needs this to decide whether it can compile the
+    /// instruction at all.
+    ///
+    /// [`set_mem_helpers`]: JitBackend::set_mem_helpers
+    fn set_system_mode(&mut self, _fs: bool) {}
+
     /// Return the reason the most recent `compile_block` call rejected the
     /// first instruction, if any.  Backends that don't track reasons return
     /// `None` (the default).

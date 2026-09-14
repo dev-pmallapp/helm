@@ -880,11 +880,14 @@ impl<T: TimingModel> HelmEngine<T> {
                 flat_regs[regs::REG_JIT_MEM_READ],
                 flat_regs[regs::REG_JIT_MEM_WRITE],
             );
+            let fs_mode = self.active_mode() == ExecMode::System;
             if let Some(b) = self.jit_backend.as_mut() {
                 b.set_mem_helpers(mr, mw);
+                b.set_system_mode(fs_mode);
             }
             if let Some(b) = self.jit_hot_backend.as_mut() {
                 b.set_mem_helpers(mr, mw);
+                b.set_system_mode(fs_mode);
             }
 
             let pc = flat_regs[regs::REG_PC];
