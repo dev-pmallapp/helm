@@ -98,7 +98,7 @@ pub fn emit_simd_dup(ops: &mut Assembler, insn: &Instruction) -> Option<bool> {
 /// Only Q-size (128-bit) stores are handled inline; smaller sizes (D/S/H/B)
 /// return None to fall back to the interpreter. This covers the musl memset
 /// hot path without over-engineering the emitter.
-pub fn emit_str_simd(ops: &mut Assembler, insn: &Instruction) -> Option<bool> {
+pub fn emit_str_simd(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) -> Option<bool> {
     let size_bytes = match insn.ftype {
         0 => 1,
         1 => 2,
@@ -148,7 +148,7 @@ pub fn emit_str_simd(ops: &mut Assembler, insn: &Instruction) -> Option<bool> {
 
     // Skip past fault exit on success.
     dynasm!(ops ; jmp >done);
-    emit_fault_exit_at(ops, insn);
+    emit_fault_exit_at(ops, insn, insn_idx);
     dynasm!(ops ; done:);
 
     // Writeback.
@@ -171,7 +171,7 @@ pub fn emit_str_simd(ops: &mut Assembler, insn: &Instruction) -> Option<bool> {
 /// Emit STP of two SIMD/FP registers to memory.
 ///
 /// Only Q-size (128-bit) pair stores are handled inline.
-pub fn emit_stp_simd(ops: &mut Assembler, insn: &Instruction) -> Option<bool> {
+pub fn emit_stp_simd(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) -> Option<bool> {
     let sz = match insn.ftype {
         0 => 4usize,
         1 => 8,
@@ -228,7 +228,7 @@ pub fn emit_stp_simd(ops: &mut Assembler, insn: &Instruction) -> Option<bool> {
     }
 
     dynasm!(ops ; jmp >done);
-    emit_fault_exit_at(ops, insn);
+    emit_fault_exit_at(ops, insn, insn_idx);
     dynasm!(ops ; done:);
 
     // Writeback (pre-index or post-index).
@@ -306,15 +306,20 @@ fn emit_mem_write_from_rcx(
 }
 
 /// Emit a fault-exit block: sets PC, runs epilogue, returns EXIT_EXCEPTION.
-fn emit_fault_exit_at(ops: &mut Assembler, insn: &Instruction) {
+///
+/// `insn_idx` is this instruction's position in the block, i.e. the number of
+/// instructions that actually retired -- the faulting access did not.
+fn emit_fault_exit_at(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
     dynasm!(ops ; fault:);
     let pc_off = reg_offset(REG_PC);
+    let retired_off = reg_offset(crate::regs::REG_JIT_RETIRED);
     let pc_val = insn.pc as i64;
     if i32::try_from(pc_val).is_ok() {
         dynasm!(ops ; mov QWORD [rdi + pc_off], pc_val as i32);
     } else {
         dynasm!(ops ; mov rax, QWORD pc_val ; mov QWORD [rdi + pc_off], rax);
     }
+    dynasm!(ops ; add QWORD [rdi + retired_off], insn_idx as i32);
     emit_pinned_epilogue(ops);
     dynasm!(ops
         ; mov eax, EXIT_EXCEPTION as i32

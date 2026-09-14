@@ -126,6 +126,34 @@ pub fn store_rax_to_guest(ops: &mut Assembler, slot: usize) {
     }
 }
 
+/// Emit code to store `rcx` into guest register `slot`.
+///
+/// The `rax` counterpart of this helper cannot be used for an index
+/// writeback that follows a load: `rax` holds the loaded value there.
+///
+/// Writes to `REG_XZR` are silently discarded.
+pub fn store_rcx_to_guest(ops: &mut Assembler, slot: usize) {
+    if slot == crate::regs::REG_XZR {
+        return; // XZR writes are architecturally discarded
+    }
+    match pinned_host_reg(slot) {
+        Some(HostReg::R8) => dynasm!(ops ; mov r8,  rcx),
+        Some(HostReg::R9) => dynasm!(ops ; mov r9,  rcx),
+        Some(HostReg::R10) => dynasm!(ops ; mov r10, rcx),
+        Some(HostReg::R11) => dynasm!(ops ; mov r11, rcx),
+        Some(HostReg::R12) => dynasm!(ops ; mov r12, rcx),
+        Some(HostReg::R13) => dynasm!(ops ; mov r13, rcx),
+        Some(HostReg::R14) => dynasm!(ops ; mov r14, rcx),
+        Some(HostReg::R15) => dynasm!(ops ; mov r15, rcx),
+        Some(HostReg::Rbx) => dynasm!(ops ; mov rbx, rcx),
+        Some(HostReg::Rbp) => dynasm!(ops ; mov rbp, rcx),
+        None => {
+            let off = reg_offset(slot);
+            dynasm!(ops ; mov QWORD [rdi + off], rcx);
+        }
+    }
+}
+
 /// Emit code to store the 32-bit `eax` into guest register `slot`.
 ///
 /// For 32-bit results: writes `eax` to the low 32 bits and zeros the high 32 bits.

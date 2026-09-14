@@ -162,124 +162,122 @@ void stencil_rv_subw(uint64_t* regs, uint8_t* mem) {
  * Loads (via helper function pointer)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-void stencil_rv_lb(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_lb(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    if (mr(mem, addr, 1, &val) == 0) {
-        int64_t sval = (int64_t)(int8_t)(uint8_t)val;
-        REG_STORE(HOLE_RD_OFF, (uint64_t)sval);
-    }
+    /* Report the fault before writing rd -- see MEM_FAULT in common.h. */
+    if (mr(mem, addr, 1, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, (uint64_t)(int64_t)(int8_t)(uint8_t)val);
+    return MEM_OK;
 }
 
-void stencil_rv_lh(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_lh(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    if (mr(mem, addr, 2, &val) == 0) {
-        int64_t sval = (int64_t)(int16_t)(uint16_t)val;
-        REG_STORE(HOLE_RD_OFF, (uint64_t)sval);
-    }
+    if (mr(mem, addr, 2, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, (uint64_t)(int64_t)(int16_t)(uint16_t)val);
+    return MEM_OK;
 }
 
-void stencil_rv_lw(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_lw(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    if (mr(mem, addr, 4, &val) == 0) {
-        int64_t sval = (int64_t)(int32_t)(uint32_t)val;
-        REG_STORE(HOLE_RD_OFF, (uint64_t)sval);
-    }
+    if (mr(mem, addr, 4, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, (uint64_t)(int64_t)(int32_t)(uint32_t)val);
+    return MEM_OK;
 }
 
-void stencil_rv_ld(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_ld(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    if (mr(mem, addr, 8, &val) == 0) {
-        REG_STORE(HOLE_RD_OFF, val);
-    }
+    if (mr(mem, addr, 8, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val);
+    return MEM_OK;
 }
 
-void stencil_rv_lbu(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_lbu(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    if (mr(mem, addr, 1, &val) == 0) {
-        REG_STORE(HOLE_RD_OFF, val & 0xFF);
-    }
+    if (mr(mem, addr, 1, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val & 0xFF);
+    return MEM_OK;
 }
 
-void stencil_rv_lhu(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_lhu(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    if (mr(mem, addr, 2, &val) == 0) {
-        REG_STORE(HOLE_RD_OFF, val & 0xFFFF);
-    }
+    if (mr(mem, addr, 2, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val & 0xFFFF);
+    return MEM_OK;
 }
 
-void stencil_rv_lwu(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_lwu(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    if (mr(mem, addr, 4, &val) == 0) {
-        REG_STORE(HOLE_RD_OFF, val & 0xFFFFFFFF);
-    }
+    if (mr(mem, addr, 4, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val & 0xFFFFFFFF);
+    return MEM_OK;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Stores (via helper function pointer)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-void stencil_rv_sb(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_sb(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     uint64_t rs2 = REG_LOAD(HOLE_RM_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rs2 & 0xFF, 1);
+    return mw(mem, addr, rs2 & 0xFF, 1) != 0 ? MEM_FAULT : MEM_OK;
 }
 
-void stencil_rv_sh(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_sh(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     uint64_t rs2 = REG_LOAD(HOLE_RM_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rs2 & 0xFFFF, 2);
+    return mw(mem, addr, rs2 & 0xFFFF, 2) != 0 ? MEM_FAULT : MEM_OK;
 }
 
-void stencil_rv_sw(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_sw(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     uint64_t rs2 = REG_LOAD(HOLE_RM_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rs2 & 0xFFFFFFFF, 4);
+    return mw(mem, addr, rs2 & 0xFFFFFFFF, 4) != 0 ? MEM_FAULT : MEM_OK;
 }
 
-void stencil_rv_sd(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_rv_sd(uint64_t* regs, uint8_t* mem) {
     uint64_t rs1 = REG_LOAD(HOLE_RN_OFF);
     uint64_t rs2 = REG_LOAD(HOLE_RM_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rs1 + (uint64_t)imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rs2, 8);
+    return mw(mem, addr, rs2, 8) != 0 ? MEM_FAULT : MEM_OK;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════

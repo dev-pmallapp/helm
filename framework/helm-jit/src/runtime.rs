@@ -602,7 +602,12 @@ pub unsafe fn execute_compiled_block(
         .get(crate::regs::REG_JIT_RETIRED)
         .copied()
         .unwrap_or(0);
-    let block_insns = if actual_retired > 0 {
+    // A faulting access exits before the block's own epilogue, so the count
+    // it wrote is authoritative even when it is zero -- the faulting
+    // instruction has not retired and the engine is about to re-run it
+    // through the interpreter. Falling back to `insn_count` here would bill
+    // the guest twice for it.
+    let block_insns = if actual_retired > 0 || exit_code == crate::block::EXIT_EXCEPTION {
         actual_retired
     } else {
         u64::from(block.insn_count)

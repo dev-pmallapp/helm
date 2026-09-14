@@ -13,6 +13,7 @@ use helm_arch::riscv::insn::Instruction;
 pub fn extract_fields_rv64(insn: &Instruction, pc: u64) -> DecodedFields {
     let mut f = DecodedFields {
         sf: 1, // RV64 always operates on 64-bit registers
+        pc,
         next_pc: pc + 4,
         ..Default::default()
     };

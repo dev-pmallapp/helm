@@ -78,6 +78,7 @@ pub fn extract_fields_a64(insn: &Instruction, pc: u64) -> DecodedFields {
         shift: insn.shift_type as u8,
         cond: insn.cond as u8,
         branch_target: 0,
+        pc,
         next_pc: pc + 4,
         mem_read_fn: 0,
         mem_write_fn: 0,

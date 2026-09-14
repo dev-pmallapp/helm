@@ -141,6 +141,56 @@ mod stencil_build {
         terminators.contains(&name)
     }
 
+    /// Whether a stencil reports a memory fault through its return value.
+    ///
+    /// These templates return `MEM_OK`/`MEM_FAULT` (see `stencil_gen/common.h`)
+    /// instead of `void`, and the block compiler wraps them in a trampoline
+    /// that turns a non-zero return into an `EXIT_EXCEPTION` block exit
+    /// carrying the faulting instruction's PC (issue #698).
+    ///
+    /// The list is explicit rather than inferred: reading rax from a template
+    /// that does not set it would invent faults out of leftover register
+    /// contents.
+    fn can_fault(name: &str) -> bool {
+        let faulting = [
+            // AArch64 scaled/unscaled loads and stores
+            "stencil_ldr64",
+            "stencil_ldr32",
+            "stencil_ldr16",
+            "stencil_ldr8",
+            "stencil_ldrsw",
+            "stencil_ldrsh",
+            "stencil_ldrsb",
+            "stencil_str64",
+            "stencil_str32",
+            "stencil_str16",
+            "stencil_str8",
+            "stencil_ldur64",
+            "stencil_ldur32",
+            "stencil_stur64",
+            "stencil_stur32",
+            // AArch64 load/store pair
+            "stencil_ldp64",
+            "stencil_ldp32",
+            "stencil_ldpsw",
+            "stencil_stp64",
+            "stencil_stp32",
+            // RISC-V64 loads and stores
+            "stencil_rv_lb",
+            "stencil_rv_lh",
+            "stencil_rv_lw",
+            "stencil_rv_ld",
+            "stencil_rv_lbu",
+            "stencil_rv_lhu",
+            "stencil_rv_lwu",
+            "stencil_rv_sb",
+            "stencil_rv_sh",
+            "stencil_rv_sw",
+            "stencil_rv_sd",
+        ];
+        faulting.contains(&name)
+    }
+
     /// Compile a C file to an object file using the cc crate's compiler detection
     /// but with manual invocation for full control over output location.
     fn compile_c_manual(src: &Path, out_dir: &Path) -> PathBuf {
@@ -326,12 +376,19 @@ mod stencil_build {
             // without premature return. The block compiler appends its own
             // epilogue (PC update + mov rax,0 + ret) after the last stencil.
             let is_term = is_terminator(&s.name);
+            let faults = can_fault(&s.name);
             let detected_leaf = is_leaf(&s.bytes);
-            let leaf = if is_term {
-                detected_leaf
-            } else {
-                detected_leaf && can_inline_leaf_body(&s.bytes)
-            };
+            // A fault-reporting stencil must go through the call trampoline:
+            // that is where the return-value check and the EXIT_EXCEPTION exit
+            // live. Inlining it into a chained body would drop the check and
+            // let the block run on past the fault (issue #698), so never trust
+            // the leaf heuristic for those.
+            let leaf = !faults
+                && if is_term {
+                    detected_leaf
+                } else {
+                    detected_leaf && can_inline_leaf_body(&s.bytes)
+                };
             // Leaf non-terminators: strip trailing ret so they can chain.
             let body_len = if leaf && !is_term {
                 s.bytes.len() - 1
@@ -344,6 +401,7 @@ mod stencil_build {
             writeln!(out, "    relocs: &RELOCS_{upper},").unwrap();
             writeln!(out, "    is_terminator: {is_term},").unwrap();
             writeln!(out, "    is_leaf: {leaf},").unwrap();
+            writeln!(out, "    can_fault: {faults},").unwrap();
             writeln!(out, "}};").unwrap();
             writeln!(out).unwrap();
         }

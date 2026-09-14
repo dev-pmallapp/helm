@@ -7,7 +7,7 @@
 use std::ptr;
 
 use super::types::{DecodedFields, HelperFn, HoleKind, RegField, RelocKind, Stencil};
-use crate::block::{CompiledBlock, JitBlockFn, EXIT_END_OF_BLOCK};
+use crate::block::{CompiledBlock, JitBlockFn, EXIT_END_OF_BLOCK, EXIT_EXCEPTION};
 use crate::regs;
 
 /// x86-64 near return instruction (`ret`).
@@ -402,13 +402,91 @@ fn emit_epilogue(buf: &mut [u8], pos: &mut usize, fields: &DecodedFields, insn_c
     *pos = p + 23;
 }
 
+/// Bytes emitted by the trampoline's fault check: `test rax, rax` (3) plus
+/// `jz rel8` over the fault block (2).
+const FAULT_CHECK_LEN: usize = 5;
+
+/// Bytes emitted by the trampoline's fault block: `movabs rax, faulting_pc`
+/// (10) + `mov [r12 + PC_OFF], rax` (8) + `add [r12 + RETIRED_OFF], imm8` (9)
+/// + `mov eax, EXIT_EXCEPTION` (5) + `pop r12` (2) + `ret` (1).
+const FAULT_EXIT_LEN: usize = 35;
+
 /// Size of a non-leaf trampoline wrapper for a single stencil.
 fn trampoline_size(s: &Stencil, f: &DecodedFields, _insn_count: u32) -> usize {
     let xzr_len = if writes_xzr(f) { 12 } else { 0 };
     let w_len = if needs_w_rezero(f) { w_rezero_trampoline_len(f.rd) } else { 0 };
+    let fault_len = if s.can_fault {
+        FAULT_CHECK_LEN + FAULT_EXIT_LEN
+    } else {
+        0
+    };
     let prologue = 2 + 3 + 5; // push r12 + mov r12,rdi + call rel32
-    let epilogue = 10 + 8 + xzr_len + w_len + 9 + 5 + 2 + 1; // PC update + xzr + w_rezero + retired + exit + pop + ret
+    let epilogue = fault_len + 10 + 8 + xzr_len + w_len + 9 + 5 + 2 + 1; // fault check + PC update + xzr + w_rezero + retired + exit + pop + ret
     prologue + epilogue + s.bytes.len()
+}
+
+/// Emit the trampoline's fault check and fault-exit block.
+///
+/// Runs immediately after the stencil call, while `rax` still holds the
+/// stencil's `MEM_OK`/`MEM_FAULT` status and before the normal epilogue
+/// overwrites it with the fallthrough PC. On a fault the block exits with
+/// `EXIT_EXCEPTION` and `PC` pointing at the faulting instruction, which is
+/// what lets the engine re-run it through the interpreter and deliver a data
+/// abort with the architecturally correct FAR_EL1 / ESR_EL1 (issue #698).
+///
+/// `retired` is credited for the instructions *before* this one only: the
+/// faulting access did not retire.
+fn emit_trampoline_fault_exit(
+    buf: &mut [u8],
+    pos: &mut usize,
+    fields: &DecodedFields,
+    insn_count: u32,
+) {
+    let mut p = *pos;
+    // test rax, rax (3)
+    buf[p] = 0x48;
+    buf[p + 1] = 0x85;
+    buf[p + 2] = 0xC0;
+    // jz +FAULT_EXIT_LEN -> skip the fault block (2)
+    buf[p + 3] = 0x74;
+    buf[p + 4] = FAULT_EXIT_LEN as u8;
+    p += FAULT_CHECK_LEN;
+
+    // movabs rax, faulting_pc (10)
+    buf[p] = 0x48;
+    buf[p + 1] = 0xB8;
+    buf[p + 2..p + 10].copy_from_slice(&fields.pc.to_le_bytes());
+    p += 10;
+    // mov [r12 + PC_OFF], rax (8)
+    let pc_off_bytes = (regs::reg_offset(regs::REG_PC) as u32).to_le_bytes();
+    buf[p] = 0x49;
+    buf[p + 1] = 0x89;
+    buf[p + 2] = 0x84;
+    buf[p + 3] = 0x24;
+    buf[p + 4..p + 8].copy_from_slice(&pc_off_bytes);
+    p += 8;
+    // add QWORD [r12 + RETIRED_OFF], insn_count - 1 (9)
+    let retired_off_bytes = (regs::reg_offset(regs::REG_JIT_RETIRED) as u32).to_le_bytes();
+    buf[p] = 0x49;
+    buf[p + 1] = 0x83;
+    buf[p + 2] = 0x84;
+    buf[p + 3] = 0x24;
+    buf[p + 4..p + 8].copy_from_slice(&retired_off_bytes);
+    buf[p + 8] = insn_count.saturating_sub(1) as u8;
+    p += 9;
+    // mov eax, EXIT_EXCEPTION (5)
+    buf[p] = 0xB8;
+    buf[p + 1..p + 5].copy_from_slice(&(EXIT_EXCEPTION as u32).to_le_bytes());
+    p += 5;
+    // pop r12 (2)
+    buf[p] = 0x41;
+    buf[p + 1] = 0x5C;
+    p += 2;
+    // ret (1)
+    buf[p] = X86_RET_OPCODE;
+    p += 1;
+
+    *pos = p;
 }
 
 /// Emit a call-trampoline for a non-leaf stencil (saves rdi→r12, calls
@@ -426,8 +504,13 @@ fn emit_trampoline(
     let needs_w = needs_w_rezero(fields);
     let xzr_len = if needs_xzr { 12 } else { 0 };
     let w_len = if needs_w { w_rezero_trampoline_len(fields.rd) } else { 0 };
+    let fault_len = if stencil.can_fault {
+        FAULT_CHECK_LEN + FAULT_EXIT_LEN
+    } else {
+        0
+    };
     let prologue_len = 10;
-    let epilogue_len = 10 + 8 + xzr_len + w_len + 9 + 5 + 2 + 1;
+    let epilogue_len = fault_len + 10 + 8 + xzr_len + w_len + 9 + 5 + 2 + 1;
 
     // push r12
     buf[p] = 0x41;
@@ -443,6 +526,11 @@ fn emit_trampoline(
     buf[p + 6..p + 10].copy_from_slice(&rel32.to_le_bytes());
 
     let mut ep = p + prologue_len;
+
+    // Fault check: rax still holds the stencil's MEM_OK/MEM_FAULT status.
+    if stencil.can_fault {
+        emit_trampoline_fault_exit(buf, &mut ep, fields, insn_count);
+    }
 
     // movabs rax, next_pc (10)
     buf[ep] = 0x48;
@@ -667,6 +755,7 @@ mod tests {
             relocs: &NOP_RELOCS,
             is_terminator: false,
             is_leaf: true,
+            can_fault: false,
         };
         let fields = DecodedFields {
             next_pc: 0x1004,
@@ -699,6 +788,7 @@ mod tests {
             relocs: &TERM_RELOCS,
             is_terminator: true,
             is_leaf: true,
+            can_fault: false,
         };
         let fields = DecodedFields::default();
         let block = compile_block(0x1000, &[(&stencil, fields)]);

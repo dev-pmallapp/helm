@@ -77,6 +77,24 @@ extern char HOLE_MEM_WRITE[];
 #define EXIT_SYSCALL      1
 #define EXIT_EXCEPTION    2
 
+/* ── Memory-access status (returned by load/store stencils) ──────────────
+ *
+ * Every stencil that touches guest memory returns one of these in rax.  The
+ * block compiler wraps such a stencil in a trampoline that tests the return
+ * value and, on MEM_FAULT, exits the block with EXIT_EXCEPTION and the PC of
+ * the faulting instruction so the engine can deliver a data abort.  A stencil
+ * that swallows the helper's status instead lets the guest run on past a
+ * fault that never reached its handler (issue #698).
+ *
+ * A faulting access must leave no architectural trace: return MEM_FAULT
+ * *before* writing the destination register.  `Stencil::can_fault` in
+ * build.rs lists the templates that follow this contract; only those get the
+ * return-value check, so a plain `void` stencil's garbage rax is never read
+ * as a fault.
+ */
+#define MEM_OK    0
+#define MEM_FAULT 1
+
 /* ── Memory helper types ─────────────────────────────────────────────────── */
 
 typedef uint64_t (*mem_read_fn)(uint8_t* mem, uint64_t addr, uint32_t size, uint64_t* out);

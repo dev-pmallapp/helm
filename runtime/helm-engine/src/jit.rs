@@ -3,7 +3,9 @@ use helm_arch::aarch64_decode;
 #[cfg(feature = "jit-stencil")]
 use helm_arch::{riscv_decode, riscv_expand_c};
 use helm_core::{AccessType, MemInterface};
-use helm_jit::block::{EXIT_EL_CHANGE, EXIT_EXIT, EXIT_PSCI, EXIT_SYSCALL, EXIT_WFI};
+use helm_jit::block::{
+    EXIT_EL_CHANGE, EXIT_EXCEPTION, EXIT_EXIT, EXIT_PSCI, EXIT_SYSCALL, EXIT_WFI,
+};
 use helm_jit::runtime::{
     dispatch_trace, ensure_aarch64_jit_runtime_state, execute_cache_hit,
     plan_aarch64_trace_recording, prepare_aarch64_jit_dispatch_context, probe_block_cache,
@@ -432,6 +434,47 @@ impl<T: TimingModel> HelmEngine<T> {
     fn rebuild_aarch64_jit_flat_state(&mut self) -> Option<[u64; regs::REG_COUNT]> {
         let a64 = self.aarch64_state_for_current_context()?;
         Some(regs::arch_to_flat(a64))
+    }
+
+    /// Deliver a memory fault raised inside a compiled block.
+    ///
+    /// A block that exits with `EXIT_EXCEPTION` has committed nothing of the
+    /// faulting access -- no destination register, no index writeback -- and
+    /// left `PC` on the faulting instruction itself. Rather than re-derive
+    /// FAR_EL1 / ESR_EL1 here, step exactly that one instruction through the
+    /// interpreter: it takes the same fault and routes it through the abort
+    /// path in `fs.rs`, so the guest enters the same vector with the same
+    /// syndrome it would have under `--no-jit`.
+    ///
+    /// Before this existed the JIT swallowed the fault and ran on with a
+    /// stale register or an unwritten store, which no kernel that pages on
+    /// demand can survive (issue #698).
+    fn deliver_aarch64_jit_mem_fault(
+        &mut self,
+        flat_regs: &mut [u64; regs::REG_COUNT],
+        retired: &mut u64,
+        budget_remaining: &mut u64,
+    ) -> Result<(), StopReason> {
+        self.commit_aarch64_jit_state(flat_regs, *retired);
+        *retired = 0;
+
+        let before = self.insns_retired;
+        let stop = self.run(1);
+        // The faulting instruction is charged even if the interpreter
+        // reported it as an exception rather than a retirement; without a
+        // floor of one the dispatch loop could spin on the same PC forever.
+        let consumed = self.insns_retired.saturating_sub(before).max(1);
+        *budget_remaining = budget_remaining.saturating_sub(consumed);
+        self.emit_jit_fallback_event(consumed, Some("mem-fault"));
+
+        if stop != StopReason::Quantum {
+            return Err(stop);
+        }
+
+        *flat_regs = self
+            .rebuild_aarch64_jit_flat_state()
+            .ok_or(StopReason::Unsupported)?;
+        Ok(())
     }
 
     fn fetch_aarch64_jit_word(&mut self, pc: u64) -> Option<u32> {
@@ -950,6 +993,16 @@ impl<T: TimingModel> HelmEngine<T> {
                                 };
                                 continue;
                             }
+                            EXIT_EXCEPTION => {
+                                match self.deliver_aarch64_jit_mem_fault(
+                                    &mut flat_regs,
+                                    &mut retired,
+                                    &mut budget_remaining,
+                                ) {
+                                    Ok(()) => continue,
+                                    Err(stop) => return stop,
+                                }
+                            }
                             code if code >= helm_jit::trace::compiler::EXIT_GUARD_BASE => {
                                 if let Some(guard) = guard {
                                     self.emit_jit_guard_exit_event(
@@ -1174,6 +1227,16 @@ impl<T: TimingModel> HelmEngine<T> {
                             self.commit_aarch64_jit_state(&mut flat_regs, retired);
                             return StopReason::Exit { code: 0 };
                         }
+                        EXIT_EXCEPTION => {
+                            match self.deliver_aarch64_jit_mem_fault(
+                                &mut flat_regs,
+                                &mut retired,
+                                &mut budget_remaining,
+                            ) {
+                                Ok(()) => continue,
+                                Err(stop) => return stop,
+                            }
+                        }
                         _ => break,
                     }
                 }
@@ -1323,6 +1386,18 @@ impl<T: TimingModel> HelmEngine<T> {
                 };
                 match exit_code {
                     EXIT_END_OF_BLOCK => continue,
+                    EXIT_EXCEPTION => {
+                        // Re-run the faulting load/store through the
+                        // interpreter so the trap is raised by the same path
+                        // interpreted execution uses (issue #698).
+                        let remaining = max_insns.saturating_sub(retired);
+                        return self.handoff_rv64_jit_to_interpreter(
+                            &mut flat_regs,
+                            &mut retired,
+                            remaining,
+                            Some("mem-fault"),
+                        );
+                    }
                     _ => break,
                 }
             } else {

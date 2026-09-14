@@ -194,19 +194,19 @@ pub fn emit_insn(
         | Opcode::Ldrsb
         | Opcode::Ldrsh
         | Opcode::Ldrsw => {
-            ldst::emit_ldr_imm(ops, insn);
+            ldst::emit_ldr_imm(ops, insn, insn_idx);
             Some(false)
         }
         Opcode::Str | Opcode::Strb | Opcode::Strh => {
-            ldst::emit_str_imm(ops, insn);
+            ldst::emit_str_imm(ops, insn, insn_idx);
             Some(false)
         }
         Opcode::Ldp => {
-            ldst::emit_ldp(ops, insn);
+            ldst::emit_ldp(ops, insn, insn_idx);
             Some(false)
         }
         Opcode::Stp => {
-            ldst::emit_stp(ops, insn);
+            ldst::emit_stp(ops, insn, insn_idx);
             Some(false)
         }
         Opcode::Ldur
@@ -215,23 +215,23 @@ pub fn emit_insn(
         | Opcode::Ldursb
         | Opcode::Ldursh
         | Opcode::Ldursw => {
-            ldst::emit_ldr_imm(ops, insn);
+            ldst::emit_ldr_imm(ops, insn, insn_idx);
             Some(false)
         }
         Opcode::Stur | Opcode::Sturb | Opcode::Sturh => {
-            ldst::emit_str_imm(ops, insn);
+            ldst::emit_str_imm(ops, insn, insn_idx);
             Some(false)
         }
         Opcode::Ldar => {
-            ldst::emit_ldr_imm(ops, insn);
+            ldst::emit_ldr_imm(ops, insn, insn_idx);
             Some(false)
         }
         Opcode::Stlr => {
-            ldst::emit_str_imm(ops, insn);
+            ldst::emit_str_imm(ops, insn, insn_idx);
             Some(false)
         }
         Opcode::Ldapr | Opcode::Ldaprh | Opcode::Ldaprb => {
-            ldst::emit_ldr_imm(ops, insn);
+            ldst::emit_ldr_imm(ops, insn, insn_idx);
             Some(false)
         }
         Opcode::Prfm => Some(false), // prefetch hint = NOP
@@ -280,8 +280,8 @@ pub fn emit_insn(
 
         // ── SIMD ────────────────────────────────────────────────────────────
         Opcode::SimdDup => simd::emit_simd_dup(ops, insn),
-        Opcode::StrSimd => simd::emit_str_simd(ops, insn),
-        Opcode::StpSimd => simd::emit_stp_simd(ops, insn),
+        Opcode::StrSimd => simd::emit_str_simd(ops, insn, insn_idx),
+        Opcode::StpSimd => simd::emit_stp_simd(ops, insn, insn_idx),
 
         // ── System / unsupported ────────────────────────────────────────────
         Opcode::Svc

@@ -121,6 +121,14 @@ pub struct Stencil {
     /// to helpers). Leaf stencils can be chained by stripping the trailing
     /// `ret` and concatenating. Non-leaf stencils must use the call trampoline.
     pub is_leaf: bool,
+    /// Whether this stencil reports a memory fault by returning non-zero
+    /// (`MEM_FAULT`) instead of `void`. The trampoline tests the return value
+    /// for these and exits the block with `EXIT_EXCEPTION` and the faulting
+    /// instruction's PC; without it a faulting access is silently swallowed
+    /// and the guest never enters its abort handler (issue #698).
+    ///
+    /// Always implies `!is_leaf`: the check lives in the trampoline.
+    pub can_fault: bool,
 }
 
 /// All fields extracted from a decoded guest instruction, ready for hole
@@ -148,6 +156,10 @@ pub struct DecodedFields {
 
     // Computed addresses
     pub branch_target: u64,
+    /// Guest PC of this instruction. The fault exit reports it as the abort's
+    /// return address, so it must be the faulting instruction rather than the
+    /// block entry or the fallthrough.
+    pub pc: u64,
     pub next_pc: u64,
 
     // Runtime-selected memory helper addresses.

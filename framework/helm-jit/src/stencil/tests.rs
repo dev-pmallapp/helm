@@ -965,3 +965,190 @@ fn stencil_vs_interp_logical_imm_wide_masks() {
         assert_stencil_matches_interpreter(raw, 0x1000, &init, label);
     }
 }
+
+// ── Faulting accesses (issue #698) ─────────────────────────────────────────
+//
+// A load or store whose helper reports a fault must exit the block with
+// `EXIT_EXCEPTION` and `PC` on the faulting instruction, having committed
+// none of that instruction's register writes. Anything else and the guest
+// runs on past a fault its handler never saw.
+
+extern "C" fn faulting_mem_read(_mem: *mut u8, _addr: u64, _size: u32, out: *mut u64) -> u64 {
+    // Write a poison value so a stencil that ignores the status and stores
+    // `val` anyway is caught rather than passing on a zero that happens to
+    // match the initial register contents.
+    unsafe { *out = 0xDEAD_BEEF_DEAD_BEEF };
+    1
+}
+
+extern "C" fn faulting_mem_write(_mem: *mut u8, _addr: u64, _val: u64, _size: u32) -> u64 {
+    1
+}
+
+/// Compile `raws` as one block and run it with the given memory helpers.
+///
+/// Returns `(exit_code, flat_regs)`.
+fn run_block_with_helpers(
+    raws: &[u32],
+    pc: u64,
+    init: &InitState,
+    read_fn: u64,
+    write_fn: u64,
+) -> (u64, [u64; regs::REG_COUNT]) {
+    let mut entries = Vec::new();
+    let mut decoded = Vec::new();
+    for (i, raw) in raws.iter().enumerate() {
+        let insn_pc = pc + (i as u64) * 4;
+        decoded.push(aarch64_decode(*raw, insn_pc).expect("decode"));
+    }
+    for (i, insn) in decoded.iter().enumerate() {
+        let stencil = match data::lookup_stencil_a64(insn) {
+            Some(data::StencilLookup::Found(s)) => s,
+            other => panic!("no stencil for {:?}: {other:?}", insn.opcode),
+        };
+        let mut f = fields::extract_fields_a64(insn, pc + (i as u64) * 4);
+        f.mem_read_fn = read_fn;
+        f.mem_write_fn = write_fn;
+        entries.push((stencil, f));
+    }
+    let block = compiler::compile_block(pc, &entries).expect("compile_block");
+
+    let mut state = Aarch64ArchState::default();
+    state.x[..31].copy_from_slice(&init.x);
+    state.sp = init.sp;
+    state.pc = pc;
+    state.nzcv = init.nzcv;
+    let mut flat = regs::arch_to_flat(&state);
+    flat[REG_JIT_MEM_READ] = read_fn;
+    flat[REG_JIT_MEM_WRITE] = write_fn;
+    flat[regs::REG_JIT_RETIRED] = 0;
+
+    let exit = unsafe { (block.entry)(flat.as_mut_ptr(), std::ptr::null_mut()) };
+    (exit, flat)
+}
+
+#[test]
+fn faulting_store_exits_with_exception_at_the_faulting_pc() {
+    let mut init = InitState::default();
+    init.x[1] = 0x1000;
+    init.x[2] = 0x4000;
+    // ADD X1, X1, #1 ; STR X0, [X2]
+    let (exit, flat) = run_block_with_helpers(
+        &[0x91000421, 0xf9000040],
+        0x4000_0000,
+        &init,
+        addr_mem_read as *const () as u64,
+        faulting_mem_write as *const () as u64,
+    );
+
+    assert_eq!(exit, crate::block::EXIT_EXCEPTION);
+    // PC is the STR itself, not the block entry and not the fallthrough.
+    assert_eq!(flat[regs::REG_PC], 0x4000_0004);
+    // The ADD ahead of it retired; the store did not.
+    assert_eq!(flat[regs::REG_JIT_RETIRED], 1);
+    assert_eq!(flat[1], 0x1001);
+}
+
+#[test]
+fn faulting_load_leaves_the_destination_register_untouched() {
+    let mut init = InitState::default();
+    init.x[0] = 0xAAAA_BBBB_CCCC_DDDD;
+    init.x[2] = 0x4000;
+    // LDR X0, [X2]
+    let (exit, flat) = run_block_with_helpers(
+        &[0xf9400040],
+        0x4000_0000,
+        &init,
+        faulting_mem_read as *const () as u64,
+        faulting_mem_write as *const () as u64,
+    );
+
+    assert_eq!(exit, crate::block::EXIT_EXCEPTION);
+    assert_eq!(flat[regs::REG_PC], 0x4000_0000);
+    assert_eq!(flat[regs::REG_JIT_RETIRED], 0);
+    assert_eq!(flat[0], 0xAAAA_BBBB_CCCC_DDDD, "Rd must not be committed");
+}
+
+#[test]
+fn faulting_load_pair_commits_neither_register() {
+    let mut init = InitState::default();
+    init.x[0] = 0x1111_1111_1111_1111;
+    init.x[1] = 0x2222_2222_2222_2222;
+    init.x[2] = 0x4000;
+    // LDP X0, X1, [X2]
+    let (exit, flat) = run_block_with_helpers(
+        &[0xa9400440],
+        0x4000_0000,
+        &init,
+        faulting_mem_read as *const () as u64,
+        faulting_mem_write as *const () as u64,
+    );
+
+    assert_eq!(exit, crate::block::EXIT_EXCEPTION);
+    assert_eq!(flat[0], 0x1111_1111_1111_1111);
+    assert_eq!(flat[1], 0x2222_2222_2222_2222);
+}
+
+#[test]
+fn successful_access_still_ends_the_block_normally() {
+    // The fault check must not misfire on a helper that reports success:
+    // `MEM_OK` is zero and the trampoline falls through to the usual
+    // end-of-block epilogue.
+    let mut init = InitState::default();
+    init.x[2] = 0x4000;
+    let (exit, flat) = run_block_with_helpers(
+        &[0xf9400040], // LDR X0, [X2]
+        0x4000_0000,
+        &init,
+        addr_mem_read as *const () as u64,
+        addr_mem_write as *const () as u64,
+    );
+
+    assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK);
+    assert_eq!(flat[regs::REG_PC], 0x4000_0004);
+    assert_eq!(flat[regs::REG_JIT_RETIRED], 1);
+    assert_eq!(flat[0], 0x4000); // AddrMem returns the address
+}
+
+#[test]
+fn every_memory_stencil_reports_faults() {
+    // A load/store template that still swallows the helper's status would
+    // compile into a block with no fault exit at all, which is exactly the
+    // shape issue #698 describes. Check the flag at its source rather than
+    // exercising all twenty at runtime.
+    let raws: [(u32, &str); 20] = [
+        (0xf9400040, "LDR X0, [X2]"),
+        (0xb9400040, "LDR W0, [X2]"),
+        (0x79400040, "LDRH W0, [X2]"),
+        (0x39400040, "LDRB W0, [X2]"),
+        (0xb9800040, "LDRSW X0, [X2]"),
+        (0x79800040, "LDRSH X0, [X2]"),
+        (0x39800040, "LDRSB X0, [X2]"),
+        (0xf9000040, "STR X0, [X2]"),
+        (0xb9000040, "STR W0, [X2]"),
+        (0x79000040, "STRH W0, [X2]"),
+        (0x39000040, "STRB W0, [X2]"),
+        (0xf8400040, "LDUR X0, [X2]"),
+        (0xb8400040, "LDUR W0, [X2]"),
+        (0xf8000040, "STUR X0, [X2]"),
+        (0xb8000040, "STUR W0, [X2]"),
+        (0xa9400440, "LDP X0, X1, [X2]"),
+        (0x29400440, "LDP W0, W1, [X2]"),
+        (0x69400440, "LDPSW X0, X1, [X2]"),
+        (0xa9000440, "STP X0, X1, [X2]"),
+        (0x29000440, "STP W0, W1, [X2]"),
+    ];
+    for (raw, label) in raws {
+        let insn = aarch64_decode(raw, 0x1000).unwrap_or_else(|e| panic!("[{label}] decode: {e}"));
+        let stencil = match data::lookup_stencil_a64(&insn) {
+            Some(data::StencilLookup::Found(s)) => s,
+            other => panic!("[{label}] expected a stencil, got {other:?}"),
+        };
+        assert!(stencil.can_fault, "[{label}] stencil must report faults");
+        assert!(
+            !stencil.is_leaf,
+            "[{label}] fault-reporting stencils must go through the trampoline"
+        );
+    }
+}
+

@@ -20,11 +20,11 @@
 use crate::block::EXIT_EXCEPTION;
 use crate::dynasm::pinned::{
     emit_pinned_epilogue, load_guest_to_rax, load_guest_to_rcx, store_eax_to_guest_32,
-    store_rax_to_guest,
+    store_rax_to_guest, store_rcx_to_guest,
 };
 use crate::regs::{
-    reg_offset, REG_JIT_MEM_READ, REG_JIT_MEM_WRITE, REG_JIT_SE_TLB, REG_JIT_TMP0, REG_PC, REG_SP,
-    REG_XZR,
+    reg_offset, REG_JIT_MEM_READ, REG_JIT_MEM_WRITE, REG_JIT_RETIRED, REG_JIT_SE_TLB, REG_JIT_TMP0,
+    REG_PC, REG_SP, REG_XZR,
 };
 // REG_SP and REG_XZR are used to resolve reg 31 in base/data slots.
 use dynasm::dynasm;
@@ -44,6 +44,19 @@ fn emit_add_rax_imm64(ops: &mut Assembler, imm: i64) {
         dynasm!(ops
             ; mov rcx, QWORD imm
             ; add rax, rcx
+        );
+    }
+}
+
+/// Add a 64-bit immediate to `rcx` (the `rax` counterpart is above).
+#[inline]
+fn emit_add_rcx_imm64(ops: &mut Assembler, imm: i64) {
+    if i32::try_from(imm).is_ok() {
+        dynasm!(ops ; add rcx, imm as i32);
+    } else {
+        dynasm!(ops
+            ; mov rax, QWORD imm
+            ; add rcx, rax
         );
     }
 }
@@ -106,12 +119,28 @@ fn emit_compute_address(ops: &mut Assembler, insn: &Instruction, base_slot: usiz
         load_guest_to_rcx(ops, rm_slot);
         emit_apply_ldst_extend(ops, insn.extend_type, insn.extend_amt);
         dynasm!(ops ; add rax, rcx);
-    } else if insn.pre_index {
-        emit_add_rax_imm64(ops, insn.imm);
-        store_rax_to_guest(ops, base_slot);
-    } else if !insn.post_index {
+    } else if insn.pre_index || !insn.post_index {
+        // Pre-index shares the unsigned-offset address computation; its
+        // writeback is deferred to `emit_index_writeback` so a faulting
+        // access leaves the base register untouched (issue #698). Writing it
+        // here meant the engine's replay of the aborting instruction
+        // recomputed the address from an already-incremented base.
         emit_add_rax_imm64(ops, insn.imm);
     }
+}
+
+/// Emit the pre/post-index writeback `Xn = Xn + imm`, if the instruction has
+/// one.
+///
+/// Called only on the success path, after the access has committed, and via
+/// `rcx` so that it does not clobber a loaded value sitting in `rax`.
+fn emit_index_writeback(ops: &mut Assembler, insn: &Instruction, base_slot: usize) {
+    if !(insn.pre_index || insn.post_index) {
+        return;
+    }
+    load_guest_to_rcx(ops, base_slot);
+    emit_add_rcx_imm64(ops, insn.imm);
+    store_rcx_to_guest(ops, base_slot);
 }
 
 /// Emit a call to the runtime-selected memory-read helper.
@@ -402,14 +431,20 @@ fn emit_tlb_store(ops: &mut Assembler, size: u32) {
 ///
 /// On fault: flush pinned regs, store faulting PC, return EXIT_EXCEPTION.
 /// rdi is valid (restored by emit_mem_read/write before jnz).
-fn emit_fault_exit(ops: &mut Assembler, insn: &Instruction) {
+///
+/// `insn_idx` is this instruction's position in the block, which is exactly
+/// the number of instructions that did retire: the faulting access did not,
+/// and the engine re-runs it through the interpreter to deliver the abort.
+fn emit_fault_exit(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
     let pc_off = reg_offset(REG_PC);
+    let retired_off = reg_offset(REG_JIT_RETIRED);
     dynasm!(ops
         // Normal path jumps over the fault handler
         ; jmp >no_fault
         ; fault:
         ; mov rax, QWORD insn.pc as i64
         ; mov QWORD [rdi + pc_off], rax
+        ; add QWORD [rdi + retired_off], insn_idx as i32
     );
     // Flush pinned registers before the exceptional exit.
     emit_pinned_epilogue(ops);
@@ -427,7 +462,7 @@ fn emit_fault_exit(ops: &mut Assembler, insn: &Instruction) {
 /// Handles: LDR, LDRB, LDRH, LDRSB, LDRSH, LDRSW.
 ///
 /// Internal scratch convention: `rax` = effective address (passed to emit_mem_read).
-pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction) {
+pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
     let base_slot = if insn.rn == 31 {
         REG_SP
     } else {
@@ -439,7 +474,6 @@ pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction) {
         insn.rd as usize
     };
     let size = access_size(insn);
-    let imm = insn.imm;
     let is_signed = matches!(
         insn.opcode,
         Opcode::Ldrsb
@@ -474,14 +508,12 @@ pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction) {
         store_eax_to_guest_32(ops, rd_slot);
     }
 
-    // Post-index writeback: base += imm.
-    if insn.post_index {
-        load_guest_to_rax(ops, base_slot);
-        emit_add_rax_imm64(ops, imm);
-        store_rax_to_guest(ops, base_slot);
-    }
+    // Pre/post-index writeback: base += imm. `rax` is dead here (the loaded
+    // value has already been stored to Rd), but the writeback goes through
+    // `rcx` so this stays correct if the order ever changes.
+    emit_index_writeback(ops, insn, base_slot);
 
-    emit_fault_exit(ops, insn);
+    emit_fault_exit(ops, insn, insn_idx);
 }
 
 // ── STR immediate ───────────────────────────────────────────────────────────
@@ -493,7 +525,7 @@ pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction) {
 /// Internal scratch convention:
 /// - `rax` = effective address (passed to emit_mem_write)
 /// - `rcx` = value to write  (passed to emit_mem_write)
-pub fn emit_str_imm(ops: &mut Assembler, insn: &Instruction) {
+pub fn emit_str_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
     let base_slot = if insn.rn == 31 {
         REG_SP
     } else {
@@ -518,14 +550,9 @@ pub fn emit_str_imm(ops: &mut Assembler, insn: &Instruction) {
 
     emit_tlb_store(ops, size);
 
-    // Post-index writeback.
-    if insn.post_index {
-        load_guest_to_rax(ops, base_slot);
-        emit_add_rax_imm64(ops, insn.imm);
-        store_rax_to_guest(ops, base_slot);
-    }
+    emit_index_writeback(ops, insn, base_slot);
 
-    emit_fault_exit(ops, insn);
+    emit_fault_exit(ops, insn, insn_idx);
 }
 
 // ── LDP (load pair) ────────────────────────────────────────────────────────
@@ -534,7 +561,7 @@ pub fn emit_str_imm(ops: &mut Assembler, insn: &Instruction) {
 ///
 /// Uses slot 38 (reserved scratch) in the flat array to stash the base
 /// address between the two memory read calls.
-pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction) {
+pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
     let base_slot = if insn.rn == 31 {
         REG_SP
     } else {
@@ -555,14 +582,10 @@ pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction) {
     // Slot 38 is reserved as ldst scratch; not used by lazy NZCV (41–43).
     let stash_off = crate::regs::reg_offset(38);
 
-    // Compute base address into rax.
+    // Compute base address into rax. Pre-index writeback is deferred until
+    // after both loads land, so a fault leaves the base register alone.
     load_guest_to_rax(ops, base_slot);
-    if insn.pre_index {
-        emit_add_rax_imm64(ops, imm);
-        store_rax_to_guest(ops, base_slot);
-    } else if insn.post_index {
-        // rax = base; no offset yet.
-    } else {
+    if !insn.post_index {
         emit_add_rax_imm64(ops, imm);
     }
 
@@ -591,14 +614,9 @@ pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction) {
         store_eax_to_guest_32(ops, rt2_slot);
     }
 
-    // Post-index writeback.
-    if insn.post_index {
-        load_guest_to_rax(ops, base_slot);
-        emit_add_rax_imm64(ops, imm);
-        store_rax_to_guest(ops, base_slot);
-    }
+    emit_index_writeback(ops, insn, base_slot);
 
-    emit_fault_exit(ops, insn);
+    emit_fault_exit(ops, insn, insn_idx);
 }
 
 // ── STP (store pair) ────────────────────────────────────────────────────────
@@ -607,7 +625,7 @@ pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction) {
 ///
 /// Uses slot 38 (reserved scratch) to stash the base address between stores.
 /// Internal convention: rax = effective address, rcx = value to write.
-pub fn emit_stp(ops: &mut Assembler, insn: &Instruction) {
+pub fn emit_stp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
     let base_slot = if insn.rn == 31 {
         REG_SP
     } else {
@@ -627,14 +645,10 @@ pub fn emit_stp(ops: &mut Assembler, insn: &Instruction) {
     let imm = insn.imm;
     let stash_off = crate::regs::reg_offset(38);
 
-    // Compute base address into rax.
+    // Compute base address into rax. Pre-index writeback is deferred until
+    // after both stores land, so a fault leaves the base register alone.
     load_guest_to_rax(ops, base_slot);
-    if insn.pre_index {
-        emit_add_rax_imm64(ops, imm);
-        store_rax_to_guest(ops, base_slot);
-    } else if insn.post_index {
-        // rax = base; offset applied at writeback.
-    } else {
+    if !insn.post_index {
         emit_add_rax_imm64(ops, imm);
     }
 
@@ -658,12 +672,7 @@ pub fn emit_stp(ops: &mut Assembler, insn: &Instruction) {
     );
     emit_tlb_store(ops, size);
 
-    // Post-index writeback.
-    if insn.post_index {
-        load_guest_to_rax(ops, base_slot);
-        emit_add_rax_imm64(ops, imm);
-        store_rax_to_guest(ops, base_slot);
-    }
+    emit_index_writeback(ops, insn, base_slot);
 
-    emit_fault_exit(ops, insn);
+    emit_fault_exit(ops, insn, insn_idx);
 }

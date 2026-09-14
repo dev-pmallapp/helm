@@ -496,134 +496,128 @@ void stencil_rev(uint64_t* regs, uint8_t* mem) {
  * Loads (via helper function pointer)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-void stencil_ldr64(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldr64(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    uint64_t err = mr(mem, addr, 8, &val);
-    if (err == 0) {
-        REG_STORE(HOLE_RD_OFF, val);
-    }
-    /* On fault, the engine checks EXIT_EXCEPTION — but stencils don't
-       handle faults; the block is re-executed via interpreter. */
+    /* Return before the register write so an aborting load leaves Rd alone;
+       the engine re-runs this instruction through the interpreter, which
+       raises the data abort with the right FAR_EL1/ESR_EL1. */
+    if (mr(mem, addr, 8, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val);
+    return MEM_OK;
 }
 
-void stencil_ldr32(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldr32(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    uint64_t err = mr(mem, addr, 4, &val);
-    if (err == 0) {
-        REG_STORE(HOLE_RD_OFF, val & 0xFFFFFFFF);
-    }
+    if (mr(mem, addr, 4, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val & 0xFFFFFFFF);
+    return MEM_OK;
 }
 
-void stencil_ldr16(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldr16(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    uint64_t err = mr(mem, addr, 2, &val);
-    if (err == 0) {
-        REG_STORE(HOLE_RD_OFF, val & 0xFFFF);
-    }
+    if (mr(mem, addr, 2, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val & 0xFFFF);
+    return MEM_OK;
 }
 
-void stencil_ldr8(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldr8(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    uint64_t err = mr(mem, addr, 1, &val);
-    if (err == 0) {
-        REG_STORE(HOLE_RD_OFF, val & 0xFF);
-    }
+    if (mr(mem, addr, 1, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val & 0xFF);
+    return MEM_OK;
 }
 
-void stencil_ldrsw(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldrsw(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    uint64_t err = mr(mem, addr, 4, &val);
-    if (err == 0) {
-        /* Sign-extend from 32 bits */
-        int64_t sval = (int64_t)(int32_t)(uint32_t)val;
-        REG_STORE(HOLE_RD_OFF, (uint64_t)sval);
-    }
+    if (mr(mem, addr, 4, &val) != 0) return MEM_FAULT;
+    /* Sign-extend from 32 bits */
+    int64_t sval = (int64_t)(int32_t)(uint32_t)val;
+    REG_STORE(HOLE_RD_OFF, (uint64_t)sval);
+    return MEM_OK;
 }
 
-void stencil_ldrsh(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldrsh(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    uint64_t err = mr(mem, addr, 2, &val);
-    if (err == 0) {
-        int64_t sval = (int64_t)(int16_t)(uint16_t)val;
-        REG_STORE(HOLE_RD_OFF, (uint64_t)sval);
-    }
+    if (mr(mem, addr, 2, &val) != 0) return MEM_FAULT;
+    int64_t sval = (int64_t)(int16_t)(uint16_t)val;
+    REG_STORE(HOLE_RD_OFF, (uint64_t)sval);
+    return MEM_OK;
 }
 
-void stencil_ldrsb(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldrsb(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    uint64_t err = mr(mem, addr, 1, &val);
-    if (err == 0) {
-        int64_t sval = (int64_t)(int8_t)(uint8_t)val;
-        REG_STORE(HOLE_RD_OFF, (uint64_t)sval);
-    }
+    if (mr(mem, addr, 1, &val) != 0) return MEM_FAULT;
+    int64_t sval = (int64_t)(int8_t)(uint8_t)val;
+    REG_STORE(HOLE_RD_OFF, (uint64_t)sval);
+    return MEM_OK;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Stores (via helper function pointer)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-void stencil_str64(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_str64(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rt = REG_LOAD(HOLE_RT_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rt, 8);
+    return mw(mem, addr, rt, 8) != 0 ? MEM_FAULT : MEM_OK;
 }
 
-void stencil_str32(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_str32(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rt = REG_LOAD(HOLE_RT_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rt & 0xFFFFFFFF, 4);
+    return mw(mem, addr, rt & 0xFFFFFFFF, 4) != 0 ? MEM_FAULT : MEM_OK;
 }
 
-void stencil_str16(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_str16(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rt = REG_LOAD(HOLE_RT_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rt & 0xFFFF, 2);
+    return mw(mem, addr, rt & 0xFFFF, 2) != 0 ? MEM_FAULT : MEM_OK;
 }
 
-void stencil_str8(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_str8(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rt = REG_LOAD(HOLE_RT_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rt & 0xFF, 1);
+    return mw(mem, addr, rt & 0xFF, 1) != 0 ? MEM_FAULT : MEM_OK;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -672,44 +666,44 @@ void stencil_csneg(uint64_t* regs, uint8_t* mem) {
  * Unscaled loads/stores (LDUR/STUR)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-void stencil_ldur64(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldur64(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rn + (uint64_t)imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    if (mr(mem, addr, 8, &val) == 0) {
-        REG_STORE(HOLE_RD_OFF, val);
-    }
+    if (mr(mem, addr, 8, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val);
+    return MEM_OK;
 }
 
-void stencil_ldur32(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldur32(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rn + (uint64_t)imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t val;
-    if (mr(mem, addr, 4, &val) == 0) {
-        REG_STORE(HOLE_RD_OFF, val & 0xFFFFFFFF);
-    }
+    if (mr(mem, addr, 4, &val) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RD_OFF, val & 0xFFFFFFFF);
+    return MEM_OK;
 }
 
-void stencil_stur64(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_stur64(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rt = REG_LOAD(HOLE_RT_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rn + (uint64_t)imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rt, 8);
+    return mw(mem, addr, rt, 8) != 0 ? MEM_FAULT : MEM_OK;
 }
 
-void stencil_stur32(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_stur32(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rt = REG_LOAD(HOLE_RT_OFF);
     int64_t imm = (int64_t)(intptr_t)HOLE_IMM;
     uint64_t addr = rn + (uint64_t)imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rt & 0xFFFFFFFF, 4);
+    return mw(mem, addr, rt & 0xFFFFFFFF, 4) != 0 ? MEM_FAULT : MEM_OK;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -746,32 +740,33 @@ uint64_t stencil_svc(uint64_t* regs, uint8_t* mem) {
  * Load/Store Pair (LDP/STP) — via helper function pointers
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-void stencil_ldp64(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldp64(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t v1, v2;
-    if (mr(mem, addr, 8, &v1) == 0) {
-        REG_STORE(HOLE_RT_OFF, v1);
-        if (mr(mem, addr + 8, 8, &v2) == 0) {
-            REG_STORE(HOLE_RT2_OFF, v2);
-        }
-    }
+    /* Both halves are read before either register is written, so a fault on
+       the second word leaves Rt untouched -- the same all-or-nothing shape
+       the interpreter has in execute/ldst.rs. */
+    if (mr(mem, addr, 8, &v1) != 0) return MEM_FAULT;
+    if (mr(mem, addr + 8, 8, &v2) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RT_OFF, v1);
+    REG_STORE(HOLE_RT2_OFF, v2);
+    return MEM_OK;
 }
 
-void stencil_ldp32(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldp32(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t v1, v2;
-    if (mr(mem, addr, 4, &v1) == 0) {
-        REG_STORE(HOLE_RT_OFF, v1 & 0xFFFFFFFF);
-        if (mr(mem, addr + 4, 4, &v2) == 0) {
-            REG_STORE(HOLE_RT2_OFF, v2 & 0xFFFFFFFF);
-        }
-    }
+    if (mr(mem, addr, 4, &v1) != 0) return MEM_FAULT;
+    if (mr(mem, addr + 4, 4, &v2) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RT_OFF, v1 & 0xFFFFFFFF);
+    REG_STORE(HOLE_RT2_OFF, v2 & 0xFFFFFFFF);
+    return MEM_OK;
 }
 
 /* LDPSW — load pair of signed words. Each 32-bit word is sign-extended to
@@ -779,40 +774,43 @@ void stencil_ldp32(uint64_t* regs, uint8_t* mem) {
  * into Opcode::Ldp with sf=0 and records the signedness in `signed_load`, so
  * dispatching on sf alone silently picks the zero-extending template
  * (issue #678). */
-void stencil_ldpsw(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_ldpsw(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_read_fn mr = GET_MEM_READ(regs);
     uint64_t v1, v2;
-    if (mr(mem, addr, 4, &v1) == 0) {
-        REG_STORE(HOLE_RT_OFF, (uint64_t)(int64_t)(int32_t)(uint32_t)v1);
-        if (mr(mem, addr + 4, 4, &v2) == 0) {
-            REG_STORE(HOLE_RT2_OFF, (uint64_t)(int64_t)(int32_t)(uint32_t)v2);
-        }
-    }
+    if (mr(mem, addr, 4, &v1) != 0) return MEM_FAULT;
+    if (mr(mem, addr + 4, 4, &v2) != 0) return MEM_FAULT;
+    REG_STORE(HOLE_RT_OFF, (uint64_t)(int64_t)(int32_t)(uint32_t)v1);
+    REG_STORE(HOLE_RT2_OFF, (uint64_t)(int64_t)(int32_t)(uint32_t)v2);
+    return MEM_OK;
 }
 
-void stencil_stp64(uint64_t* regs, uint8_t* mem) {
+/* STP — a fault on the second word leaves the first already committed, which
+ * is what the interpreter does too. The engine replays the instruction, so a
+ * store pair that straddles a mapping boundary writes its first word twice;
+ * harmless for RAM, and the interpreter has the same exposure for MMIO. */
+uint64_t stencil_stp64(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rt1 = REG_LOAD(HOLE_RT_OFF);
     uint64_t rt2 = REG_LOAD(HOLE_RT2_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rt1, 8);
-    mw(mem, addr + 8, rt2, 8);
+    if (mw(mem, addr, rt1, 8) != 0) return MEM_FAULT;
+    return mw(mem, addr + 8, rt2, 8) != 0 ? MEM_FAULT : MEM_OK;
 }
 
-void stencil_stp32(uint64_t* regs, uint8_t* mem) {
+uint64_t stencil_stp32(uint64_t* regs, uint8_t* mem) {
     uint64_t rn = REG_LOAD(HOLE_RN_OFF);
     uint64_t rt1 = REG_LOAD(HOLE_RT_OFF);
     uint64_t rt2 = REG_LOAD(HOLE_RT2_OFF);
     uint64_t imm = (uint64_t)(uintptr_t)HOLE_IMM;
     uint64_t addr = rn + imm;
     mem_write_fn mw = GET_MEM_WRITE(regs);
-    mw(mem, addr, rt1 & 0xFFFFFFFF, 4);
-    mw(mem, addr + 4, rt2 & 0xFFFFFFFF, 4);
+    if (mw(mem, addr, rt1 & 0xFFFFFFFF, 4) != 0) return MEM_FAULT;
+    return mw(mem, addr + 4, rt2 & 0xFFFFFFFF, 4) != 0 ? MEM_FAULT : MEM_OK;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
