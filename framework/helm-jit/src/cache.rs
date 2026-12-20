@@ -146,6 +146,9 @@ impl JitCache {
         let touch = self.next_touch();
 
         if let Some(idx) = self.find_entry_index(pc) {
+            // The old block's code is about to be freed, so no chained jump
+            // may still point at it.
+            self.unlink_block(pc);
             self.entries[idx] = Some(CacheEntry {
                 guest_pc: pc,
                 block: Arc::new(block),
@@ -197,22 +200,27 @@ impl JitCache {
 
     /// Replace a cached block with a promoted version (e.g. dynasm).
     /// Preserves the execution count. Returns true if replaced.
+    ///
+    /// Callers chained to the old block are redirected to the new one.
     pub fn promote(&mut self, pc: u64, block: CompiledBlock, tier: JitTier) -> bool {
         let Some(idx) = self.find_entry_index(pc) else {
             return false;
         };
 
+        // Detach callers before the old block's code can be freed.
+        self.unlink_block(pc);
+
         let touch = self.next_touch();
-        if let Some(entry) = &mut self.entries[idx] {
-            let old_count = entry.exec_count;
-            entry.block = Arc::new(block);
-            entry.tier = tier;
-            entry.exec_count = old_count;
-            entry.last_touch = touch;
-            self.promotions += 1;
-            return true;
-        }
-        false
+        let Some(entry) = &mut self.entries[idx] else {
+            return false;
+        };
+        entry.block = Arc::new(block);
+        entry.tier = tier;
+        entry.last_touch = touch;
+        self.promotions += 1;
+
+        self.link_waiters(pc);
+        true
     }
 
     /// Number of blocks currently in the cache.
@@ -261,8 +269,10 @@ impl JitCache {
                 return;
             };
             match self.entries[idx].as_ref() {
-                Some(e) => e.block.entry as *const u8,
-                None => return,
+                // A chained-to block must count its own retired instructions,
+                // which only patchable (dynasm) blocks do on every exit.
+                Some(e) if e.block.executable_buffer().is_some() => e.block.entry as *const u8,
+                _ => return,
             }
         };
 
@@ -563,5 +573,77 @@ mod tests {
             "target block should no longer execute after unlink"
         );
         assert_eq!(regs[crate::regs::REG_PC], 0x1010);
+    }
+
+    /// Chain `cbnz x0, 0x1010` at 0x1000 into a block at 0x1010 that adds
+    /// `target_imm` to X2, then return the cache holding both.
+    fn cache_with_chained_pair(target_imm: i64) -> JitCache {
+        let source = compile_dynasm_block(0x1000, &[make_cbnz(0x1000, 0, 0x10)]).unwrap();
+        let target = compile_dynasm_block(0x1010, &[make_add_imm(0x1010, 2, 2, target_imm)]);
+        let mut cache = JitCache::new();
+        cache.insert(source);
+        cache.insert(target.unwrap());
+        cache.link_waiters(0x1010);
+        cache
+    }
+
+    /// Run the block at 0x1000 with X0=1 (branch taken) and return X2.
+    #[allow(unsafe_code)]
+    fn run_chained_pair(cache: &JitCache) -> u64 {
+        let source = cache.lookup(0x1000).unwrap();
+        let mut regs = [0u64; crate::regs::REG_COUNT];
+        regs[0] = 1;
+        let exit = unsafe { (source.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
+        assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK);
+        regs[2]
+    }
+
+    /// Promotion swaps the block out from under any caller already chained to
+    /// it. The callers' `jmp rel32` used to be left pointing at the old block,
+    /// whose mapping is freed with its last reference: tiered SE runs
+    /// segfaulted on the next chained jump. The old block is kept alive here so
+    /// that the stale jump is observable as a wrong result, not as a crash.
+    #[test]
+    fn promoting_a_block_redirects_callers_already_chained_to_it() {
+        let mut cache = cache_with_chained_pair(1);
+        assert_eq!(run_chained_pair(&cache), 1, "chained to the original block");
+
+        let _old = cache.lookup(0x1010).unwrap();
+        let promoted = compile_dynasm_block(0x1010, &[make_add_imm(0x1010, 2, 2, 100)]).unwrap();
+        assert!(cache.promote(0x1010, promoted, JitTier::Dynasm));
+
+        assert_eq!(run_chained_pair(&cache), 100, "must reach the new block");
+    }
+
+    /// Same hazard through the other replacement path: re-inserting a block for
+    /// a PC that is already cached.
+    #[test]
+    fn reinserting_a_block_unlinks_callers_chained_to_the_old_one() {
+        let mut cache = cache_with_chained_pair(1);
+
+        let _old = cache.lookup(0x1010).unwrap();
+        let replacement = compile_dynasm_block(0x1010, &[make_add_imm(0x1010, 2, 2, 100)]).unwrap();
+        cache.insert(replacement);
+        assert_eq!(run_chained_pair(&cache), 0, "must return to the dispatcher");
+
+        cache.link_waiters(0x1010);
+        assert_eq!(run_chained_pair(&cache), 100, "relinks to the new block");
+    }
+
+    /// A stencil terminator does not add to the retired count; it relies on the
+    /// dispatcher falling back to `insn_count` when the count is zero. Entered
+    /// through a chained jump the count is already non-zero, so the block's
+    /// instructions went missing: tiered SE runs reached the right final state
+    /// but retired 684692 instructions where the interpreter retires 688332.
+    #[test]
+    fn blocks_that_do_not_count_their_own_retirement_are_never_chain_targets() {
+        let source = compile_dynasm_block(0x1000, &[make_cbnz(0x1000, 0, 0x10)]).unwrap();
+        let mut cache = JitCache::new();
+        cache.insert(source);
+        cache.insert(make_test_block(0x1010)); // opaque, like a stencil block
+        cache.link_waiters(0x1010);
+
+        let source = cache.lookup(0x1000).unwrap();
+        assert!(source.patch_sites.iter().all(|site| !site.linked));
     }
 }
