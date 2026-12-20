@@ -263,91 +263,121 @@ fn decode_ldst_pair(raw: u32, i: &mut Instruction, v: u32) {
     }
 }
 
-/// AdvSIMD load/store multiple/single structures.
-/// Encoding: bit[29]=0, bit[26]=1 (V=1).
-///   bit[24]=0 in sub-group → multiple structures
-///   bit[24]=1 in sub-group → single structure (element)
+/// AdvSIMD load/store multiple/single structures (LD1-LD4, ST1-ST4, LDnR).
+///
+/// One `imm` layout serves every form (Issue #47):
+///   bits 3:0   lane index (single-structure only)
+///   bits 7:4   esize_log2 (0=B, 1=H, 2=S, 3=D)
+///   bits 11:8  selem, the structures per element (1..4)
+///   bits 15:12 rpt, the multiple-structure repeat count (1 for single forms)
+///   bit 16     multiple-structure form
+///   bit 17     post-index
+///   bit 18     replicate (LDnR)
+/// `sf` carries Q, `rd` is Rt, `rn` the base and `rm` the post-index register.
 fn decode_ldst_simd_struct(raw: u32, i: &mut Instruction) {
     let q = bit(raw, 30);
-    let l = bit(raw, 22); // 0 = store, 1 = load
-    let opcode3 = bits(raw, 15, 13);
-    let s = bit(raw, 12);
+    let l = bit(raw, 22) != 0; // 0 = store, 1 = load
+    let post_index = bit(raw, 23) != 0;
     let sz = bits(raw, 11, 10);
 
-    // bits[29:23] sub-group:
-    //   0011000 → multiple, no post-index   0011001 → multiple, post-index
-    //   0011010 → single,   no post-index   0011011 → single,   post-index
-    // so bit24 selects single- vs multiple-structure and bit23 selects
-    // post-indexing.
-    let is_single_elem = bit(raw, 24) != 0;
+    i.sf = q != 0;
+    i.rn = bits(raw, 9, 5);
+    i.rd = bits(raw, 4, 0);
+    i.rm = bits(raw, 20, 16);
 
-    if !is_single_elem {
-        // Multiple-structure form: `bits[15:12]` picks both the structure kind
-        // and, for LD1/ST1, how many consecutive registers are transferred.
-        // LD1/ST1 are plain contiguous transfers (no de-interleaving); the
-        // LD2/LD3/LD4 family does interleave and is not implemented, so it gets
-        // its own opcodes rather than masquerading as LD1.
-        let regs = match bits(raw, 15, 12) {
-            0b0111 => 1,
-            0b1010 => 2,
-            0b0110 => 3,
-            0b0010 => 4,
-            other => {
-                i.opcode = match (other, l != 0) {
-                    (0b1000, true) => Opcode::SimdLd2,
-                    (0b1000, false) => Opcode::SimdSt2,
-                    (0b0100, true) => Opcode::SimdLd3,
-                    (0b0100, false) => Opcode::SimdSt3,
-                    (0b0000, true) => Opcode::SimdLd4,
-                    (0b0000, false) => Opcode::SimdSt4,
-                    _ => Opcode::SimdOther,
-                };
-                return;
-            }
-        };
-        i.sf = q != 0;
-        i.rn = bits(raw, 9, 5);
-        i.rd = bits(raw, 4, 0);
-        i.rm = bits(raw, 20, 16);
-        // `imm` bit 16 marks the multiple-structure form (so the executor can
-        // tell it from the single-element encoding, which uses bits [11:4]),
-        // bit 17 marks post-indexing, and bits [11:8] carry the register count.
-        let post_index = bit(raw, 23) != 0;
-        i.imm = (1 << 16) | (i64::from(post_index) << 17) | ((regs as i64) << 8);
-        i.opcode = if l != 0 {
-            Opcode::SimdLd1
-        } else {
-            Opcode::SimdSt1
-        };
+    // Without post-index the Rm field must be zero.
+    if !post_index && i.rm != 0 {
+        i.opcode = Opcode::SimdOther;
         return;
     }
 
-    // Single-structure: determine element size and lane index.
-    // Encode in imm: (esize_log2 << 8) | (index << 4)
-    let (esize_log2, index) = match opcode3 {
-        0b000 => (0u32, (q << 3) | (s << 2) | sz),     // B
-        0b010 => (1, (q << 2) | (s << 1) | (sz >> 1)), // H
-        0b100 if s == 0 && (sz & 1) == 0 => (2, (q << 1) | (sz >> 1)), // S
-        0b100 if s == 0 && sz == 0b01 => (3, q),       // D
-        _ => {
-            // 3-register or unsupported → stub
-            i.opcode = if l != 0 {
-                Opcode::SimdLd1
-            } else {
-                Opcode::SimdSt1
-            };
+    let (esize_log2, selem, rpt, index, multiple, replicate);
+    if bit(raw, 24) == 0 {
+        // Multiple structures: bits[15:12] pick the structure kind and, for
+        // LD1/ST1, how many consecutive registers are transferred.
+        let (sel, r) = match bits(raw, 15, 12) {
+            0b0000 => (4, 1),
+            0b0010 => (1, 4),
+            0b0100 => (3, 1),
+            0b0110 => (1, 3),
+            0b0111 => (1, 1),
+            0b1000 => (2, 1),
+            0b1010 => (1, 2),
+            _ => {
+                i.opcode = Opcode::SimdOther;
+                return;
+            }
+        };
+        // 1D arrangement is reserved for LD2-LD4/ST2-ST4.
+        if sz == 0b11 && q == 0 && sel > 1 {
+            i.opcode = Opcode::SimdOther;
             return;
         }
-    };
-
-    i.sf = q != 0;
-    i.imm = ((esize_log2 as i64) << 8) | ((index as i64) << 4);
-    i.rn = bits(raw, 9, 5);
-    i.rd = bits(raw, 4, 0);
-    i.opcode = if l != 0 {
-        Opcode::SimdLd1
+        esize_log2 = sz;
+        selem = sel;
+        rpt = r;
+        index = 0;
+        multiple = true;
+        replicate = false;
     } else {
-        Opcode::SimdSt1
+        let opcode3 = bits(raw, 15, 13);
+        let s = bit(raw, 12);
+        selem = (((opcode3 & 1) << 1) | bit(raw, 21)) + 1;
+        rpt = 1;
+        multiple = false;
+        match opcode3 >> 1 {
+            0 => {
+                esize_log2 = 0;
+                index = (q << 3) | (s << 2) | sz;
+                replicate = false;
+            }
+            1 if sz & 1 == 0 => {
+                esize_log2 = 1;
+                index = (q << 2) | (s << 1) | (sz >> 1);
+                replicate = false;
+            }
+            2 if sz == 0b00 => {
+                esize_log2 = 2;
+                index = (q << 1) | s;
+                replicate = false;
+            }
+            2 if sz == 0b01 && s == 0 => {
+                esize_log2 = 3;
+                index = q;
+                replicate = false;
+            }
+            3 if l && s == 0 => {
+                esize_log2 = sz;
+                index = 0;
+                replicate = true;
+            }
+            _ => {
+                i.opcode = Opcode::SimdOther;
+                return;
+            }
+        }
+    }
+
+    i.imm = (index as i64)
+        | ((esize_log2 as i64) << 4)
+        | ((selem as i64) << 8)
+        | ((rpt as i64) << 12)
+        | (i64::from(multiple) << 16)
+        | (i64::from(post_index) << 17)
+        | (i64::from(replicate) << 18);
+    i.opcode = if replicate {
+        Opcode::SimdLd1r
+    } else {
+        match (l, selem) {
+            (true, 1) => Opcode::SimdLd1,
+            (true, 2) => Opcode::SimdLd2,
+            (true, 3) => Opcode::SimdLd3,
+            (true, _) => Opcode::SimdLd4,
+            (false, 1) => Opcode::SimdSt1,
+            (false, 2) => Opcode::SimdSt2,
+            (false, 3) => Opcode::SimdSt3,
+            (false, _) => Opcode::SimdSt4,
+        }
     };
 }
 

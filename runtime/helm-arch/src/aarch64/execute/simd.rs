@@ -68,6 +68,105 @@ fn expand_asimd_modified_imm(imm8: u32, cmode: u32, op: bool) -> u64 {
     dup32_to_64(imm)
 }
 
+/// AdvSIMD load/store structure (LD1-LD4, ST1-ST4, LDnR; multiple, lane and
+/// replicate forms). `insn.imm` layout is documented on `decode_ldst_simd_struct`.
+fn exec_simd_struct(
+    insn: &Instruction,
+    a: &mut Aarch64ArchState,
+    mem: &mut impl MemInterface,
+) -> Result<(), HartException> {
+    let imm = insn.imm;
+    let index = (imm & 0xF) as u32;
+    let esize_log2 = ((imm >> 4) & 0xF) as u32;
+    let selem = ((imm >> 8) & 0xF) as usize;
+    let rpt = ((imm >> 12) & 0xF) as usize;
+    let multiple = imm & (1 << 16) != 0;
+    let post_index = imm & (1 << 17) != 0;
+    let replicate = imm & (1 << 18) != 0;
+    let is_load = matches!(
+        insn.opcode,
+        Opcode::SimdLd1 | Opcode::SimdLd2 | Opcode::SimdLd3 | Opcode::SimdLd4 | Opcode::SimdLd1r
+    );
+    let ebytes = 1u64 << esize_log2;
+    let ebits = (ebytes * 8) as u32;
+    let emask: u128 = (1u128 << ebits) - 1;
+    let datasize: u64 = if insn.sf { 16 } else { 8 };
+    let rt = insn.rd as usize;
+    let base = a.read_xsp(insn.rn);
+
+    let load = |mem: &mut dyn MemInterface, addr: u64| -> Result<u128, HartException> {
+        mem.read(addr, ebytes as usize, AccessType::Load)
+            .map(u128::from)
+            .map_err(|_| HartException::LoadAccessFault { addr })
+    };
+
+    let transferred: u64 = if multiple {
+        let elements = datasize / ebytes;
+        let mut offs = 0u64;
+        if is_load && !insn.sf {
+            for r in 0..rpt {
+                for s in 0..selem {
+                    a.v[(rt + r + s) % 32] = 0;
+                }
+            }
+        }
+        for r in 0..rpt {
+            for e in 0..elements {
+                for s in 0..selem {
+                    let tt = (rt + r + s) % 32;
+                    let shift = (e * ebits as u64) as u32;
+                    let addr = base.wrapping_add(offs);
+                    if is_load {
+                        let val = load(mem, addr)?;
+                        a.v[tt] = (a.v[tt] & !(emask << shift)) | (val << shift);
+                    } else {
+                        let val = ((a.v[tt] >> shift) & emask) as u64;
+                        mem.write(addr, ebytes as usize, val, AccessType::Store)
+                            .map_err(|_| HartException::StoreAccessFault { addr })?;
+                    }
+                    offs += ebytes;
+                }
+            }
+        }
+        datasize * selem as u64 * rpt as u64
+    } else {
+        for s in 0..selem {
+            let tt = (rt + s) % 32;
+            let addr = base.wrapping_add(s as u64 * ebytes);
+            if replicate {
+                let val = load(mem, addr)?;
+                let mut v = 0u128;
+                for e in 0..(datasize / ebytes) {
+                    v |= val << (e * ebits as u64);
+                }
+                a.v[tt] = v;
+            } else {
+                let shift = index * ebits;
+                if is_load {
+                    let val = load(mem, addr)?;
+                    a.v[tt] = (a.v[tt] & !(emask << shift)) | (val << shift);
+                } else {
+                    let val = ((a.v[tt] >> shift) & emask) as u64;
+                    mem.write(addr, ebytes as usize, val, AccessType::Store)
+                        .map_err(|_| HartException::StoreAccessFault { addr })?;
+                }
+            }
+        }
+        selem as u64 * ebytes
+    };
+
+    if post_index {
+        // Rm == 31 means "immediate": the number of bytes transferred.
+        let step = if insn.rm == 31 {
+            transferred
+        } else {
+            a.read_x(insn.rm)
+        };
+        a.write_xsp(insn.rn, base.wrapping_add(step));
+    }
+    Ok(())
+}
+
 /// All-ones mask for a lane of `bits` bits (`bits` is always 8..=64 here).
 #[inline]
 fn lane_mask(bits: u32) -> u128 {
@@ -830,85 +929,8 @@ pub fn exec_simd(
         // so it is just `regs * datasize` bytes in register order. Optimised
         // libc string routines open with `ld1 {v.16b}, [x]`, so a stubbed
         // version here silently feeds them zeroes.
-        SimdLd1 | SimdSt1 if insn.imm & (1 << 16) != 0 => {
-            let regs = ((insn.imm >> 8) & 0xF) as usize;
-            let post_index = insn.imm & (1 << 17) != 0;
-            let bytes_per_reg: u64 = if insn.sf { 16 } else { 8 };
-            let base = a.read_xsp(insn.rn);
-            let is_load = matches!(insn.opcode, SimdLd1);
-
-            for r in 0..regs {
-                // Register numbers wrap at 32 (LD1 {V31.16B, V0.16B} is legal).
-                let vreg = (insn.rd as usize + r) % 32;
-                let addr = base.wrapping_add(r as u64 * bytes_per_reg);
-                for half in 0..(bytes_per_reg / 8) {
-                    let a8 = addr.wrapping_add(half * 8);
-                    if is_load {
-                        let val = mem
-                            .read(a8, 8, AccessType::Load)
-                            .map_err(|_| HartException::LoadAccessFault { addr: a8 })?;
-                        let shift = half * 64;
-                        let mask = !(0xFFFF_FFFF_FFFF_FFFFu128 << shift);
-                        a.v[vreg] = (a.v[vreg] & mask) | ((val as u128) << shift);
-                    } else {
-                        let val = (a.v[vreg] >> (half * 64)) as u64;
-                        mem.write(a8, 8, val, AccessType::Store)
-                            .map_err(|_| HartException::StoreAccessFault { addr: a8 })?;
-                    }
-                }
-                // Q=0 transfers only the low 8 bytes; the rest of the register
-                // is zeroed on a load.
-                if is_load && !insn.sf {
-                    a.v[vreg] &= (1u128 << 64) - 1;
-                }
-            }
-
-            if post_index {
-                // Rm == 31 means "immediate": the number of bytes transferred.
-                let step = if insn.rm == 31 {
-                    regs as u64 * bytes_per_reg
-                } else {
-                    a.read_x(insn.rm)
-                };
-                a.write_xsp(insn.rn, base.wrapping_add(step));
-            }
-        }
-        SimdLd1 => {
-            let esize_log2 = ((insn.imm >> 8) & 0xF) as u32;
-            let index = ((insn.imm >> 4) & 0xF) as u32;
-            let esize = 1u32 << esize_log2; // bytes: 1, 2, 4, or 8
-            let base = a.x[insn.rn as usize];
-            let val = mem
-                .read(base, esize as usize, AccessType::Load)
-                .map_err(|_| HartException::LoadAccessFault { addr: base })?;
-            // Insert element into the lane without disturbing other lanes.
-            let ebits = (esize * 8) as u32;
-            let shift = index * ebits;
-            let mask = if ebits >= 128 {
-                u128::MAX
-            } else {
-                ((1u128 << ebits) - 1) << shift
-            };
-            let old = a.v[insn.rd as usize];
-            a.v[insn.rd as usize] =
-                (old & !mask) | (((val as u128) & ((1u128 << ebits) - 1)) << shift);
-        }
-        SimdSt1 => {
-            let esize_log2 = ((insn.imm >> 8) & 0xF) as u32;
-            let index = ((insn.imm >> 4) & 0xF) as u32;
-            let esize = 1u32 << esize_log2;
-            let base = a.x[insn.rn as usize];
-            let ebits = (esize * 8) as u32;
-            let shift = index * ebits;
-            let elem_mask: u128 = if ebits >= 128 {
-                u128::MAX
-            } else {
-                (1u128 << ebits) - 1
-            };
-            let val = ((a.v[insn.rd as usize] >> shift) & elem_mask) as u64;
-            mem.write(base, esize as usize, val, AccessType::Store)
-                .map_err(|_| HartException::StoreAccessFault { addr: base })?;
-        }
+        SimdLd1 | SimdSt1 | SimdLd2 | SimdSt2 | SimdLd3 | SimdSt3 | SimdLd4 | SimdSt4
+        | SimdLd1r => exec_simd_struct(insn, a, mem)?,
 
         // ── Catch-all SIMD — silently skip unimplemented ─────────────────
         SimdOther | FcvtzsVec | FcvtzuVec | SimdMvni | SimdFmov | SimdAddv | SimdTbl | SimdTbx
@@ -916,8 +938,7 @@ pub fn exec_simd(
         | SimdSxtl | SimdUxtl | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdFadd | SimdFsub
         | SimdFmul | SimdFdiv | SimdFabs | SimdFneg | SimdFsqrt | SimdFcmeq | SimdFcmgt
         | SimdFcmge | SimdFcvtzs | SimdFcvtzu | SimdScvtf | SimdUcvtf | SimdFrintm | SimdFrintn
-        | SimdFrintp | SimdFrintz | SimdLd2 | SimdSt2 | SimdLd3 | SimdSt3 | SimdLd4 | SimdSt4
-        | SimdLd1r => {
+        | SimdFrintp | SimdFrintz => {
             return Err(HartException::IllegalInstruction {
                 pc: a.pc,
                 raw: insn.raw,
