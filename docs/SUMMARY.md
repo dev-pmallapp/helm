@@ -22,6 +22,7 @@
 - [AArch64 SE Real Guest Threads](plans/aarch64-se-real-guest-threads.md)
 - [Observability and Debug Roadmap](plans/helm-observability-debug-roadmap.md)
 - [JIT RMSB Phase 1/2](plans/jit-rmsb-phase1-phase2.md)
+- [JIT Throughput Phases 0-2](plans/jit-fs-throughput-phase0-2.md)
 - [L4Re EL2/EL3](plans/l4re-el2-el3.md)
 - [SMP Timing Model Analysis](plans/smp-timing-model-analysis.md)
 
