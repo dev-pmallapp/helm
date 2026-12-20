@@ -4,6 +4,17 @@ use helm_core::{ArchState, AttrRegistry, AttrValue};
 
 pub use crate::aarch64::exception::ExceptionEvent;
 
+/// Code whose cached translations an `IC` instruction invalidated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IcacheFlush {
+    /// `IC IVAU`: the code at this virtual address.
+    Va(u64),
+    /// `IC IALLU` or `IC IALLUIS`: all code.
+    All,
+}
+
+const EXCLUSIVE_RESERVATION_GRANULE: u64 = 16;
+
 /// AArch64 architectural register file.
 ///
 /// # Register conventions
@@ -157,6 +168,11 @@ pub struct Aarch64ArchState {
     /// architectural argument of `TLBI IPAS2E1{,IS}` after Xt[39:0] has
     /// been shifted left by 12 to recover a page-aligned IPA.
     pub tlb_flush_ipa: Option<(u16, u64)>,
+    /// Set by the `SYS` executor for `IC` instructions: the guest changed code
+    /// and cached translations of it must go. Taken by the engine after the
+    /// instruction. The interpreter re-reads every instruction word and does
+    /// not need it.
+    pub icache_flush: Option<IcacheFlush>,
 
     // ── Exception event capture ──────────────────────────────────────────────
     /// Most recently delivered synchronous/IRQ exception, queued by
@@ -297,6 +313,7 @@ impl Default for Aarch64ArchState {
             tlb_flush_asid: None,
             tlb_flush_vmid: None,
             tlb_flush_ipa: None,
+            icache_flush: None,
             pending_exception_event: None,
             exclusive_addr: None,
             exclusive_size: 0,
@@ -317,6 +334,39 @@ impl Default for Aarch64ArchState {
 }
 
 impl Aarch64ArchState {
+    /// Record an `IC` request without losing one the engine has not taken yet.
+    ///
+    /// The slot holds one request, so two different pages (or any mix with
+    /// `All`) widen to `All`; the same page keeps the pending address.
+    pub fn request_icache_flush(&mut self, new: IcacheFlush) {
+        self.icache_flush = Some(match (self.icache_flush, new) {
+            (None, new) => new,
+            (Some(IcacheFlush::Va(old)), IcacheFlush::Va(va)) if old >> 12 == va >> 12 => {
+                IcacheFlush::Va(old)
+            }
+            _ => IcacheFlush::All,
+        });
+    }
+
+    /// Drop the exclusive reservation if a store of `size` bytes at `addr`
+    /// overlaps its granule.
+    pub fn clear_exclusive_on_store(&mut self, addr: u64, size: usize) {
+        let Some(excl_addr) = self.exclusive_addr else {
+            return;
+        };
+        if self.exclusive_size == 0 {
+            return;
+        }
+
+        let store_end = addr.saturating_add(size as u64);
+        let granule_start = excl_addr & !(EXCLUSIVE_RESERVATION_GRANULE - 1);
+        let granule_end = granule_start + EXCLUSIVE_RESERVATION_GRANULE;
+        if addr < granule_end && granule_start < store_end {
+            self.exclusive_addr = None;
+            self.exclusive_size = 0;
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

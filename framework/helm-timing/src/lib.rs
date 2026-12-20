@@ -148,6 +148,12 @@ pub trait TimingModel: Send + 'static {
     /// Advance time by the cost of one instruction. Returns cycles consumed.
     fn on_insn(&mut self, info: &TimingInsnInfo) -> u64;
 
+    /// Advance time for `count` instructions that ran as compiled code, for
+    /// which no per-instruction information exists.
+    fn on_insns(&mut self, count: u64) {
+        self.advance_to(self.current_cycles().saturating_add(count));
+    }
+
     /// Notify the model of a completed memory access (L1/L2 outcome).
     fn on_mem_access(&mut self, access: &MemAccess);
 
@@ -221,6 +227,12 @@ impl TimingModel for VirtualTiming {
         self.exact_cycles += self.cycles_per_insn;
         self.current_cycles = self.exact_cycles.floor() as Tick;
         self.current_cycles.saturating_sub(before)
+    }
+
+    #[inline(always)]
+    fn on_insns(&mut self, count: u64) {
+        self.exact_cycles += count as f64 * self.cycles_per_insn;
+        self.current_cycles = self.exact_cycles.floor() as Tick;
     }
 
     #[inline(always)]
@@ -645,6 +657,27 @@ mod tests {
             src_reg_count: 0,
             dst_regs: [0; TIMING_MAX_DST_REGS],
             dst_reg_count: 0,
+        }
+    }
+
+    /// Compiled blocks report a retired count, not instructions; charging
+    /// them must cost what the same instructions cost one by one.
+    #[test]
+    fn virtual_timing_on_insns_matches_repeated_on_insn() {
+        for ipc in [1.0, 2.0] {
+            for n in [0u64, 1, 7, 100] {
+                let mut bulk = VirtualTiming::new(ipc);
+                let mut single = VirtualTiming::new(ipc);
+                bulk.on_insns(n);
+                for _ in 0..n {
+                    single.on_insn(&info(TimingInsnClass::IntAlu));
+                }
+                assert_eq!(
+                    bulk.current_cycles(),
+                    single.current_cycles(),
+                    "ipc {ipc}, n {n}"
+                );
+            }
         }
     }
 

@@ -16,7 +16,7 @@
 
 use dynasm::dynasm;
 use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
-use helm_arch::aarch64::insn::Instruction;
+use helm_arch::aarch64::insn::{Instruction, Opcode};
 
 use crate::backend::JitBackend;
 use crate::block::{CompiledBlock, EXIT_END_OF_BLOCK};
@@ -35,29 +35,109 @@ use pinned::{emit_pinned_epilogue, emit_pinned_prologue};
 /// Maximum number of guest instructions per compiled block.
 const MAX_BLOCK_INSNS: usize = 64;
 
+/// Reject reason for opcodes that only the interpreter implements fully in FS
+/// mode. See [`interpreter_only_in_fs`].
+pub const REJECT_FS_INTERPRETER_ONLY: &str = "fs-interpreter-only";
+
+/// Reject reason for instruction-cache maintenance (`IC`), in any mode.
+pub const REJECT_IC: &str = "icache-maintenance";
+
+/// Whether `insn` is `SYS` in an instruction-cache form: `IC IVAU`,
+/// `IC IALLU` or `IC IALLUIS`.
+///
+/// The block would otherwise run on, or chain into, code the guest has just
+/// invalidated; the engine must see the request before the next block starts.
+fn is_icache_maintenance(insn: &Instruction) -> bool {
+    if insn.opcode != Opcode::Sys {
+        return false;
+    }
+    let raw = insn.raw;
+    let op1 = (raw >> 16) & 7;
+    let crn = (raw >> 12) & 0xF;
+    let crm = (raw >> 8) & 0xF;
+    let op2 = (raw >> 5) & 7;
+    matches!(
+        (op1, crn, crm, op2),
+        (3, 7, 5, 1) | (0, 7, 5, 0) | (0, 7, 1, 0)
+    )
+}
+
+/// Whether FS mode must leave this opcode to the interpreter.
+///
+/// The emitters for these cover what SE mode needs. In FS mode the interpreter
+/// does more: GICv3 CPU-interface registers behind `MRS`/`MSR`, page walks for
+/// `AT`, faults and code invalidation for `DC ZVA` and `IC`, idle handling for
+/// `WFI`, exception routing for `SVC`/`HVC`/`SMC`/`ERET`/`BRK`, and the
+/// `CPTR_EL2` trap on every SIMD access.
+fn interpreter_only_in_fs(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::Svc
+            | Opcode::Hvc
+            | Opcode::Smc
+            | Opcode::Eret
+            | Opcode::Brk
+            | Opcode::Mrs
+            | Opcode::Msr
+            | Opcode::MsrImm
+            | Opcode::Sys
+            | Opcode::DcZva
+            | Opcode::Wfi
+            | Opcode::Wfe
+            | Opcode::SimdDup
+            | Opcode::StrSimd
+            | Opcode::StpSimd
+    )
+}
+
 /// Dynasm-rs JIT backend.
-pub struct DynasmBackend;
+#[derive(Default)]
+pub struct DynasmBackend {
+    /// Whether the engine runs in FS (System) mode.
+    fs_mode: bool,
+    /// Why the most recent `compile_block` refused the first instruction.
+    last_reject_reason: Option<&'static str>,
+}
 
 impl DynasmBackend {
     /// Create a new dynasm backend instance.
     pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for DynasmBackend {
-    fn default() -> Self {
-        Self::new()
+        Self::default()
     }
 }
 
 impl JitBackend for DynasmBackend {
     fn compile_block(&mut self, pc: u64, insns: &[Instruction]) -> Option<CompiledBlock> {
+        self.last_reject_reason = None;
+
+        let mut insns = insns;
+        let stop = insns.iter().position(|insn| {
+            is_icache_maintenance(insn) || (self.fs_mode && interpreter_only_in_fs(insn.opcode))
+        });
+        if let Some(stop) = stop {
+            if stop == 0 {
+                self.last_reject_reason = Some(if is_icache_maintenance(&insns[0]) {
+                    REJECT_IC
+                } else {
+                    REJECT_FS_INTERPRETER_ONLY
+                });
+                return None;
+            }
+            insns = &insns[..stop];
+        }
         compile_block(pc, insns)
     }
 
     fn name(&self) -> &str {
         "dynasm"
+    }
+
+    fn set_system_mode(&mut self, fs: bool) {
+        self.fs_mode = fs;
+    }
+
+    fn last_reject_reason(&self) -> Option<&'static str> {
+        self.last_reject_reason
     }
 }
 
@@ -198,6 +278,75 @@ mod tests {
         insn.imm = imm;
         insn.sf = true;
         insn
+    }
+
+    fn make_op(pc: u64, opcode: Opcode) -> Instruction {
+        let mut insn = make_nop(pc);
+        insn.opcode = opcode;
+        insn
+    }
+
+    /// The system-register emitters miss GICv3 registers, `AT` walks and WFI
+    /// idling, which only FS mode needs; compiling them there diverges from the
+    /// interpreter. SE mode must keep compiling them.
+    #[test]
+    fn system_opcodes_are_left_to_the_interpreter_in_fs_mode_only() {
+        for opcode in [Opcode::Mrs, Opcode::Wfi, Opcode::StpSimd] {
+            let mut backend = DynasmBackend::new();
+            let mut op = make_op(0x1004, opcode);
+            // A zeroed ftype means a 4-byte store, which the inline emitter
+            // refuses; ask for the Q-register form it supports.
+            op.ftype = 2;
+            let insns = [make_nop(0x1000), op];
+
+            let block = backend.compile_block(0x1000, &insns).unwrap();
+            assert_eq!(block.insn_count, 2, "{opcode:?} compiles in SE mode");
+
+            backend.set_system_mode(true);
+            let block = backend.compile_block(0x1000, &insns).unwrap();
+            assert_eq!(block.insn_count, 1, "block must end before {opcode:?}");
+            assert!(backend.compile_block(0x1004, &insns[1..]).is_none());
+            assert_eq!(
+                backend.last_reject_reason(),
+                Some(REJECT_FS_INTERPRETER_ONLY)
+            );
+        }
+    }
+
+    fn make_sys(pc: u64, op1: u32, crn: u32, crm: u32, op2: u32) -> Instruction {
+        let mut insn = make_op(pc, Opcode::Sys);
+        insn.raw = 0xD508_0000 | (op1 << 16) | (crn << 12) | (crm << 8) | (op2 << 5) | 1;
+        insn
+    }
+
+    /// An `IC` invalidates code the block may be about to run, or chain into.
+    /// SE mode skips the other system opcodes' guards, so the IC check must
+    /// not depend on the mode; cache-clean `DC` forms must keep compiling.
+    #[test]
+    fn instruction_cache_maintenance_ends_the_block_in_se_and_fs_mode() {
+        for (name, op1, crm, op2) in [
+            ("IC IVAU", 3, 5, 1),
+            ("IC IALLU", 0, 5, 0),
+            ("IC IALLUIS", 0, 1, 0),
+        ] {
+            for fs in [false, true] {
+                let mut backend = DynasmBackend::new();
+                backend.set_system_mode(fs);
+                let insns = [make_nop(0x1000), make_sys(0x1004, op1, 7, crm, op2)];
+                let block = backend.compile_block(0x1000, &insns).unwrap();
+                assert_eq!(block.insn_count, 1, "{name} (fs={fs}) must end the block");
+                assert!(backend.compile_block(0x1004, &insns[1..]).is_none());
+                assert_eq!(backend.last_reject_reason(), Some(REJECT_IC), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn data_cache_clean_still_compiles_in_se_mode() {
+        let mut backend = DynasmBackend::new();
+        let insns = [make_nop(0x1000), make_sys(0x1004, 3, 7, 11, 1)];
+        let block = backend.compile_block(0x1000, &insns).unwrap();
+        assert_eq!(block.insn_count, 2, "DC CVAU must compile in SE mode");
     }
 
     fn make_adr(pc: u64, rd: u32, imm: i64) -> Instruction {

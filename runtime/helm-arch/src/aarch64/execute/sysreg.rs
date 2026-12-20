@@ -1,7 +1,7 @@
 //! AArch64 execute — sysreg group.
 #![allow(unused_imports, unused_variables)]
 use super::helpers::*;
-use crate::aarch64::arch_state::Aarch64ArchState;
+use crate::aarch64::arch_state::{Aarch64ArchState, IcacheFlush};
 use crate::aarch64::exception;
 use crate::aarch64::insn::{Instruction, Opcode};
 use helm_core::{AccessType, HartException, MemFault, MemInterface};
@@ -191,7 +191,17 @@ pub fn exec_sysreg(
                 return Ok(pc_written);
             }
 
-            // IC IVAU / IALLU and related maintenance ops are no-ops.
+            // IC: report the change to whoever caches translated code.
+            match (op1, crn, crm, op2) {
+                (3, 7, 5, 1) => {
+                    let va = a.read_x(rt);
+                    a.request_icache_flush(IcacheFlush::Va(va));
+                }
+                (0, 7, 5, 0) | (0, 7, 1, 0) => a.request_icache_flush(IcacheFlush::All),
+                _ => {}
+            }
+
+            // DC and other maintenance ops are no-ops.
         }
 
         _ => return Err(illegal_instruction(insn)),

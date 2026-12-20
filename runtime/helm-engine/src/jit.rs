@@ -9,9 +9,9 @@ use helm_jit::block::{
 use helm_jit::runtime::{
     dispatch_trace, ensure_aarch64_jit_runtime_state, execute_cache_hit,
     plan_aarch64_trace_recording, prepare_aarch64_jit_dispatch_context, probe_block_cache,
-    record_aarch64_trace_candidate, resolve_aarch64_compile_miss, Aarch64JitBackendMode,
-    Aarch64JitBackendPolicy, Aarch64JitMemoryMode, BlockCacheProbe, CompileMissResolution,
-    JitRuntimeHost, TraceDispatch, TraceRecordPlan,
+    record_aarch64_trace_candidate, resolve_aarch64_compile_miss, resolve_rejected_start,
+    Aarch64JitBackendMode, Aarch64JitBackendPolicy, Aarch64JitMemoryMode, BlockCacheProbe,
+    CompileMissResolution, JitRuntimeHost, TraceDispatch, TraceRecordPlan,
 };
 use helm_jit::{block::EXIT_END_OF_BLOCK, regs};
 use helm_probe::probe;
@@ -215,10 +215,16 @@ impl<T: TimingModel> HelmEngine<T> {
             )
     }
 
+    /// Fill the helper slots of `flat_regs` and return the memory context
+    /// pointer compiled code passes to its load/store helpers.
+    ///
+    /// In FS mode the context is `*fs_mem`, which the caller keeps in a local
+    /// that outlives every block run with the returned pointer.
     fn build_aarch64_jit_dispatch_context(
         &mut self,
         flat_regs: &mut [u64; regs::REG_COUNT],
-    ) -> Option<helm_jit::runtime::Aarch64JitDispatchContext> {
+        fs_mem: &mut Option<crate::fs::JitFsMem>,
+    ) -> Option<*mut u8> {
         if self.active_mode() == ExecMode::System {
             let a64_ref = self.aarch64_state_for_current_context()?;
             let mmu_cfg = helm_arch::aarch64::mmu::MmuConfig::from_arch(a64_ref);
@@ -226,17 +232,24 @@ impl<T: TimingModel> HelmEngine<T> {
             flat_regs[regs::REG_JIT_ARCH_STATE] =
                 a64_ref as *const _ as *mut helm_arch::aarch64::Aarch64ArchState as u64;
             let active_fs_vcpu = self.active_fs_vcpu;
+            let probes = &self.probes as *const helm_probe::CpuProbes;
             let board = self
                 .session
                 .aarch64_mut()
                 .and_then(Aarch64Core::machine_mut)?;
             let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
+            let ctx = fs_mem.insert(crate::fs::JitFsMem {
+                board: board as *mut _,
+                vcpu_idx,
+                mmu_cfg,
+                probes,
+            });
             Some(prepare_aarch64_jit_dispatch_context(
                 flat_regs,
-                Aarch64JitMemoryMode::Fs {
-                    sys_mem: board.sys_mem.as_mut() as *mut _,
-                    tlb: &mut board.vcpus[vcpu_idx].fs.tlb as *mut _,
-                    mmu_cfg,
+                Aarch64JitMemoryMode::Host {
+                    mem_ptr: ctx as *mut crate::fs::JitFsMem as *mut u8,
+                    read_fn: crate::fs::jit_fs_mem_read,
+                    write_fn: crate::fs::jit_fs_mem_write,
                 },
             ))
         } else {
@@ -863,16 +876,19 @@ impl<T: TimingModel> HelmEngine<T> {
         let mut retired: u64 = 0;
         let mut budget_remaining = max_insns;
         let runtime_config = self.effective_jit_runtime_config();
+        // Memory context compiled FS code reaches through `mem_ptr`; it must
+        // outlive every block run in this loop.
+        let mut fs_mem: Option<crate::fs::JitFsMem> = None;
 
         while budget_remaining > 0 {
             // FS-mode helpers carry a snapshotted MMU/EL view, so rebuild the
             // helper context each dispatch iteration before executing compiled
             // code or re-entering after interpreter fallback.
-            let mut dispatch_ctx = match self.build_aarch64_jit_dispatch_context(&mut flat_regs) {
-                Some(ctx) => ctx,
+            let mem_ptr = match self.build_aarch64_jit_dispatch_context(&mut flat_regs, &mut fs_mem)
+            {
+                Some(ptr) => ptr,
                 None => return StopReason::Unsupported,
             };
-            let mem_ptr = dispatch_ctx.mem_ptr();
 
             // Propagate runtime-selected helper addresses to backends so
             // stencil-compiled blocks call the correct helpers (SE vs FS).
@@ -1252,6 +1268,30 @@ impl<T: TimingModel> HelmEngine<T> {
                 BlockCacheProbe::Miss => {
                     helm_probe::update_probe_insn_count(self.insns_retired.saturating_add(retired));
                     self.emit_jit_cache_event(pc, helm_probe::JitCacheOp::Miss, 0);
+                }
+                BlockCacheProbe::Rejected(rejected) => {
+                    // The first instruction was refused before: do not decode
+                    // and compile it again, interpret past it.
+                    match resolve_rejected_start(
+                        self,
+                        &mut flat_regs,
+                        &mut retired,
+                        budget_remaining,
+                        rejected.opcode.as_deref(),
+                        rejected.reason,
+                        runtime_config,
+                    ) {
+                        CompileMissResolution::Resume {
+                            budget_remaining: remaining,
+                        } => {
+                            budget_remaining = remaining;
+                            continue;
+                        }
+                        CompileMissResolution::Stop { stop } => return stop,
+                        CompileMissResolution::Cached { .. } => {
+                            unreachable!("a rejected start never produces a cached block")
+                        }
+                    }
                 }
             }
 

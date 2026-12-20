@@ -8,25 +8,6 @@ use helm_core::{AccessType, HartException, MemFault, MemInterface};
 #[allow(unused_imports)]
 use helm_diag::{sim_stub, sim_warn};
 
-const EXCLUSIVE_RESERVATION_GRANULE: u64 = 16;
-
-fn clear_exclusive_on_store(a: &mut Aarch64ArchState, addr: u64, size: usize) {
-    let Some(excl_addr) = a.exclusive_addr else {
-        return;
-    };
-    if a.exclusive_size == 0 {
-        return;
-    }
-
-    let store_end = addr.saturating_add(size as u64);
-    let granule_start = excl_addr & !(EXCLUSIVE_RESERVATION_GRANULE - 1);
-    let granule_end = granule_start + EXCLUSIVE_RESERVATION_GRANULE;
-    if addr < granule_end && granule_start < store_end {
-        a.exclusive_addr = None;
-        a.exclusive_size = 0;
-    }
-}
-
 fn write_mem(
     a: &mut Aarch64ArchState,
     mem: &mut impl MemInterface,
@@ -36,7 +17,7 @@ fn write_mem(
     ty: AccessType,
 ) -> Result<(), MemFault> {
     mem.write(addr, size, val, ty)?;
-    clear_exclusive_on_store(a, addr, size);
+    a.clear_exclusive_on_store(addr, size);
     Ok(())
 }
 

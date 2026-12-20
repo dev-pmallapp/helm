@@ -3,6 +3,7 @@
 #![allow(missing_docs)]
 
 use crate::block::CompiledBlock;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Total number of cache entries (must be a power-of-two multiple of `CACHE_WAYS`).
@@ -12,6 +13,12 @@ const CACHE_WAYS: usize = 2;
 /// Number of cache sets.
 const CACHE_SETS: usize = CACHE_SIZE / CACHE_WAYS;
 const CACHE_SET_MASK: u64 = (CACHE_SETS as u64) - 1;
+
+/// Entries in the direct-mapped table of rejected block starts.
+const REJECT_SIZE: usize = 1024;
+
+/// Guest page size that bounds a tagged block.
+const PAGE_SHIFT: u32 = 12;
 
 /// Execution count at which a stencil block is promoted to dynasm.
 pub const PROMOTE_THRESHOLD: u32 = 64;
@@ -25,10 +32,60 @@ pub enum JitTier {
     Dynasm,
 }
 
-/// Cached entry: stores the full guest PC for tag comparison.
+/// What identifies a cached block: where it runs and what it was compiled from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockKey {
+    /// Guest virtual PC of the first instruction.
+    pub pc: u64,
+    /// Guest physical page the block was read from, or [`BlockKey::UNTAGGED`]
+    /// when guest addresses are not translated.
+    pub page: u64,
+}
+
+impl BlockKey {
+    /// `page` value for code that runs without address translation (SE mode).
+    pub const UNTAGGED: u64 = u64::MAX;
+
+    /// Key for a block read from physical page number `page`. Such a block must
+    /// not extend past the end of that page.
+    pub const fn tagged(pc: u64, page: u64) -> Self {
+        Self { pc, page }
+    }
+
+    /// Whether the block at `self` may jump straight to the block at `target`.
+    ///
+    /// A chained jump skips the dispatcher, and with it the check that the
+    /// target PC still maps to the page it was compiled from. Staying on one
+    /// virtual page keeps the check already made for `self` valid.
+    fn may_chain_to(self, target: Self) -> bool {
+        self.page == target.page
+            && (self.page == Self::UNTAGGED || (self.pc ^ target.pc) >> PAGE_SHIFT == 0)
+    }
+}
+
+impl From<u64> for BlockKey {
+    fn from(pc: u64) -> Self {
+        Self {
+            pc,
+            page: Self::UNTAGGED,
+        }
+    }
+}
+
+/// A block start that no backend could compile.
+#[derive(Clone)]
+pub struct RejectedStart {
+    key: BlockKey,
+    /// Why the backend refused it, if it said.
+    pub reason: Option<&'static str>,
+    /// Name of the refused opcode, for the reject histogram.
+    pub opcode: Option<Box<str>>,
+}
+
+/// Cached entry: stores the full key for tag comparison.
 struct CacheEntry {
-    /// Full guest PC of the cached block.
-    guest_pc: u64,
+    /// PC and physical page of the cached block.
+    key: BlockKey,
     /// The compiled block (shared ownership so the cache can be cleared
     /// without invalidating in-flight block references).
     block: Arc<CompiledBlock>,
@@ -52,8 +109,8 @@ pub struct CacheLookup {
 
 /// A 4096-entry 2-way set-associative cache for compiled translation blocks.
 ///
-/// Keyed by `(pc >> 2) & (CACHE_SETS - 1)` (AArch64 instructions are 4-byte
-/// aligned). Each set keeps two candidate blocks and evicts the least-recently
+/// Indexed by the guest PC in instructions, mixed with the physical page for
+/// tagged blocks, so that processes sharing an address do not share a set. Each set keeps two candidate blocks and evicts the least-recently
 /// used entry only after both ways are occupied.
 ///
 /// Tracks execution counts per entry for tiered JIT promotion: stencil-compiled
@@ -69,6 +126,13 @@ pub struct JitCache {
     evictions: u64,
     /// Monotonic counter for LRU ordering.
     touch_clock: u64,
+    /// Number of cached blocks per tagged physical page, so that invalidating
+    /// a page without blocks costs one lookup.
+    page_blocks: HashMap<u64, usize>,
+    /// Direct-mapped memory of block starts that cannot be compiled, so that
+    /// the dispatcher does not decode and retry them on every visit. A stale
+    /// entry only costs speed: its instruction is interpreted.
+    rejects: Vec<Option<RejectedStart>>,
 }
 
 impl JitCache {
@@ -82,13 +146,26 @@ impl JitCache {
             promotions: 0,
             evictions: 0,
             touch_clock: 0,
+            page_blocks: HashMap::new(),
+            rejects: vec![None; REJECT_SIZE],
         }
     }
 
-    /// Compute the cache set index for a given guest PC.
+    /// Hash a key; the low bits select a set.
     #[inline]
-    fn set_index(pc: u64) -> usize {
-        ((pc >> 2) & CACHE_SET_MASK) as usize
+    fn hash(key: BlockKey) -> u64 {
+        let page = if key.page == BlockKey::UNTAGGED {
+            0
+        } else {
+            key.page
+        };
+        (key.pc >> 2) ^ page
+    }
+
+    /// Compute the cache set index for a given key.
+    #[inline]
+    fn set_index(key: BlockKey) -> usize {
+        (Self::hash(key) & CACHE_SET_MASK) as usize
     }
 
     #[inline]
@@ -103,25 +180,25 @@ impl JitCache {
         self.touch_clock
     }
 
-    fn find_entry_index(&self, pc: u64) -> Option<usize> {
-        let set_idx = Self::set_index(pc);
+    fn find_entry_index(&self, key: BlockKey) -> Option<usize> {
+        let set_idx = Self::set_index(key);
         self.entries[Self::set_range(set_idx)]
             .iter()
-            .position(|entry| entry.as_ref().is_some_and(|e| e.guest_pc == pc))
+            .position(|entry| entry.as_ref().is_some_and(|e| e.key == key))
             .map(|pos| set_idx * CACHE_WAYS + pos)
     }
 
-    /// Look up a compiled block by guest PC (immutable, no heat tracking).
-    pub fn lookup(&self, pc: u64) -> Option<Arc<CompiledBlock>> {
-        self.find_entry_index(pc)
+    /// Look up a compiled block (immutable, no heat tracking).
+    pub fn lookup(&self, key: impl Into<BlockKey>) -> Option<Arc<CompiledBlock>> {
+        self.find_entry_index(key.into())
             .and_then(|idx| self.entries[idx].as_ref().map(|e| Arc::clone(&e.block)))
     }
 
     /// Look up a compiled block and increment its execution count.
     ///
     /// Returns the block, updated execution count, and compilation tier.
-    pub fn lookup_hot(&mut self, pc: u64) -> Option<CacheLookup> {
-        let idx = self.find_entry_index(pc)?;
+    pub fn lookup_hot(&mut self, key: impl Into<BlockKey>) -> Option<CacheLookup> {
+        let idx = self.find_entry_index(key.into())?;
         let touch = self.next_touch();
         let entry = self.entries[idx].as_mut()?;
         entry.exec_count = entry.exec_count.saturating_add(1);
@@ -142,73 +219,129 @@ impl JitCache {
 
     /// Insert a compiled block with an explicit tier tag.
     pub fn insert_with_tier(&mut self, block: CompiledBlock, tier: JitTier) {
-        let pc = block.guest_pc;
-        let touch = self.next_touch();
+        self.insert_tagged(block, tier, BlockKey::UNTAGGED);
+    }
 
-        if let Some(idx) = self.find_entry_index(pc) {
-            // The old block's code is about to be freed, so no chained jump
-            // may still point at it.
-            self.unlink_block(pc);
-            self.entries[idx] = Some(CacheEntry {
-                guest_pc: pc,
-                block: Arc::new(block),
-                exec_count: 0,
-                tier,
-                last_touch: touch,
-            });
-            return;
-        }
+    /// Insert a block compiled from physical page number `page`.
+    pub fn insert_tagged(&mut self, block: CompiledBlock, tier: JitTier, page: u64) {
+        let key = BlockKey::tagged(block.guest_pc, page);
+        let set = Self::set_range(Self::set_index(key));
 
-        let set_idx = Self::set_index(pc);
-        let set_range = Self::set_range(set_idx);
-        if let Some(idx) = self.entries[set_range.clone()]
-            .iter()
-            .position(Option::is_none)
-            .map(|pos| set_range.start + pos)
-        {
-            self.count += 1;
-            self.entries[idx] = Some(CacheEntry {
-                guest_pc: pc,
-                block: Arc::new(block),
-                exec_count: 0,
-                tier,
-                last_touch: touch,
-            });
-            return;
-        }
+        let idx = self
+            .find_entry_index(key)
+            .or_else(|| set.clone().find(|&idx| self.entries[idx].is_none()))
+            .or_else(|| {
+                self.evictions += 1;
+                set.min_by_key(|&idx| self.entries[idx].as_ref().map(|e| e.last_touch))
+            })
+            .expect("a set has at least one way");
 
-        let victim_idx = self.entries[set_range.clone()]
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, entry)| entry.as_ref().map_or(u64::MAX, |e| e.last_touch))
-            .map(|(pos, _)| set_range.start + pos)
-            .expect("set must contain at least one victim");
+        self.remove(idx);
 
-        if let Some(victim_pc) = self.entries[victim_idx].as_ref().map(|e| e.guest_pc) {
-            self.unlink_block(victim_pc);
-            self.evictions += 1;
-        }
-
-        self.entries[victim_idx] = Some(CacheEntry {
-            guest_pc: pc,
+        let last_touch = self.next_touch();
+        self.entries[idx] = Some(CacheEntry {
+            key,
             block: Arc::new(block),
             exec_count: 0,
             tier,
-            last_touch: touch,
+            last_touch,
         });
+        self.count += 1;
+        if page != BlockKey::UNTAGGED {
+            *self.page_blocks.entry(page).or_insert(0) += 1;
+        }
+    }
+
+    /// Drop the block at `idx`, if any, first detaching every chained jump into
+    /// it: its code may be freed as soon as this returns.
+    fn remove(&mut self, idx: usize) {
+        let Some(key) = self.entries[idx].as_ref().map(|e| e.key) else {
+            return;
+        };
+        self.unlink_block(key);
+        self.entries[idx] = None;
+        self.count -= 1;
+        if let Some(blocks) = self.page_blocks.get_mut(&key.page) {
+            *blocks -= 1;
+            if *blocks == 0 {
+                self.page_blocks.remove(&key.page);
+            }
+        }
+    }
+
+    fn remove_matching(&mut self, matches: impl Fn(&CacheEntry) -> bool) -> usize {
+        let doomed: Vec<usize> = (0..self.entries.len())
+            .filter(|&idx| self.entries[idx].as_ref().is_some_and(&matches))
+            .collect();
+        for &idx in &doomed {
+            self.remove(idx);
+        }
+        doomed.len()
+    }
+
+    /// Drop every block compiled from physical page number `page`, because the
+    /// guest may have changed its contents. Returns how many were dropped.
+    pub fn invalidate_page(&mut self, page: u64) -> usize {
+        if !self.page_blocks.contains_key(&page) {
+            return 0;
+        }
+        self.remove_matching(|e| e.key.page == page)
+    }
+
+    /// Drop every untagged block that overlaps the guest address range.
+    /// Returns how many were dropped.
+    pub fn invalidate_range(&mut self, start: u64, len: u64) -> usize {
+        let end = start.saturating_add(len);
+        self.remove_matching(|e| {
+            let block_end = e.key.pc + u64::from(e.block.insn_count) * 4;
+            e.key.page == BlockKey::UNTAGGED && e.key.pc < end && start < block_end
+        })
+    }
+
+    /// Remember that no backend can compile a block starting at `key`.
+    pub fn note_rejected(
+        &mut self,
+        key: impl Into<BlockKey>,
+        reason: Option<&'static str>,
+        opcode: Option<Box<str>>,
+    ) {
+        let key = key.into();
+        self.rejects[Self::reject_index(key)] = Some(RejectedStart {
+            key,
+            reason,
+            opcode,
+        });
+    }
+
+    /// The remembered rejection of a block start, if there is one.
+    pub fn rejected(&self, key: impl Into<BlockKey>) -> Option<&RejectedStart> {
+        let key = key.into();
+        self.rejects[Self::reject_index(key)]
+            .as_ref()
+            .filter(|rejected| rejected.key == key)
+    }
+
+    fn reject_index(key: BlockKey) -> usize {
+        Self::hash(key) as usize % REJECT_SIZE
     }
 
     /// Replace a cached block with a promoted version (e.g. dynasm).
     /// Preserves the execution count. Returns true if replaced.
     ///
     /// Callers chained to the old block are redirected to the new one.
-    pub fn promote(&mut self, pc: u64, block: CompiledBlock, tier: JitTier) -> bool {
-        let Some(idx) = self.find_entry_index(pc) else {
+    pub fn promote(
+        &mut self,
+        key: impl Into<BlockKey>,
+        block: CompiledBlock,
+        tier: JitTier,
+    ) -> bool {
+        let key = key.into();
+        let Some(idx) = self.find_entry_index(key) else {
             return false;
         };
 
         // Detach callers before the old block's code can be freed.
-        self.unlink_block(pc);
+        self.unlink_block(key);
 
         let touch = self.next_touch();
         let Some(entry) = &mut self.entries[idx] else {
@@ -219,7 +352,7 @@ impl JitCache {
         entry.last_touch = touch;
         self.promotions += 1;
 
-        self.link_waiters(pc);
+        self.link_waiters(key);
         true
     }
 
@@ -250,22 +383,26 @@ impl JitCache {
         }
         self.count = 0;
         self.touch_clock = 0;
+        self.page_blocks.clear();
+        self.rejects.fill(None);
     }
 
     // ── Block chaining (Phase 2-B) ───────────────────────────────────────────
 
-    /// After inserting the block at `new_block_pc`, scan all cached blocks for
-    /// unlinked patch sites that target `new_block_pc` and patch them with
+    /// After inserting the block at `new_block`, scan all cached blocks for
+    /// unlinked patch sites that target `new_block` and patch them with
     /// `jmp rel32` pointing at the new block's entry.
     ///
     /// Called immediately after `insert` / `insert_with_tier` in `run_jit`.
     #[allow(unsafe_code)]
-    pub fn link_waiters(&mut self, new_block_pc: u64) {
+    pub fn link_waiters(&mut self, new_block: impl Into<BlockKey>) {
         use crate::arena::CodeArena;
+
+        let new_block = new_block.into();
 
         // Resolve the target entry pointer first.
         let target_rx: *const u8 = {
-            let Some(idx) = self.find_entry_index(new_block_pc) else {
+            let Some(idx) = self.find_entry_index(new_block) else {
                 return;
             };
             match self.entries[idx].as_ref() {
@@ -278,13 +415,16 @@ impl JitCache {
 
         // Patch all cached blocks that have an unlinked exit targeting new_block_pc.
         for entry in self.entries.iter_mut().flatten() {
+            if !entry.key.may_chain_to(new_block) {
+                continue;
+            }
             // Collect indices of patch sites that need linking.
             let sites_to_link: Vec<usize> = entry
                 .block
                 .patch_sites
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| !s.linked && s.target_pc == new_block_pc)
+                .filter(|(_, s)| !s.linked && s.target_pc == new_block.pc)
                 .map(|(i, _)| i)
                 .collect();
 
@@ -309,20 +449,24 @@ impl JitCache {
         }
     }
 
-    /// Unlink all blocks that have a `jmp rel32` pointing at `evicted_pc`.
+    /// Unlink all blocks that have a `jmp rel32` pointing at `evicted`.
     ///
     /// Called before evicting a block to restore `ret+nop×4` at all callers.
     #[allow(unsafe_code)]
-    pub fn unlink_block(&mut self, evicted_pc: u64) {
+    pub fn unlink_block(&mut self, evicted: impl Into<BlockKey>) {
         use crate::arena::CodeArena;
 
+        let evicted = evicted.into();
         for entry in self.entries.iter_mut().flatten() {
+            if !entry.key.may_chain_to(evicted) {
+                continue;
+            }
             let sites_to_unlink: Vec<usize> = entry
                 .block
                 .patch_sites
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| s.linked && s.target_pc == evicted_pc)
+                .filter(|(_, s)| s.linked && s.target_pc == evicted.pc)
                 .map(|(i, _)| i)
                 .collect();
 
@@ -645,5 +789,89 @@ mod tests {
 
         let source = cache.lookup(0x1000).unwrap();
         assert!(source.patch_sites.iter().all(|site| !site.linked));
+    }
+
+    /// Blocks used to be found by virtual PC alone, so a process could run the
+    /// translation of another process's code at the same address.
+    #[test]
+    fn same_pc_on_another_physical_page_is_a_different_block() {
+        let mut cache = JitCache::new();
+        let a = BlockKey::tagged(0x1000, 0x80);
+        let b = BlockKey::tagged(0x1000, 0x90);
+        cache.insert_tagged(make_test_block(0x1000), JitTier::Dynasm, a.page);
+
+        assert!(cache.lookup(a).is_some());
+        assert!(cache.lookup(b).is_none(), "other page must miss");
+
+        cache.insert_tagged(make_test_block(0x1000), JitTier::Dynasm, b.page);
+        assert!(cache.lookup(a).is_some(), "both mappings stay cached");
+        assert!(cache.lookup(b).is_some());
+    }
+
+    /// Nothing invalidated translations, so patched guest code kept running its
+    /// old version.
+    #[test]
+    fn invalidating_a_page_drops_its_blocks_and_no_others() {
+        let mut cache = JitCache::new();
+        for pc in [0x1000u64, 0x1040] {
+            cache.insert_tagged(make_test_block(pc), JitTier::Dynasm, 0x80);
+        }
+        cache.insert_tagged(make_test_block(0x2000), JitTier::Dynasm, 0x81);
+
+        assert_eq!(cache.invalidate_page(0x80), 2);
+        assert!(cache.lookup(BlockKey::tagged(0x1000, 0x80)).is_none());
+        assert!(cache.lookup(BlockKey::tagged(0x1040, 0x80)).is_none());
+        assert!(cache.lookup(BlockKey::tagged(0x2000, 0x81)).is_some());
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.invalidate_page(0x80), 0);
+    }
+
+    #[test]
+    fn invalidating_a_virtual_range_unlinks_callers_outside_it() {
+        let mut cache = cache_with_chained_pair(1);
+        let _old = cache.lookup(0x1010).unwrap();
+
+        assert_eq!(cache.invalidate_range(0x1010, 4), 1);
+        assert!(
+            cache.lookup(0x1000).is_some(),
+            "caller is outside the range"
+        );
+        assert_eq!(run_chained_pair(&cache), 0, "must return to the dispatcher");
+    }
+
+    /// The physical page is checked when a block is dispatched. A chained jump
+    /// skips that check, so it may only stay on the page already checked.
+    #[test]
+    fn tagged_blocks_chain_within_a_page_but_not_across_pages() {
+        let link = |source_pc: u64, target_pc: u64, target_page: u64| {
+            let insn = make_cbnz(source_pc, 0, target_pc as i64 - source_pc as i64);
+            let source = compile_dynasm_block(source_pc, &[insn]).unwrap();
+            let target = compile_dynasm_block(target_pc, &[make_add_imm(target_pc, 2, 2, 1)]);
+            let mut cache = JitCache::new();
+            cache.insert_tagged(source, JitTier::Dynasm, 0x80);
+            cache.insert_tagged(target.unwrap(), JitTier::Dynasm, target_page);
+            cache.link_waiters(BlockKey::tagged(target_pc, target_page));
+            let source = cache.lookup(BlockKey::tagged(source_pc, 0x80)).unwrap();
+            source.patch_sites.iter().any(|site| site.linked)
+        };
+        assert!(link(0x1000, 0x1010, 0x80), "same page");
+        assert!(!link(0x1000, 0x2010, 0x81), "next virtual page");
+        assert!(
+            !link(0x1000, 0x2010, 0x80),
+            "two mappings of one physical page"
+        );
+        assert!(!link(0x1000, 0x1010, 0x90), "same address, other mapping");
+    }
+
+    #[test]
+    fn rejected_start_is_remembered_per_mapping_until_flush() {
+        let mut cache = JitCache::new();
+        let key = BlockKey::tagged(0x1000, 0x80);
+        assert!(cache.rejected(key).is_none());
+        cache.note_rejected(key, None, None);
+        assert!(cache.rejected(key).is_some());
+        assert!(cache.rejected(BlockKey::tagged(0x1000, 0x90)).is_none());
+        cache.flush();
+        assert!(cache.rejected(key).is_none());
     }
 }

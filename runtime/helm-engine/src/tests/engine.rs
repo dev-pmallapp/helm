@@ -3035,3 +3035,258 @@ fn debug_connections_are_arch_agnostic_and_do_not_mutate_execution_selection() {
         .iter()
         .any(|(name, value)| name == "x0" && *value == 0x55aa));
 }
+
+// -- JIT FS memory path: compiled accesses must behave like interpreted ones ------
+
+/// Everything a test needs to compare a JIT run with an interpreter run.
+#[cfg(feature = "jit")]
+struct FsMmuRun {
+    engine: HelmEngine<VirtualTiming>,
+}
+
+#[cfg(feature = "jit")]
+impl FsMmuRun {
+    fn x(&self, n: u32) -> u64 {
+        self.engine
+            .session
+            .aarch64()
+            .and_then(|c| c.state_for_vcpu(0))
+            .expect("aarch64 system cpu state")
+            .read_x(n)
+    }
+
+    fn mem(&mut self, pa: u64) -> u64 {
+        let board = self
+            .engine
+            .session
+            .aarch64_mut()
+            .and_then(Aarch64Core::machine_mut)
+            .expect("system board");
+        board
+            .sys_mem
+            .read(pa, 8, AccessType::Load)
+            .expect("read guest memory")
+    }
+}
+
+/// Page-table layout shared by the FS memory tests: a 39-bit VA space whose
+/// first 2 MiB hangs off one L3 table. Returns the PA of the L3 entry for `va`.
+#[cfg(feature = "jit")]
+const FS_TEST_L3: u64 = 0x12000;
+
+#[cfg(feature = "jit")]
+fn fs_test_leaf(pa: u64) -> u64 {
+    // AF | valid | page; AP[2:1] = 0 is read/write at EL1.
+    (pa & !0xFFF) | (1 << 10) | 0x3
+}
+
+#[cfg(feature = "jit")]
+fn fs_test_map(sys_mem: &mut HelmAddressSpace, va: u64, pa: u64) {
+    sys_mem.ram.load_bytes(
+        FS_TEST_L3 + ((va >> 12) & 0x1FF) * 8,
+        &fs_test_leaf(pa).to_le_bytes(),
+    );
+}
+
+/// Build a one-vCPU FS machine with the MMU on, the code identity-mapped at
+/// 0x1000 and the test's own mappings installed by `setup`, then run `code`
+/// either as compiled code (`jit`) or through the interpreter.
+#[cfg(feature = "jit")]
+fn run_fs_mmu_guest(
+    jit: bool,
+    code: &[u32],
+    budget: u64,
+    setup: impl FnOnce(&mut HelmAddressSpace, &mut Aarch64ArchState),
+) -> FsMmuRun {
+    let mut sys_mem = HelmAddressSpace::new(FlatMem::new(0, 0x10_0000));
+    // L1 -> L2 -> L3 for VA 0..2 MiB.
+    sys_mem
+        .ram
+        .load_bytes(0x10000, &(0x11000u64 | 0x3).to_le_bytes());
+    sys_mem
+        .ram
+        .load_bytes(0x11000, &(FS_TEST_L3 | 0x3).to_le_bytes());
+    fs_test_map(&mut sys_mem, 0x1000, 0x1000);
+    // The L3 table itself, so a guest store can edit its own mapping.
+    fs_test_map(&mut sys_mem, FS_TEST_L3, FS_TEST_L3);
+    let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+    sys_mem.ram.load_bytes(0x1000, &bytes);
+
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::System,
+        VirtualTiming::new(1.0),
+        0,
+        0x10_0000,
+    );
+    if jit {
+        engine.set_jit(true);
+        // Hand a single instruction to the interpreter at a time, so that the
+        // instructions around an uncompilable one still run as compiled code.
+        engine.set_jit_runtime_config(JitRuntimeConfig {
+            interp_fallback_batch_insns: 1,
+            ..DEFAULT_RUNTIME_CONFIG
+        });
+    }
+    let mut a64_init = Aarch64ArchState::new();
+    setup(&mut sys_mem, &mut a64_init);
+    engine
+        .install_test_aarch64_system_board(sys_mem)
+        .expect("install system board");
+    {
+        let a64 = engine
+            .session
+            .aarch64_mut()
+            .and_then(Aarch64Core::state_mut)
+            .expect("aarch64 system cpu state");
+        for i in 0..31u32 {
+            a64.write_x(i, a64_init.read_x(i));
+        }
+        a64.current_el = 1;
+        a64.spsel = true;
+        a64.sp_el1 = 0x8000;
+        a64.sctlr_el1 = 1;
+        a64.tcr_el1 = 25 | (25 << 16);
+        a64.ttbr0_el1 = 0x10000;
+        a64.pc = 0x1000;
+    }
+    let stop = if jit {
+        engine.run_jit(budget)
+    } else {
+        engine.run(budget)
+    };
+    assert_eq!(stop, crate::StopReason::Quantum);
+    FsMmuRun { engine }
+}
+
+#[cfg(feature = "jit")]
+fn encode_ldr_x_uimm(imm12: u32, rn: u32, rt: u32) -> u32 {
+    0xF940_0000 | (imm12 << 10) | (rn << 5) | rt
+}
+
+/// With dynasm as the only backend the memory instructions under test must
+/// have been compiled, not interpreted through the fallback; only the
+/// `interpreted_insns` the test deliberately leaves uncompilable may fall back.
+#[cfg(feature = "jit")]
+fn assert_ran_as_compiled_code(run: &FsMmuRun, interpreted_insns: u64) {
+    let stats = run.engine.jit_perf_stats();
+    assert!(
+        stats.blocks_executed.get() >= 1,
+        "no compiled block ran; the test would only exercise the interpreter"
+    );
+    #[cfg(all(feature = "jit-dynasm", not(feature = "jit-stencil")))]
+    assert_eq!(
+        stats.fallback_count.get(),
+        interpreted_insns,
+        "a memory instruction fell back to the interpreter"
+    );
+}
+
+/// The old FS helper translated only the first address of an access, so an
+/// 8-byte store whose bytes straddle two pages wrote all of them into the
+/// frame of the first page and none into the second.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_store_across_a_page_boundary_reaches_both_frames() {
+    // Adjacent virtual pages, non-adjacent frames.
+    const VA: u64 = 0x20FFC;
+    let code = [
+        encode_str_x_uimm(0, 1, 0), // STR X0, [X1]
+        encode_ldr_x_uimm(0, 1, 2), // LDR X2, [X1]
+        encode_b(0),                // B .
+    ];
+    let setup = |m: &mut HelmAddressSpace, a: &mut Aarch64ArchState| {
+        fs_test_map(m, 0x20000, 0x30000);
+        fs_test_map(m, 0x21000, 0x50000);
+        a.write_x(0, 0x8877_6655_4433_2211);
+        a.write_x(1, VA);
+    };
+    let mut jit = run_fs_mmu_guest(true, &code, 30, setup);
+    assert_ran_as_compiled_code(&jit, 0);
+    assert_eq!(
+        jit.mem(0x30FFC) & 0xFFFF_FFFF,
+        0x4433_2211,
+        "low half, first frame"
+    );
+    assert_eq!(
+        jit.mem(0x50000) & 0xFFFF_FFFF,
+        0x8877_6655,
+        "high half, second frame"
+    );
+    assert_eq!(
+        jit.mem(0x31000),
+        0,
+        "the old helper spilled into the next physical page"
+    );
+    assert_eq!(
+        jit.x(2),
+        0x8877_6655_4433_2211,
+        "straddling load reads both frames"
+    );
+}
+
+/// A compiled store to a page-table page left the TLB holding the old
+/// translation, so the next load still read the old frame; the interpreter
+/// flushes the TLB on such a store.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_store_to_a_page_table_takes_effect_for_the_next_load() {
+    let entry_pa = FS_TEST_L3 + ((0x20000u64 >> 12) & 0x1FF) * 8;
+    let code = [
+        encode_ldr_x_uimm(0, 1, 2), // LDR X2, [X1]   (TLB now holds VA 0x20000)
+        encode_str_x_uimm(0, 4, 3), // STR X3, [X4]   (new leaf -> 0x50000)
+        encode_ldr_x_uimm(0, 1, 5), // LDR X5, [X1]
+        encode_b(0),                // B .
+    ];
+    let setup = |m: &mut HelmAddressSpace, a: &mut Aarch64ArchState| {
+        fs_test_map(m, 0x20000, 0x30000);
+        m.ram.load_bytes(0x30000, &0x1111u64.to_le_bytes());
+        m.ram.load_bytes(0x50000, &0x2222u64.to_le_bytes());
+        a.write_x(1, 0x20000);
+        a.write_x(3, fs_test_leaf(0x50000));
+        a.write_x(4, entry_pa);
+    };
+    let interp = run_fs_mmu_guest(false, &code, 30, setup);
+    assert_eq!(interp.x(2), 0x1111);
+    assert_eq!(interp.x(5), 0x2222, "interpreter sees the new frame");
+
+    let jit = run_fs_mmu_guest(true, &code, 30, setup);
+    assert_ran_as_compiled_code(&jit, 0);
+    assert_eq!(jit.x(2), 0x1111);
+    assert_eq!(jit.x(5), 0x2222, "compiled code must see the new frame too");
+}
+
+/// A compiled plain store did not drop the exclusive reservation, so the
+/// following STXR succeeded where the interpreter makes it fail.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_store_clears_the_exclusive_reservation_like_the_interpreter() {
+    let code = [
+        0xC85F_7C22,                // LDXR X2, [X1]
+        encode_str_x_uimm(0, 1, 3), // STR X3, [X1]
+        0xC804_7C25,                // STXR W4, X5, [X1]
+        encode_ldr_x_uimm(0, 1, 6), // LDR X6, [X1]
+        encode_b(0),                // B .
+    ];
+    let setup = |m: &mut HelmAddressSpace, a: &mut Aarch64ArchState| {
+        fs_test_map(m, 0x20000, 0x30000);
+        m.ram.load_bytes(0x30000, &0x1u64.to_le_bytes());
+        a.write_x(1, 0x20000);
+        // Same value as in memory: STXR's value check would pass, so only the
+        // cleared reservation can make it fail.
+        a.write_x(3, 0x1);
+        a.write_x(5, 0x99);
+    };
+    let interp = run_fs_mmu_guest(false, &code, 30, setup);
+    assert_eq!(
+        interp.x(4),
+        1,
+        "interpreter: STXR fails after a plain store"
+    );
+    assert_eq!(interp.x(6), 0x1, "the failed STXR must not store");
+
+    let jit = run_fs_mmu_guest(true, &code, 30, setup);
+    assert_ran_as_compiled_code(&jit, 2);
+    assert_eq!(jit.x(4), interp.x(4), "STXR status");
+    assert_eq!(jit.x(6), interp.x(6), "memory after STXR");
+}

@@ -9,15 +9,13 @@
 //! in this module takes it by shared reference (`stats: &JitPerfStats`).
 //! Hosts expose it via the [`JitRuntimeHost::jit_stats`] accessor.
 
-use helm_arch::aarch64::mmu::{MmuConfig, Tlb};
 use helm_arch::Aarch64Insn;
-use helm_memory::HelmAddressSpace;
 use helm_stats::JitPerfStats;
 
 use crate::backend::JitBackend;
 use crate::block::CompiledBlock;
-use crate::cache::{CacheLookup, JitCache, JitTier, PROMOTE_THRESHOLD};
-use crate::helpers::{self, JitFsContext, JitSeTlb};
+use crate::cache::{BlockKey, CacheLookup, JitCache, JitTier, RejectedStart, PROMOTE_THRESHOLD};
+use crate::helpers::{self, JitSeTlb};
 use crate::regs::{REG_JIT_MEM_READ, REG_JIT_MEM_WRITE, REG_JIT_SE_TLB, REG_PC};
 use crate::trace::compiler::{note_trace_compiled, note_trace_executed, EXIT_GUARD_BASE};
 use crate::trace::exit::handle_guard_exit_with_stats;
@@ -166,69 +164,49 @@ pub enum Aarch64JitMemoryMode<'a> {
         /// Backing storage for the SE-mode inline TLB register slot.
         se_tlb: &'a mut JitSeTlb,
     },
-    /// FS-mode RAM + MMIO access through a translated virtual-address context.
-    Fs {
-        /// Live system memory owner for the active board.
-        sys_mem: *mut HelmAddressSpace,
-        /// Software TLB shared with the active vCPU FS state.
-        tlb: *mut Tlb,
-        /// Snapshotted MMU configuration for this dispatch step.
-        mmu_cfg: MmuConfig,
-    },
-}
-
-/// Prepared AArch64 dispatch context for one compiled block or trace entry.
-pub enum Aarch64JitDispatchContext {
-    /// SE-mode dispatch carries a direct pointer to the flat RAM owner.
-    Se {
-        /// Opaque direct-memory pointer consumed by SE-mode JIT helpers.
+    /// Memory access through functions owned by the host, for FS mode.
+    ///
+    /// The host passes the same memory path its interpreter uses, so that a
+    /// compiled access cannot behave differently from an interpreted one.
+    Host {
+        /// Opaque pointer handed to both functions as their first argument.
         mem_ptr: *mut u8,
-    },
-    /// FS-mode dispatch owns the translated memory context for the current step.
-    Fs {
-        /// Owned FS translation/access context kept alive across compiled calls.
-        fs_ctx: JitFsContext,
+        /// Loads `size` bytes from a guest address.
+        read_fn: JitMemReadFn,
+        /// Stores `size` bytes to a guest address.
+        write_fn: JitMemWriteFn,
     },
 }
 
-impl Aarch64JitDispatchContext {
-    /// Opaque memory/context pointer to pass into compiled code.
-    pub fn mem_ptr(&mut self) -> *mut u8 {
-        match self {
-            Self::Se { mem_ptr } => *mem_ptr,
-            Self::Fs { fs_ctx } => std::ptr::from_mut::<JitFsContext>(fs_ctx).cast::<u8>(),
-        }
-    }
-}
+/// `fn(mem, guest_addr, size, out) -> fault`, where a non-zero result is a fault.
+pub type JitMemReadFn = extern "C" fn(*mut u8, u64, u32, *mut u64) -> u64;
+
+/// `fn(mem, guest_addr, value, size) -> fault`, where a non-zero result is a fault.
+pub type JitMemWriteFn = extern "C" fn(*mut u8, u64, u64, u32) -> u64;
 
 /// Populate the flat-register helper slots and return the opaque memory/context
 /// pointer for one AArch64 JIT dispatch step.
 pub fn prepare_aarch64_jit_dispatch_context(
     flat_regs: &mut [u64; crate::regs::REG_COUNT],
     memory_mode: Aarch64JitMemoryMode<'_>,
-) -> Aarch64JitDispatchContext {
+) -> *mut u8 {
     match memory_mode {
         Aarch64JitMemoryMode::Se { mem_ptr, se_tlb } => {
             flat_regs[REG_JIT_MEM_READ] = helpers::jit_mem_read as *const () as u64;
             flat_regs[REG_JIT_MEM_WRITE] = helpers::jit_mem_write as *const () as u64;
             flat_regs[REG_JIT_SE_TLB] = se_tlb.entries.as_ptr() as u64;
-            Aarch64JitDispatchContext::Se { mem_ptr }
+            mem_ptr
         }
-        Aarch64JitMemoryMode::Fs {
-            sys_mem,
-            tlb,
-            mmu_cfg,
+        Aarch64JitMemoryMode::Host {
+            mem_ptr,
+            read_fn,
+            write_fn,
         } => {
-            flat_regs[REG_JIT_MEM_READ] = helpers::jit_fs_mem_read as *const () as u64;
-            flat_regs[REG_JIT_MEM_WRITE] = helpers::jit_fs_mem_write as *const () as u64;
+            flat_regs[REG_JIT_MEM_READ] = read_fn as *const () as u64;
+            flat_regs[REG_JIT_MEM_WRITE] = write_fn as *const () as u64;
+            // No inline TLB: every access goes through the host.
             flat_regs[REG_JIT_SE_TLB] = 0;
-            Aarch64JitDispatchContext::Fs {
-                fs_ctx: JitFsContext {
-                    sys_mem,
-                    tlb,
-                    mmu_cfg,
-                },
-            }
+            mem_ptr
         }
     }
 }
@@ -239,6 +217,8 @@ pub enum BlockCacheProbe {
     Hit(CacheLookup),
     /// No compiled block exists for the requested guest PC.
     Miss,
+    /// The block cannot be compiled: its first instruction was refused before.
+    Rejected(RejectedStart),
 }
 
 /// Result of compiling a block after a cache miss.
@@ -407,13 +387,20 @@ pub trait JitRuntimeHost {
 }
 
 /// Probe the JIT block cache and update shared hit/miss counters.
-pub fn probe_block_cache(cache: &mut JitCache, stats: &JitPerfStats, pc: u64) -> BlockCacheProbe {
-    if let Some(hit) = cache.lookup_hot(pc) {
+pub fn probe_block_cache(
+    cache: &mut JitCache,
+    stats: &JitPerfStats,
+    key: impl Into<BlockKey>,
+) -> BlockCacheProbe {
+    let key = key.into();
+    if let Some(hit) = cache.lookup_hot(key) {
         stats.block_cache_hits.inc();
-        BlockCacheProbe::Hit(hit)
-    } else {
-        stats.block_cache_misses.inc();
-        BlockCacheProbe::Miss
+        return BlockCacheProbe::Hit(hit);
+    }
+    stats.block_cache_misses.inc();
+    match cache.rejected(key) {
+        Some(rejected) => BlockCacheProbe::Rejected(rejected.clone()),
+        None => BlockCacheProbe::Miss,
     }
 }
 
@@ -546,16 +533,17 @@ pub fn compile_block_on_miss<B: JitBackend + ?Sized>(
     stats: &JitPerfStats,
     backend: &mut B,
     tier: JitTier,
-    pc: u64,
+    key: impl Into<BlockKey>,
     insns: &[Aarch64Insn],
 ) -> CompileOnMiss {
-    match backend.compile_block(pc, insns) {
+    let key = key.into();
+    match backend.compile_block(key.pc, insns) {
         Some(block) => {
             let insn_count = block.insn_count;
             stats.blocks_compiled.inc();
             stats.compiled_guest_insns.add(u64::from(insn_count));
-            cache.insert_with_tier(block, tier);
-            cache.link_waiters(pc);
+            cache.insert_tagged(block, tier, key.page);
+            cache.link_waiters(key);
             CompileOnMiss::Cached { insn_count }
         }
         None => CompileOnMiss::UnsupportedStart {
@@ -657,7 +645,7 @@ pub unsafe fn maybe_promote_and_execute<B: JitBackend + ?Sized>(
                 budget_remaining,
             ),
         },
-        BlockCacheProbe::Miss => PromotionResolution::NotPromoted,
+        BlockCacheProbe::Miss | BlockCacheProbe::Rejected(_) => PromotionResolution::NotPromoted,
     }
 }
 
@@ -715,7 +703,7 @@ pub fn handle_unsupported_start_fallback<H: JitRuntimeHost>(
     flat_regs: &mut [u64],
     retired: &mut u64,
     budget_remaining: u64,
-    unsupported_opcode: Option<String>,
+    unsupported_opcode: Option<&str>,
     reject_reason: Option<&'static str>,
     config: JitRuntimeConfig,
 ) -> InterpreterFallback<H::StopReason> {
@@ -724,16 +712,19 @@ pub fn handle_unsupported_start_fallback<H: JitRuntimeHost>(
 
     let fallback_reason = reject_reason.or(Some("unsupported-start"));
 
-    {
+    // The labels below allocate, and this runs for every interpreted
+    // instruction of a hot guest loop. Skip them when nothing records them.
+    let stats_live = std::mem::size_of::<helm_stats::LabelCounter>() != 0;
+    if stats_live {
         let stats = host.jit_stats();
         stats.fallback_count.inc();
         stats.unsupported_block_starts.inc();
-        if let Some(opcode) = unsupported_opcode.as_ref() {
-            stats.unsupported_opcodes.bump_dynamic(opcode.clone());
+        if let Some(opcode) = unsupported_opcode {
+            stats.unsupported_opcodes.bump_dynamic(opcode);
         }
         // Cross-tab: which opcodes dominate each reject reason.
         // Skip when neither dimension is known (no signal to record).
-        let breakdown_key = match (reject_reason, unsupported_opcode.as_ref()) {
+        let breakdown_key = match (reject_reason, unsupported_opcode) {
             (Some(r), Some(op)) => Some(format!("{r}:{op}")),
             (Some(r), None) => Some(format!("{r}:<unknown>")),
             (None, Some(op)) => Some(format!("<unknown>:{op}")),
@@ -799,7 +790,7 @@ pub fn resolve_aarch64_compile_miss<H: JitRuntimeHost, B: JitBackend + ?Sized>(
     cache: &mut JitCache,
     backend: Option<&mut B>,
     fallback_backend: Option<&mut B>,
-    pc: u64,
+    key: impl Into<BlockKey>,
     decoded_insns: &[Aarch64Insn],
     flat_regs: &mut [u64],
     retired: &mut u64,
@@ -807,6 +798,7 @@ pub fn resolve_aarch64_compile_miss<H: JitRuntimeHost, B: JitBackend + ?Sized>(
     unsupported_opcode: Option<String>,
     config: JitRuntimeConfig,
 ) -> CompileMissResolution<H::StopReason> {
+    let key = key.into();
     if decoded_insns.is_empty() {
         return CompileMissResolution::Stop {
             stop: handoff_to_interpreter(host, flat_regs, retired, budget_remaining),
@@ -829,7 +821,7 @@ pub fn resolve_aarch64_compile_miss<H: JitRuntimeHost, B: JitBackend + ?Sized>(
         host.jit_stats(),
         backend,
         primary_tier,
-        pc,
+        key,
         decoded_insns,
     ) {
         CompileOnMiss::Cached { insn_count } => CompileMissResolution::Cached { insn_count },
@@ -844,33 +836,51 @@ pub fn resolve_aarch64_compile_miss<H: JitRuntimeHost, B: JitBackend + ?Sized>(
                     host.jit_stats(),
                     fallback_backend,
                     fallback_tier,
-                    pc,
+                    key,
                     decoded_insns,
                 ) {
                     return CompileMissResolution::Cached { insn_count };
                 }
             }
 
-            match handle_unsupported_start_fallback(
+            let opcode = unsupported_opcode.map(String::into_boxed_str);
+            cache.note_rejected(key, reason, opcode.clone());
+            resolve_rejected_start(
                 host,
                 flat_regs,
                 retired,
                 budget_remaining,
-                unsupported_opcode,
+                opcode.as_deref(),
                 reason,
                 config,
-            ) {
-                InterpreterFallback::Resume {
-                    consumed: _consumed,
-                    budget_remaining,
-                } => CompileMissResolution::Resume { budget_remaining },
-                InterpreterFallback::Stop {
-                    stop,
-                    consumed: _consumed,
-                    budget_remaining: _remaining,
-                } => CompileMissResolution::Stop { stop },
-            }
+            )
         }
+    }
+}
+
+/// Interpret past a block start that no backend can compile.
+pub fn resolve_rejected_start<H: JitRuntimeHost>(
+    host: &mut H,
+    flat_regs: &mut [u64],
+    retired: &mut u64,
+    budget_remaining: u64,
+    opcode: Option<&str>,
+    reason: Option<&'static str>,
+    config: JitRuntimeConfig,
+) -> CompileMissResolution<H::StopReason> {
+    match handle_unsupported_start_fallback(
+        host,
+        flat_regs,
+        retired,
+        budget_remaining,
+        opcode,
+        reason,
+        config,
+    ) {
+        InterpreterFallback::Resume {
+            budget_remaining, ..
+        } => CompileMissResolution::Resume { budget_remaining },
+        InterpreterFallback::Stop { stop, .. } => CompileMissResolution::Stop { stop },
     }
 }
 
@@ -907,9 +917,8 @@ mod tests {
     use crate::trace::compiler::{CompiledTrace, GuardExit};
     use crate::trace::exit::TraceCache;
     use crate::trace::recorder::TraceRecorder;
-    use helm_arch::aarch64::arch_state::Aarch64ArchState;
     use helm_arch::aarch64::insn::{Instruction, Opcode};
-    use helm_memory::{FlatMem, HelmAddressSpace};
+    use helm_memory::FlatMem;
 
     /// Assert a `PerfCounter` value — no-op without `stats` feature because
     /// `PerfCounter::get()` always returns 0 in noop mode.
@@ -990,9 +999,7 @@ mod tests {
             },
         );
 
-        let mut ctx = ctx;
-        assert_eq!(ctx.mem_ptr(), (&mut mem as *mut FlatMem).cast::<u8>());
-        assert!(matches!(ctx, Aarch64JitDispatchContext::Se { .. }));
+        assert_eq!(ctx, (&mut mem as *mut FlatMem).cast::<u8>());
         assert_eq!(
             flat_regs[REG_JIT_MEM_READ],
             helpers::jit_mem_read as *const () as u64
@@ -1005,43 +1012,30 @@ mod tests {
     }
 
     #[test]
-    fn prepare_aarch64_dispatch_context_builds_fs_context() {
+    fn prepare_aarch64_dispatch_context_routes_fs_memory_to_the_host() {
+        extern "C" fn read(_: *mut u8, _: u64, _: u32, _: *mut u64) -> u64 {
+            0
+        }
+        extern "C" fn write(_: *mut u8, _: u64, _: u64, _: u32) -> u64 {
+            0
+        }
         let mut flat_regs = [u64::MAX; crate::regs::REG_COUNT];
-        let mut sys_mem = HelmAddressSpace::new(FlatMem::new(0, 0x1000));
-        let mut tlb = Tlb::new();
-        let mmu_cfg = MmuConfig::from_arch(&Aarch64ArchState::new());
-        let sys_mem_ptr = &mut sys_mem as *mut HelmAddressSpace;
-        let tlb_ptr = &mut tlb as *mut Tlb;
+        let mut host_mem = 0u8;
+        let mem_ptr = std::ptr::from_mut(&mut host_mem);
 
         let ctx = prepare_aarch64_jit_dispatch_context(
             &mut flat_regs,
-            Aarch64JitMemoryMode::Fs {
-                sys_mem: sys_mem_ptr,
-                tlb: tlb_ptr,
-                mmu_cfg,
+            Aarch64JitMemoryMode::Host {
+                mem_ptr,
+                read_fn: read,
+                write_fn: write,
             },
         );
 
-        let mut ctx = ctx;
-        let expected_ptr = match &ctx {
-            Aarch64JitDispatchContext::Fs { fs_ctx } => {
-                assert_eq!(fs_ctx.sys_mem, sys_mem_ptr);
-                assert_eq!(fs_ctx.tlb, tlb_ptr);
-                assert_eq!(fs_ctx.mmu_cfg.current_el, mmu_cfg.current_el);
-                (fs_ctx as *const JitFsContext).cast_mut().cast()
-            }
-            Aarch64JitDispatchContext::Se { .. } => panic!("expected fs context"),
-        };
-        assert_eq!(ctx.mem_ptr(), expected_ptr);
-        assert_eq!(
-            flat_regs[REG_JIT_MEM_READ],
-            helpers::jit_fs_mem_read as *const () as u64
-        );
-        assert_eq!(
-            flat_regs[REG_JIT_MEM_WRITE],
-            helpers::jit_fs_mem_write as *const () as u64
-        );
-        assert_eq!(flat_regs[REG_JIT_SE_TLB], 0);
+        assert_eq!(ctx, mem_ptr);
+        assert_eq!(flat_regs[REG_JIT_MEM_READ], read as *const () as u64);
+        assert_eq!(flat_regs[REG_JIT_MEM_WRITE], write as *const () as u64);
+        assert_eq!(flat_regs[REG_JIT_SE_TLB], 0, "no inline TLB in FS mode");
     }
 
     #[cfg(feature = "backend-dynasm")]
@@ -1280,13 +1274,15 @@ mod tests {
                 assert_eq!(hit.block.guest_pc, 0x1000);
                 assert_eq!(hit.exec_count, 1);
             }
-            BlockCacheProbe::Miss => panic!("expected cache hit"),
+            BlockCacheProbe::Miss | BlockCacheProbe::Rejected(_) => panic!("expected cache hit"),
         }
         assert_eq!(stats.block_cache_hits.get(), 1);
         assert_eq!(stats.block_cache_misses.get(), 0);
 
         match probe_block_cache(&mut cache, &stats, 0x2000) {
-            BlockCacheProbe::Hit(_) => panic!("expected cache miss"),
+            BlockCacheProbe::Hit(_) | BlockCacheProbe::Rejected(_) => {
+                panic!("expected cache miss")
+            }
             BlockCacheProbe::Miss => {}
         }
         assert_eq!(stats.block_cache_hits.get(), 1);
@@ -1618,7 +1614,7 @@ mod tests {
             &mut flat_regs,
             &mut retired,
             32,
-            Some("Adrp".to_string()),
+            Some("Adrp"),
             None,
             JitRuntimeConfig {
                 interp_fallback_batch_insns: 16,
@@ -1848,6 +1844,64 @@ mod tests {
         assert_eq!(host.stats.unsupported_opcodes.value("Adrp"), Some(1));
     }
 
+    /// A refused block start must be remembered: the second probe reports
+    /// `Rejected` with the same reason and opcode, so the dispatcher does not
+    /// decode and retry the same start on every visit.
+    #[test]
+    fn probe_reports_a_refused_block_start_as_rejected_with_its_reason() {
+        struct RefusingBackend;
+        impl JitBackend for RefusingBackend {
+            fn compile_block(&mut self, _pc: u64, _insns: &[Aarch64Insn]) -> Option<CompiledBlock> {
+                None
+            }
+            fn name(&self) -> &str {
+                "refusing"
+            }
+            fn last_reject_reason(&self) -> Option<&'static str> {
+                Some("test-reason")
+            }
+        }
+
+        let mut host = MockHost {
+            stats: JitPerfStats::default(),
+            retired: 0,
+            batch_result: Stop::Quantum,
+            batch_consumed: 1,
+            last_batch_limit: None,
+            prepare_calls: 0,
+            restore_calls: 0,
+            restore_result: Ok(()),
+        };
+        let mut cache = JitCache::new();
+        let mut backend = RefusingBackend;
+        let mut flat_regs = [0u64; 4];
+        let mut retired = 0;
+        let insns = [Aarch64Insn::zeroed()];
+
+        let _ = resolve_aarch64_compile_miss(
+            &mut host,
+            &mut cache,
+            Some(&mut backend),
+            None,
+            0x8000,
+            &insns,
+            &mut flat_regs,
+            &mut retired,
+            16,
+            Some("Sys".to_string()),
+            JitRuntimeConfig::default(),
+        );
+
+        let stats = JitPerfStats::default();
+        match probe_block_cache(&mut cache, &stats, 0x8000) {
+            BlockCacheProbe::Rejected(rejected) => {
+                assert_eq!(rejected.reason, Some("test-reason"));
+                assert_eq!(rejected.opcode.as_deref(), Some("Sys"));
+            }
+            BlockCacheProbe::Hit(_) | BlockCacheProbe::Miss => panic!("expected rejected start"),
+        }
+    }
+
     #[test]
     fn resolve_compile_miss_uses_fallback_backend_before_interpreter() {
         let mut host = MockHost {
@@ -1976,7 +2030,7 @@ mod tests {
         let stats = JitPerfStats::default();
         let hit = match probe_block_cache(&mut cache, &stats, 0x6000) {
             BlockCacheProbe::Hit(hit) => hit,
-            BlockCacheProbe::Miss => panic!("expected cache hit"),
+            BlockCacheProbe::Miss | BlockCacheProbe::Rejected(_) => panic!("expected cache hit"),
         };
         let mut flat_regs = [0u64; 8];
         let mut retired = 1;
@@ -2016,7 +2070,7 @@ mod tests {
         let stats = JitPerfStats::default();
         let hit = match probe_block_cache(&mut cache, &stats, 0x7000) {
             BlockCacheProbe::Hit(hit) => hit,
-            BlockCacheProbe::Miss => panic!("expected cache hit"),
+            BlockCacheProbe::Miss | BlockCacheProbe::Rejected(_) => panic!("expected cache hit"),
         };
         let mut backend = MockBackend {
             result: Some(make_test_block(0x7000, 5)),

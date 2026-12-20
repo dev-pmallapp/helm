@@ -17,10 +17,7 @@ use helm_engine::platform::arm_virt::ArmVirtGicVersion;
 use helm_engine::{ExecMode, HelmEngine, Isa, StopReason};
 use helm_timing::VirtualTiming;
 
-const SE_ELF: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/guest/workload_se.elf"
-);
+const SE_ELF: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/guest/workload_se.elf");
 const FS_IMAGE: &[u8] = include_bytes!("../tests/guest/workload_fs.bin");
 const FS_ENTRY: u64 = 0x4020_0000;
 const MEM_MIB: usize = 64;
@@ -51,12 +48,7 @@ fn fs_engine() -> HelmEngine<VirtualTiming> {
         MEM_MIB << 20,
     );
     engine
-        .install_arm_virt_board(
-            MEM_MIB,
-            1,
-            ArmVirtGicVersion::V2,
-            Box::new(NullCharBackend),
-        )
+        .install_arm_virt_board(MEM_MIB, 1, ArmVirtGicVersion::V2, Box::new(NullCharBackend))
         .expect("install board");
     engine
         .with_system_memory_mut(|mem| mem.ram.load_bytes(FS_ENTRY, FS_IMAGE))

@@ -567,7 +567,7 @@ pub struct TranslatingMem<'a> {
     decode_cache: &'a mut Aarch64DecodeCache,
     page_table_tracker: &'a mut PageTableTracker,
     mmu_probes: Option<&'a CpuProbes>,
-    pci_msi: Option<MessageInterruptEmitter>,
+    pci_msi: Option<&'a MessageInterruptEmitter>,
 }
 
 #[derive(Clone, Copy)]
@@ -605,7 +605,7 @@ impl<'a> TranslatingMem<'a> {
         decode_cache: &'a mut Aarch64DecodeCache,
         page_table_tracker: &'a mut PageTableTracker,
         mmu_probes: Option<&'a CpuProbes>,
-        pci_msi: Option<MessageInterruptEmitter>,
+        pci_msi: Option<&'a MessageInterruptEmitter>,
     ) -> Self {
         Self {
             sys_mem,
@@ -776,7 +776,7 @@ impl<'a> MemInterface for TranslatingMem<'a> {
             self.sys_mem.write(pa, chunk, chunk_val, ty)?;
             if mmio {
                 let _ = drain_all_pci_bus_remaps(self.sys_mem);
-                let _ = process_all_virtio_pci_pending(self.sys_mem, self.pci_msi.as_ref());
+                let _ = process_all_virtio_pci_pending(self.sys_mem, self.pci_msi);
             }
             if self
                 .page_table_tracker
@@ -789,6 +789,110 @@ impl<'a> MemInterface for TranslatingMem<'a> {
             shift += chunk;
         }
         Ok(())
+    }
+}
+
+/// What compiled full-system loads and stores need to reach guest memory
+/// through the interpreter's own [`TranslatingMem`], so that page-crossing
+/// accesses, device-write drains, decode-cache invalidation and TLB flushes on
+/// page-table writes are the same for compiled and interpreted code.
+///
+/// The JIT hands the address of one of these back to [`jit_fs_mem_read`] and
+/// [`jit_fs_mem_write`] on every access. The owner keeps it alive for as long
+/// as a compiled block can run.
+///
+/// SAFETY of the raw pointers: `board` and `probes` point at the engine's
+/// board and probe set. They are valid because the engine owns both and does
+/// not move or drop them while a block runs (the block is called from inside
+/// `run_jit`, which holds `&mut self`). They are not aliased during a call
+/// because compiled code keeps the guest registers in the JIT's own array, so
+/// nothing else touches `board` while the block runs, and the helpers below
+/// only borrow disjoint fields of it (`sys_mem`, the vCPU's `fs` members and
+/// its `arch`).
+#[cfg(feature = "jit")]
+pub(crate) struct JitFsMem {
+    pub(crate) board: *mut crate::session::HelmBoard,
+    pub(crate) vcpu_idx: usize,
+    pub(crate) mmu_cfg: MmuConfig,
+    pub(crate) probes: *const CpuProbes,
+}
+
+#[cfg(feature = "jit")]
+impl JitFsMem {
+    /// Run `f` with a `TranslatingMem` for this vCPU, plus its arch state.
+    ///
+    /// # Safety
+    /// `self.board` and `self.probes` must satisfy the contract on the type.
+    #[allow(unsafe_code)]
+    unsafe fn with_mem<R>(
+        &self,
+        f: impl FnOnce(&mut TranslatingMem<'_>, &mut Aarch64ArchState) -> R,
+    ) -> R {
+        let board = &mut *self.board;
+        let crate::session::HelmBoard {
+            sys_mem,
+            vcpus,
+            pci_msi,
+            ..
+        } = board;
+        let crate::session::HelmVcpu { arch, fs, .. } = &mut vcpus[self.vcpu_idx];
+        let FsState {
+            tlb,
+            decode_cache,
+            page_table_tracker,
+            ..
+        } = fs;
+        let mut mem = TranslatingMem::new(
+            sys_mem,
+            self.mmu_cfg,
+            tlb,
+            decode_cache,
+            page_table_tracker,
+            Some(&*self.probes),
+            pci_msi.as_ref(),
+        );
+        f(&mut mem, arch)
+    }
+}
+
+/// Load `size` bytes at guest address `addr`; returns 0 and stores the value
+/// in `*out`, or 1 on a fault. The engine then re-runs the instruction in the
+/// interpreter, which raises the fault.
+#[cfg(feature = "jit")]
+#[allow(unsafe_code)]
+pub(crate) extern "C" fn jit_fs_mem_read(ctx: *mut u8, addr: u64, size: u32, out: *mut u64) -> u64 {
+    // SAFETY: `ctx` is the `JitFsMem` the engine passed as `mem_ptr`; `out` is
+    // the block's own result slot.
+    unsafe {
+        let ctx = &*(ctx as *const JitFsMem);
+        match ctx.with_mem(|mem, _| mem.read(addr, size as usize, AccessType::Load)) {
+            Ok(value) => {
+                *out = value;
+                0
+            }
+            Err(_) => 1,
+        }
+    }
+}
+
+/// Store the low `size` bytes of `value` at guest address `addr`; 0 on
+/// success, 1 on a fault. Like the interpreter's store, a successful write
+/// drops an exclusive reservation it overlaps.
+#[cfg(feature = "jit")]
+#[allow(unsafe_code)]
+pub(crate) extern "C" fn jit_fs_mem_write(ctx: *mut u8, addr: u64, value: u64, size: u32) -> u64 {
+    // SAFETY: see `jit_fs_mem_read`.
+    unsafe {
+        let ctx = &*(ctx as *const JitFsMem);
+        ctx.with_mem(
+            |mem, arch| match mem.write(addr, size as usize, value, AccessType::Store) {
+                Ok(()) => {
+                    arch.clear_exclusive_on_store(addr, size as usize);
+                    0
+                }
+                Err(_) => 1,
+            },
+        )
     }
 }
 
@@ -808,7 +912,7 @@ impl<'a> InstrumentedTranslatingMem<'a> {
         page_table_tracker: &'a mut PageTableTracker,
         pc: u64,
         mmu_probes: Option<&'a CpuProbes>,
-        pci_msi: Option<MessageInterruptEmitter>,
+        pci_msi: Option<&'a MessageInterruptEmitter>,
     ) -> Self {
         Self {
             inner: TranslatingMem::new(
@@ -896,8 +1000,7 @@ impl<'a> MemInterface for InstrumentedTranslatingMem<'a> {
             self.inner.sys_mem.write(pa, chunk, chunk_val, ty)?;
             if mmio {
                 let _ = drain_all_pci_bus_remaps(self.inner.sys_mem);
-                let _ =
-                    process_all_virtio_pci_pending(self.inner.sys_mem, self.inner.pci_msi.as_ref());
+                let _ = process_all_virtio_pci_pending(self.inner.sys_mem, self.inner.pci_msi);
             }
             if self.inner.page_table_tracker.note_write(
                 self.inner.sys_mem,
@@ -1079,7 +1182,7 @@ pub fn step_aarch64_fs<T: TimingModel>(
                 &mut fs.page_table_tracker,
                 pc,
                 Some(probes),
-                pci_msi.cloned(),
+                pci_msi,
             );
             let exec_result = aarch64_execute(&decoded.insn, a64, &mut tmem, Some(probes));
             for rec in tmem.recorded() {
@@ -1125,7 +1228,7 @@ pub fn step_aarch64_fs<T: TimingModel>(
                 &mut fs.decode_cache,
                 &mut fs.page_table_tracker,
                 Some(probes),
-                pci_msi.cloned(),
+                pci_msi,
             );
             aarch64_execute(&decoded.insn, a64, &mut tmem, Some(probes))
         };
@@ -2134,7 +2237,7 @@ mod tests {
                 &mut decode_cache,
                 &mut page_table_tracker,
                 None,
-                Some(pci_msi),
+                Some(&pci_msi),
             );
 
             // Program MSI-X: enable, config vector=0, queue0 vector=1, vector1 masked,

@@ -11,7 +11,7 @@
 //!   - Slot 32: PC
 //!   - Slots 33-37: reserved
 //!   - Slots 38-39: reserved for helper fn ptrs (stencil backend)
-//! - `rsi` = pointer to `FlatMem` or `JitFsContext` (passed to memory helpers)
+//! - `rsi` = pointer to `FlatMem` or `JitFsContextRv64` (passed to memory helpers)
 //! - Returns exit code in `rax` (`EXIT_*` constants from `block.rs`)
 //!
 //! # x0 invariant
