@@ -1630,3 +1630,15 @@ fn opcodes_still_rejected_for_sf0_keep_reporting_w_register() {
         );
     }
 }
+
+/// The most negative value divided by -1 overflows. ARM returns the value
+/// unchanged; x86 `idiv` traps, so a guest could kill the simulator.
+#[test]
+fn stencil_signed_division_overflow_does_not_trap() {
+    for divisor in [u64::MAX, 1, 0] {
+        let mut init = InitState::default();
+        init.x[1] = 0x8000_0000_0000_0000;
+        init.x[2] = divisor;
+        assert_stencil_matches_interpreter(0x9ac2_0c20, 0x1000, &init, "SDIV X0, X1, X2");
+    }
+}

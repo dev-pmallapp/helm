@@ -11,7 +11,9 @@
 #![allow(missing_docs)]
 
 use crate::block::EXIT_EXCEPTION;
-use crate::dynasm::pinned::{emit_pinned_epilogue, load_guest_to_rax, store_rax_to_guest};
+use crate::dynasm::pinned::{
+    emit_pinned_epilogue, load_guest_to_rax, load_guest_to_rcx, store_rax_to_guest,
+};
 use crate::regs::{
     reg_offset, vreg_offset_hi, vreg_offset_lo, REG_JIT_MEM_WRITE, REG_PC, REG_SP, REG_XZR,
 };
@@ -123,7 +125,17 @@ pub fn emit_str_simd(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) -> 
 
     // Compute effective address.
     load_guest_to_rax(ops, base_slot);
-    if insn.pre_index || !insn.post_index {
+    if insn.imm == i64::MIN {
+        // The decoder's mark for a register offset.
+        let rm_slot = if insn.rm == 31 {
+            REG_XZR
+        } else {
+            insn.rm as usize
+        };
+        load_guest_to_rcx(ops, rm_slot);
+        super::ldst::emit_apply_ldst_extend(ops, insn.extend_type, insn.extend_amt);
+        dynasm!(ops ; add rax, rcx);
+    } else if insn.pre_index || !insn.post_index {
         // Pre-index or unsigned offset: EA = base + imm
         if insn.imm != 0 {
             emit_add_rax_imm64(ops, insn.imm);

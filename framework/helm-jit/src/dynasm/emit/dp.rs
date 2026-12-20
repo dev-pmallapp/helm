@@ -119,7 +119,7 @@ pub fn emit_add_sub_imm(ops: &mut Assembler, insn: &Instruction) {
 /// Uses lazy NZCV: stores FlagOp+operands; flags materialized at next B.cond.
 pub fn emit_adds_subs_imm(ops: &mut Assembler, insn: &Instruction) {
     let is_sub = insn.opcode == Opcode::SubsImm;
-    let rn = src_slot(insn.rn);
+    let rn = sp_slot(insn.rn);
     let rd = dst_slot(insn.rd);
     let imm = insn.imm;
 
@@ -511,6 +511,9 @@ pub fn emit_movk(ops: &mut Assembler, insn: &Instruction) {
         ; mov rcx, QWORD bits as i64
         ; or rax, rcx
     );
+    if !insn.sf {
+        dynasm!(ops ; mov eax, eax);
+    }
     store_rax_to_guest(ops, rd);
 }
 
@@ -595,31 +598,18 @@ pub fn emit_cond_select(ops: &mut Assembler, insn: &Instruction) {
     // Materialize deferred NZCV.
     emit_materialize_nzcv(ops);
 
-    // Load Xn (true case) into rax.
+    // Evaluating the condition uses rax and rcx, so load the operands after it.
+    super::branch::emit_cond_check(ops, insn.cond);
     load_guest_to_rax(ops, rn_slot);
-
-    // Load Xm (false case) into rcx, apply variant transform.
-    load_guest_to_rcx(ops, rm_slot);
+    dynasm!(ops ; jmp >merge ; not_taken:);
+    load_guest_to_rax(ops, rm_slot);
     match insn.opcode {
         Opcode::Csel => {} // no transform
-        Opcode::Csinc => dynasm!(ops ; add rcx, 1),
-        Opcode::Csinv => dynasm!(ops ; not rcx),
-        Opcode::Csneg => dynasm!(ops ; neg rcx),
+        Opcode::Csinc => dynasm!(ops ; add rax, 1),
+        Opcode::Csinv => dynasm!(ops ; not rax),
+        Opcode::Csneg => dynasm!(ops ; neg rax),
         _ => unreachable!(),
     }
-
-    // Evaluate condition: if true, keep rax (Xn); if false, use rcx (Xm').
-    // emit_cond_check uses >not_taken label which we repurpose: condition
-    // *false* -> not_taken -> use rcx.
-    super::branch::emit_cond_check(ops, insn.cond);
-
-    // Condition was true (did not jump to not_taken): result = rax. Skip.
-    dynasm!(ops ; jmp >merge);
-
-    // Condition was false: result = rcx.
-    dynasm!(ops ; not_taken:);
-    dynasm!(ops ; mov rax, rcx);
-
     dynasm!(ops ; merge:);
 
     // 32-bit mode: zero-extend
@@ -732,8 +722,8 @@ pub fn emit_ands_reg(ops: &mut Assembler, insn: &Instruction) {
     load_guest_to_rcx(ops, rm_slot);
 
     // Apply optional shift to rm.
-    let shift_type = insn.extend_type;
-    let shift_amt = insn.extend_amt;
+    let shift_type = insn.shift_type;
+    let shift_amt = insn.shift_amt;
     if shift_amt != 0 {
         if insn.sf {
             emit_apply_shift_64(ops, shift_type, shift_amt);
@@ -755,14 +745,14 @@ pub fn emit_ands_reg(ops: &mut Assembler, insn: &Instruction) {
     } else {
         FlagOp::And32
     };
-    // Store result as LHS, 0 as RHS (unused for AND flags -- N/Z from result).
+    // Flags are replayed as `lhs AND rhs`, so the result needs all-ones as RHS.
     let op_off = reg_offset(REG_FLAG_OP);
     let lhs_off = reg_offset(crate::regs::REG_FLAG_LHS);
     let rhs_off = reg_offset(crate::regs::REG_FLAG_RHS);
     dynasm!(ops
         ; mov QWORD [rdi + op_off], flag_op as u8 as i32
         ; mov QWORD [rdi + lhs_off], rax
-        ; mov QWORD [rdi + rhs_off], 0
+        ; mov QWORD [rdi + rhs_off], -1
     );
 
     if !insn.sf {
@@ -798,12 +788,8 @@ pub fn emit_madd(ops: &mut Assembler, insn: &Instruction) {
 
     // Add Ra.
     if ra_slot != REG_XZR {
-        let ra_off = reg_offset(ra_slot);
-        if insn.sf {
-            dynasm!(ops ; add rax, QWORD [rdi + ra_off]);
-        } else {
-            dynasm!(ops ; add eax, DWORD [rdi + ra_off]);
-        }
+        load_guest_to_rcx(ops, ra_slot);
+        dynasm!(ops ; add rax, rcx);
     }
 
     if !insn.sf {
@@ -1052,34 +1038,13 @@ pub fn emit_extr(ops: &mut Assembler, insn: &Instruction) {
     let rm_slot = src_slot(insn.rm);
     let lsb = insn.imm as u32;
 
+    // Result: the low half of `Rn:Rm >> lsb`.
+    load_guest_to_rcx(ops, rn_slot);
+    load_guest_to_rax(ops, rm_slot);
     if insn.sf {
-        if lsb == 0 {
-            // EXTR with lsb=0 => result = Xn (Xm bits are all shifted out)
-            load_guest_to_rax(ops, rn_slot);
-        } else if insn.rn == insn.rm {
-            // ROR Xd, Xn, #lsb
-            load_guest_to_rax(ops, rn_slot);
-            dynasm!(ops ; ror rax, lsb as i8);
-        } else {
-            // General: (Xn << (64-lsb)) | (Xm >> lsb)
-            load_guest_to_rax(ops, rn_slot);
-            dynasm!(ops ; shl rax, (64 - lsb) as i8);
-            load_guest_to_rcx(ops, rm_slot);
-            dynasm!(ops ; shr rcx, lsb as i8 ; or rax, rcx);
-        }
+        dynasm!(ops ; shrd rax, rcx, lsb as i8);
     } else {
-        if lsb == 0 {
-            load_guest_to_rax(ops, rn_slot);
-        } else if insn.rn == insn.rm {
-            load_guest_to_rax(ops, rn_slot);
-            dynasm!(ops ; ror eax, lsb as i8);
-        } else {
-            load_guest_to_rax(ops, rn_slot);
-            dynasm!(ops ; shl eax, (32 - lsb) as i8);
-            load_guest_to_rcx(ops, rm_slot);
-            dynasm!(ops ; shr ecx, lsb as i8 ; or eax, ecx);
-        }
-        dynasm!(ops ; mov eax, eax);
+        dynasm!(ops ; shrd eax, ecx, lsb as i8 ; mov eax, eax);
     }
     store_rax_to_guest(ops, rd_slot);
 }
@@ -1095,8 +1060,8 @@ pub fn emit_logical_neg_reg(ops: &mut Assembler, insn: &Instruction) {
     load_guest_to_rax(ops, rn_slot);
     load_guest_to_rcx(ops, rm_slot);
 
-    let shift_type = insn.extend_type;
-    let shift_amt = insn.extend_amt;
+    let shift_type = insn.shift_type;
+    let shift_amt = insn.shift_amt;
     if shift_amt != 0 {
         if insn.sf {
             emit_apply_shift_64(ops, shift_type, shift_amt);
@@ -1142,7 +1107,8 @@ pub fn emit_logical_neg_reg(ops: &mut Assembler, insn: &Instruction) {
             } else {
                 dynasm!(ops ; and eax, ecx);
             }
-            // Flag-setting: defer NZCV.
+            // Flag-setting: defer NZCV. Replayed as `lhs AND rhs`, so the
+            // result needs all-ones as RHS.
             let flag_op = if insn.sf {
                 FlagOp::And64
             } else {
@@ -1154,7 +1120,7 @@ pub fn emit_logical_neg_reg(ops: &mut Assembler, insn: &Instruction) {
             dynasm!(ops
                 ; mov QWORD [rdi + op_off], flag_op as u8 as i32
                 ; mov QWORD [rdi + lhs_off], rax
-                ; mov QWORD [rdi + rhs_off], 0
+                ; mov QWORD [rdi + rhs_off], -1
             );
         }
         _ => unreachable!(),
@@ -1178,13 +1144,19 @@ pub fn emit_sdiv(ops: &mut Assembler, insn: &Instruction) {
     load_guest_to_rcx(ops, rm_slot);
 
     // AArch64 division by zero produces 0 (no exception).
-    // AArch64 INT_MIN / -1 produces INT_MIN (no exception).
+    // AArch64 INT_MIN / -1 produces INT_MIN (no exception), but x86 `idiv`
+    // traps on it, so division by -1 is a negation.
     if insn.sf {
         dynasm!(ops
             ; test rcx, rcx
             ; jz >zero_div
+            ; cmp rcx, -1
+            ; je >negate
             ; cqo           // sign-extend rax -> rdx:rax
             ; idiv rcx
+            ; jmp >done
+            ; negate:
+            ; neg rax
             ; jmp >done
             ; zero_div:
             ; xor eax, eax
@@ -1194,8 +1166,13 @@ pub fn emit_sdiv(ops: &mut Assembler, insn: &Instruction) {
         dynasm!(ops
             ; test ecx, ecx
             ; jz >zero_div
+            ; cmp ecx, -1
+            ; je >negate
             ; cdq           // sign-extend eax -> edx:eax
             ; idiv ecx
+            ; jmp >done
+            ; negate:
+            ; neg eax
             ; jmp >done
             ; zero_div:
             ; xor eax, eax
@@ -1253,16 +1230,12 @@ pub fn emit_bfm(ops: &mut Assembler, insn: &Instruction) {
     let immr = insn.imm as u32;
     let imms = insn.imm2 as u32;
 
-    // BFM is complex; for now handle the common BFI/BFXIL cases.
-    // General formula: dst = (dst & ~mask) | ((src ROR immr) & mask)
-    // where mask is derived from imms.
-    // Use the interpreter's algorithm via load-compute-store.
-
+    // Rotating the source right by immr puts the field in its final place,
+    // both for BFXIL (imms >= immr, field at bit 0) and for BFI (field at
+    // bit regsize - immr).
     let reg_size = if insn.sf { 64u32 } else { 32 };
 
     load_guest_to_rax(ops, rn_slot);
-
-    // Rotate source right by immr.
     if immr != 0 {
         if insn.sf {
             dynasm!(ops ; ror rax, immr as i8);
@@ -1271,15 +1244,10 @@ pub fn emit_bfm(ops: &mut Assembler, insn: &Instruction) {
         }
     }
 
-    // Compute mask: bits [0..imms] are set.
-    let mask = if imms >= reg_size - 1 {
-        if insn.sf {
-            u64::MAX
-        } else {
-            0xFFFF_FFFFu64
-        }
+    let mask = if imms >= immr {
+        low_mask(imms - immr + 1)
     } else {
-        (1u64 << (imms + 1)) - 1
+        low_mask(imms + 1) << (reg_size - immr)
     };
 
     // rotated_src & mask
@@ -1382,8 +1350,7 @@ pub fn emit_adc(ops: &mut Assembler, insn: &Instruction) {
     }
 
     if is_flag {
-        // Capture flags from x86 rflags after ADC.
-        emit_capture_from_rflags(ops, insn.sf);
+        emit_capture_from_rflags(ops, false);
     }
 
     if !insn.sf {
@@ -1421,7 +1388,8 @@ pub fn emit_sbc(ops: &mut Assembler, insn: &Instruction) {
     }
 
     if is_flag {
-        emit_capture_from_rflags(ops, insn.sf);
+        // The subtraction is done as an addition, so the carry is not inverted.
+        emit_capture_from_rflags(ops, false);
     }
 
     if !insn.sf {

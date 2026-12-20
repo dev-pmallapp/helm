@@ -88,7 +88,7 @@ fn is_reg_offset(insn: &Instruction) -> bool {
     insn.extend_type != 0 || (insn.rm != 0 && !insn.post_index)
 }
 
-fn emit_apply_ldst_extend(ops: &mut Assembler, extend_type: u32, extend_amt: u32) {
+pub(super) fn emit_apply_ldst_extend(ops: &mut Assembler, extend_type: u32, extend_amt: u32) {
     match extend_type {
         0 => dynasm!(ops ; movzx ecx, cl),
         1 => dynasm!(ops ; movzx ecx, cx),
@@ -501,8 +501,9 @@ pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
         }
     }
 
-    // Store result to destination register.
-    if insn.sf || is_signed {
+    // Store result to destination register. A W destination clears the upper
+    // half, also after a sign extension.
+    if insn.sf {
         store_rax_to_guest(ops, rd_slot);
     } else {
         store_eax_to_guest_32(ops, rd_slot);
@@ -592,9 +593,12 @@ pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
     // Stash effective address in reserved flat slot 38.
     dynasm!(ops ; mov QWORD [rdi + stash_off], rax);
     emit_tlb_load(ops, size); // rax → rax = loaded value
+    if insn.signed_load {
+        dynasm!(ops ; movsxd rax, eax); // LDPSW
+    }
 
     // Store rt1.
-    if insn.sf {
+    if insn.sf || insn.signed_load {
         store_rax_to_guest(ops, rt1_slot);
     } else {
         store_eax_to_guest_32(ops, rt1_slot);
@@ -606,9 +610,12 @@ pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
         ; add rax, size as i32
     );
     emit_tlb_load(ops, size);
+    if insn.signed_load {
+        dynasm!(ops ; movsxd rax, eax);
+    }
 
     // Store rt2.
-    if insn.sf {
+    if insn.sf || insn.signed_load {
         store_rax_to_guest(ops, rt2_slot);
     } else {
         store_eax_to_guest_32(ops, rt2_slot);
