@@ -235,6 +235,9 @@ pub fn emit_insn(
             Some(false)
         }
         Opcode::Prfm => Some(false), // prefetch hint = NOP
+        // Branch target and pointer authentication hints: no-ops in the
+        // interpreter too.
+        Opcode::Bti | Opcode::PacHint => Some(false),
 
         // ── Branches ────────────────────────────────────────────────────────
         Opcode::B => {

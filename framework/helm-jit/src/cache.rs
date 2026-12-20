@@ -7,12 +7,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Total number of cache entries (must be a power-of-two multiple of `CACHE_WAYS`).
-const CACHE_SIZE: usize = 4096;
+///
+/// Sized for a booting Linux kernel, which runs some tens of thousands of
+/// distinct blocks: with 4096 entries it recompiled most of them repeatedly.
+const CACHE_SIZE: usize = 65536;
 /// Number of ways per set.
 const CACHE_WAYS: usize = 2;
 /// Number of cache sets.
 const CACHE_SETS: usize = CACHE_SIZE / CACHE_WAYS;
-const CACHE_SET_MASK: u64 = (CACHE_SETS as u64) - 1;
 
 /// Entries in the direct-mapped table of rejected block starts.
 const REJECT_SIZE: usize = 1024;
@@ -107,11 +109,12 @@ pub struct CacheLookup {
     pub tier: JitTier,
 }
 
-/// A 4096-entry 2-way set-associative cache for compiled translation blocks.
+/// A 2-way set-associative cache for compiled translation blocks.
 ///
 /// Indexed by the guest PC in instructions, mixed with the physical page for
-/// tagged blocks, so that processes sharing an address do not share a set. Each set keeps two candidate blocks and evicts the least-recently
-/// used entry only after both ways are occupied.
+/// tagged blocks, so that processes sharing an address do not share a set.
+/// Each set keeps two candidate blocks and evicts the least-recently used entry
+/// only after both ways are occupied.
 ///
 /// Tracks execution counts per entry for tiered JIT promotion: stencil-compiled
 /// blocks that exceed `PROMOTE_THRESHOLD` executions can be recompiled with
@@ -126,13 +129,26 @@ pub struct JitCache {
     evictions: u64,
     /// Monotonic counter for LRU ordering.
     touch_clock: u64,
-    /// Number of cached blocks per tagged physical page, so that invalidating
-    /// a page without blocks costs one lookup.
-    page_blocks: HashMap<u64, usize>,
+    /// Entry indices of the cached blocks of each tagged physical page.
+    page_blocks: HashMap<u64, Vec<usize>>,
+    /// For each guest PC, the entry indices of the blocks with an exit that
+    /// jumps there. Chaining runs on every insert and eviction, so it must not
+    /// visit the whole cache.
+    callers: HashMap<u64, Vec<usize>>,
     /// Direct-mapped memory of block starts that cannot be compiled, so that
     /// the dispatcher does not decode and retry them on every visit. A stale
     /// entry only costs speed: its instruction is interpreted.
     rejects: Vec<Option<RejectedStart>>,
+}
+
+/// Remove `idx` from the list stored under `key`, and the list once it is empty.
+fn remove_index(index: &mut HashMap<u64, Vec<usize>>, key: u64, idx: usize) {
+    if let Some(list) = index.get_mut(&key) {
+        list.retain(|&i| i != idx);
+        if list.is_empty() {
+            index.remove(&key);
+        }
+    }
 }
 
 impl JitCache {
@@ -147,11 +163,12 @@ impl JitCache {
             evictions: 0,
             touch_clock: 0,
             page_blocks: HashMap::new(),
+            callers: HashMap::new(),
             rejects: vec![None; REJECT_SIZE],
         }
     }
 
-    /// Hash a key; the low bits select a set.
+    /// Hash a key; the high bits select a set.
     #[inline]
     fn hash(key: BlockKey) -> u64 {
         let page = if key.page == BlockKey::UNTAGGED {
@@ -159,13 +176,15 @@ impl JitCache {
         } else {
             key.page
         };
-        (key.pc >> 2) ^ page
+        // Multiply to spread the keys: blocks start several instructions apart,
+        // so the low bits of the PC alone leave most sets unused.
+        ((key.pc >> 2) ^ page).wrapping_mul(0x9E37_79B9_7F4A_7C15)
     }
 
     /// Compute the cache set index for a given key.
     #[inline]
     fn set_index(key: BlockKey) -> usize {
-        (Self::hash(key) & CACHE_SET_MASK) as usize
+        (Self::hash(key) >> (u64::BITS - CACHE_SETS.ilog2())) as usize
     }
 
     #[inline]
@@ -239,6 +258,7 @@ impl JitCache {
         self.remove(idx);
 
         let last_touch = self.next_touch();
+        self.add_callers(idx, &block);
         self.entries[idx] = Some(CacheEntry {
             key,
             block: Arc::new(block),
@@ -248,7 +268,27 @@ impl JitCache {
         });
         self.count += 1;
         if page != BlockKey::UNTAGGED {
-            *self.page_blocks.entry(page).or_insert(0) += 1;
+            self.page_blocks.entry(page).or_default().push(idx);
+        }
+    }
+
+    /// Index the exits of `block`, which is about to be stored at `idx`.
+    fn add_callers(&mut self, idx: usize, block: &CompiledBlock) {
+        for site in &block.patch_sites {
+            let callers = self.callers.entry(site.target_pc).or_default();
+            if !callers.contains(&idx) {
+                callers.push(idx);
+            }
+        }
+    }
+
+    /// Undo [`Self::add_callers`] for the block stored at `idx`.
+    fn remove_callers(&mut self, idx: usize) {
+        let Some(entry) = &self.entries[idx] else {
+            return;
+        };
+        for site in &entry.block.patch_sites {
+            remove_index(&mut self.callers, site.target_pc, idx);
         }
     }
 
@@ -259,14 +299,10 @@ impl JitCache {
             return;
         };
         self.unlink_block(key);
+        self.remove_callers(idx);
         self.entries[idx] = None;
         self.count -= 1;
-        if let Some(blocks) = self.page_blocks.get_mut(&key.page) {
-            *blocks -= 1;
-            if *blocks == 0 {
-                self.page_blocks.remove(&key.page);
-            }
-        }
+        remove_index(&mut self.page_blocks, key.page, idx);
     }
 
     fn remove_matching(&mut self, matches: impl Fn(&CacheEntry) -> bool) -> usize {
@@ -282,10 +318,11 @@ impl JitCache {
     /// Drop every block compiled from physical page number `page`, because the
     /// guest may have changed its contents. Returns how many were dropped.
     pub fn invalidate_page(&mut self, page: u64) -> usize {
-        if !self.page_blocks.contains_key(&page) {
-            return 0;
+        let doomed = self.page_blocks.get(&page).cloned().unwrap_or_default();
+        for &idx in &doomed {
+            self.remove(idx);
         }
-        self.remove_matching(|e| e.key.page == page)
+        doomed.len()
     }
 
     /// Drop every untagged block that overlaps the guest address range.
@@ -322,7 +359,7 @@ impl JitCache {
     }
 
     fn reject_index(key: BlockKey) -> usize {
-        Self::hash(key) as usize % REJECT_SIZE
+        (Self::hash(key) >> (u64::BITS - REJECT_SIZE.ilog2())) as usize
     }
 
     /// Replace a cached block with a promoted version (e.g. dynasm).
@@ -342,6 +379,8 @@ impl JitCache {
 
         // Detach callers before the old block's code can be freed.
         self.unlink_block(key);
+        self.remove_callers(idx);
+        self.add_callers(idx, &block);
 
         let touch = self.next_touch();
         let Some(entry) = &mut self.entries[idx] else {
@@ -384,6 +423,7 @@ impl JitCache {
         self.count = 0;
         self.touch_clock = 0;
         self.page_blocks.clear();
+        self.callers.clear();
         self.rejects.fill(None);
     }
 
@@ -414,7 +454,10 @@ impl JitCache {
         };
 
         // Patch all cached blocks that have an unlinked exit targeting new_block_pc.
-        for entry in self.entries.iter_mut().flatten() {
+        for idx in self.callers.get(&new_block.pc).cloned().unwrap_or_default() {
+            let Some(entry) = &mut self.entries[idx] else {
+                continue;
+            };
             if !entry.key.may_chain_to(new_block) {
                 continue;
             }
@@ -457,7 +500,10 @@ impl JitCache {
         use crate::arena::CodeArena;
 
         let evicted = evicted.into();
-        for entry in self.entries.iter_mut().flatten() {
+        for idx in self.callers.get(&evicted.pc).cloned().unwrap_or_default() {
+            let Some(entry) = &mut self.entries[idx] else {
+                continue;
+            };
             if !entry.key.may_chain_to(evicted) {
                 continue;
             }
@@ -553,12 +599,18 @@ mod tests {
         assert!(cache.lookup(0x4000_0004).is_none());
     }
 
+    /// Three PCs that map to the same set.
+    fn three_colliding_pcs() -> [u64; 3] {
+        let set = |pc| JitCache::set_index(BlockKey::from(pc));
+        let first = 0x4000_0000u64;
+        let mut same_set = (first..).step_by(4).filter(|&pc| set(pc) == set(first));
+        std::array::from_fn(|_| same_set.next().unwrap())
+    }
+
     #[test]
     fn two_way_set_keeps_two_colliding_entries() {
         let mut cache = JitCache::new();
-        // Two PCs that map to the same set: differ by CACHE_SETS*4.
-        let pc_a = 0x4000_0000;
-        let pc_b = pc_a + (CACHE_SETS as u64) * 4;
+        let [pc_a, pc_b, _] = three_colliding_pcs();
 
         cache.insert(make_test_block(pc_a));
         cache.insert(make_test_block(pc_b));
@@ -572,9 +624,7 @@ mod tests {
     #[test]
     fn third_collision_evicts_lru_way() {
         let mut cache = JitCache::new();
-        let pc_a = 0x4000_0000;
-        let pc_b = pc_a + (CACHE_SETS as u64) * 4;
-        let pc_c = pc_b + (CACHE_SETS as u64) * 4;
+        let [pc_a, pc_b, pc_c] = three_colliding_pcs();
 
         cache.insert(make_test_block(pc_a));
         cache.insert(make_test_block(pc_b));
@@ -740,6 +790,38 @@ mod tests {
         let exit = unsafe { (source.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
         assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK);
         regs[2]
+    }
+
+    /// A Linux boot runs tens of thousands of distinct blocks. The cache held
+    /// 4096, so it compiled 640,000 blocks for 270M instructions and the JIT
+    /// was slower than the interpreter.
+    #[test]
+    fn cache_keeps_the_blocks_of_a_booting_kernel() {
+        let mut cache = JitCache::new();
+        let pcs = || (0..20_000u64).map(|i| 0x10_0000 + i * 16);
+        for pc in pcs() {
+            cache.insert(make_test_block(pc));
+        }
+        let kept = pcs().filter(|&pc| cache.lookup(pc).is_some()).count();
+        assert!(
+            kept >= 18_000,
+            "only {kept} of 20000 blocks are still cached"
+        );
+    }
+
+    /// Chained callers are found through an index; a stale or missing entry in
+    /// it would leave a jump into freed code.
+    #[test]
+    fn caller_index_is_empty_once_every_block_is_gone() {
+        let mut cache = cache_with_chained_pair(1);
+        let promoted = compile_dynasm_block(0x1000, &[make_cbnz(0x1000, 0, 0x20)]).unwrap();
+        assert!(cache.promote(0x1000, promoted, JitTier::Dynasm));
+        assert!(!cache.callers.contains_key(&0x1010), "old exit forgotten");
+        assert!(cache.callers.contains_key(&0x1020), "new exit indexed");
+
+        assert_eq!(cache.invalidate_range(0x1000, 0x1000), 2);
+        assert!(cache.callers.is_empty());
+        assert!(cache.page_blocks.is_empty());
     }
 
     /// Promotion swaps the block out from under any caller already chained to

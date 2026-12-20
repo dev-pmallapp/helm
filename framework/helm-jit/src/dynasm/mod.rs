@@ -313,6 +313,23 @@ mod tests {
         }
     }
 
+    /// Almost every kernel function starts with BTI or PACIASP, which the
+    /// interpreter runs as no-ops. Refusing them made each call leave compiled
+    /// code: 57% of all fallbacks in a Linux boot.
+    #[test]
+    fn function_entry_hints_do_not_end_a_block() {
+        let mut backend = DynasmBackend::new();
+        backend.set_system_mode(true);
+        for raw in [0xD503_245F, 0xD503_233F, 0xD503_23BF] {
+            let hint = aarch64_decode(raw, 0x1000).unwrap();
+            assert!(matches!(hint.opcode, Opcode::Bti | Opcode::PacHint));
+            let block = backend
+                .compile_block(0x1000, &[hint, make_nop(0x1004)])
+                .unwrap_or_else(|| panic!("{raw:#x} {:?} is refused", hint.opcode));
+            assert_eq!(block.insn_count, 2);
+        }
+    }
+
     fn make_sys(pc: u64, op1: u32, crn: u32, crm: u32, op2: u32) -> Instruction {
         let mut insn = make_op(pc, Opcode::Sys);
         insn.raw = 0xD508_0000 | (op1 << 16) | (crn << 12) | (crm << 8) | (op2 << 5) | 1;
