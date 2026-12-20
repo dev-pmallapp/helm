@@ -1,119 +1,117 @@
-//! JIT MIPS benchmark — Phase 1-F gate.
+//! Guest instruction throughput (MIPS) of the interpreter and the JIT, in
+//! AArch64 user mode (SE) and full-system mode (FS, MMU on).
+//!
+//! ```text
+//! cargo bench -p helm-engine --bench jit_mips --features jit-tiered
+//! ```
+//!
+//! Criterion reports `elem/s`; one element is one retired guest instruction.
+//! The guest is `tests/guest/workload.c`. Every iteration checks that the
+//! engine really retired the instructions it is credited with: an engine that
+//! stops early otherwise looks impossibly fast.
 #![allow(missing_docs)]
-//!
-//! Measures AArch64 SE interpreter/JIT instruction throughput (MIPS) across
-//! three modes: interpreter, dynasm, tiered.
-//!
-//! # Usage
-//!
-//! ```
-//! cargo bench --package helm-engine --bench jit_mips --features jit-dynasm
-//! ```
-//!
-//! # Workload
-//!
-//! A self-contained AArch64 loop binary (no stack, no syscalls):
-//!   MOVZ X1, #100000   ; outer count
-//!   MOVZ X2, #100      ; inner count
-//!   inner: SUB X2, X2, #1; CBNZ X2, inner
-//!   SUB X1, X1, #1; CBNZ X1, outer
-//!   BRK  #0
-//!
-//! Total instructions ≈ 2 * 100000 * 100 = 20M per run (benchmark reports
-//! per-quantum time and criterion derives throughput).
 
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput};
+use helm_devices::NullCharBackend;
+use helm_engine::platform::arm_virt::ArmVirtGicVersion;
 use helm_engine::{ExecMode, HelmEngine, Isa, StopReason};
 use helm_timing::VirtualTiming;
 
-/// Synthetic tight-loop binary, loaded at LOAD_ADDR.
-///
-/// AArch64 (LE, no stack needed):
-///   MOVZ X1, #1000     ; outer_count = 1000
-///   outer:
-///     MOVZ X2, #10000  ; inner_count = 10000
-///   inner:
-///     SUB  X2, X2, #1  ; X2--
-///     CBNZ X2, inner   ; if X2 != 0 → inner
-///     SUB  X1, X1, #1  ; X1--
-///     CBNZ X1, outer   ; if X1 != 0 → outer
-///   BRK  #0             ; terminate
-///
-/// Total instructions: ~2 * 1000 * 10000 + 2 * 1000 + 3 ≈ 20M.
-const LOOP_BINARY: &[u8] = &[
-    // MOVZ X1, #1000 = #0x3E8
-    0x01, 0x7d, 0x80, 0xd2, // movz x1, #0x3e8
-    // outer: MOVZ X2, #10000 = #0x2710
-    0x82, 0xe2, 0x84, 0xd2, // movz x2, #0x2710
-    // inner: SUB X2, X2, #1
-    0x42, 0x04, 0x00, 0xd1, // sub x2, x2, #1
-    // CBNZ X2, inner (back 1 insn = -4 bytes)
-    0xe2, 0xff, 0xff, 0xb5, // cbnz x2, -4
-    // SUB X1, X1, #1
-    0x21, 0x04, 0x00, 0xd1, // sub x1, x1, #1
-    // CBNZ X1, outer (back 4 insns = -16 bytes)
-    0x81, 0xff, 0xff, 0xb5, // cbnz x1, -16
-    // BRK #0 (EXIT_EXCEPTION)
-    0x00, 0x00, 0x20, 0xd4, // brk #0
-];
+const SE_ELF: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/guest/workload_se.elf"
+);
+const FS_IMAGE: &[u8] = include_bytes!("../tests/guest/workload_fs.bin");
+const FS_ENTRY: u64 = 0x4020_0000;
+const MEM_MIB: usize = 64;
 
-const LOAD_ADDR: u64 = 0x4000_0000;
-const MEM_SIZE: usize = 16 * 1024 * 1024; // 16 MiB
-/// Approximate total instructions for throughput measurement.
-const INSN_APPROX: u64 = 20_002_003;
+/// Instructions per iteration. Long enough that compilation is a small part.
+const INSNS: u64 = 5_000_000;
 
-fn make_engine(jit_mode: &str) -> HelmEngine<VirtualTiming> {
-    let mut engine = HelmEngine::<VirtualTiming>::new(
+fn se_engine() -> HelmEngine<VirtualTiming> {
+    let mut engine = HelmEngine::new(
         Isa::AArch64,
         ExecMode::Syscall,
         VirtualTiming::default(),
-        LOAD_ADDR,
-        MEM_SIZE,
+        0x4000_0000,
+        MEM_MIB << 20,
     );
-    engine.memory.load_bytes(LOAD_ADDR, LOOP_BINARY);
-    engine.set_pc(LOAD_ADDR);
-    if jit_mode != "interp" {
-        engine.set_jit(true);
-    }
+    engine
+        .load_aarch64_elf(SE_ELF, &["workload"], &[])
+        .expect("load SE workload");
     engine
 }
 
-fn run_to_exit(engine: &mut HelmEngine<VirtualTiming>, use_jit: bool) {
-    loop {
-        let reason = if use_jit {
-            engine.run_jit(INSN_APPROX)
+fn fs_engine() -> HelmEngine<VirtualTiming> {
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::System,
+        VirtualTiming::default(),
+        0x4000_0000,
+        MEM_MIB << 20,
+    );
+    engine
+        .install_arm_virt_board(
+            MEM_MIB,
+            1,
+            ArmVirtGicVersion::V2,
+            Box::new(NullCharBackend),
+        )
+        .expect("install board");
+    engine
+        .with_system_memory_mut(|mem| mem.ram.load_bytes(FS_ENTRY, FS_IMAGE))
+        .expect("system memory");
+    engine
+        .with_a64_state_mut(|cpu| {
+            cpu.pc = FS_ENTRY;
+            cpu.current_el = 1;
+            cpu.spsel = true;
+            cpu.daif = 0xF;
+        })
+        .expect("cpu state");
+    engine
+}
+
+fn run(engine: &mut HelmEngine<VirtualTiming>, jit: bool) {
+    while engine.insns_retired < INSNS {
+        let left = INSNS - engine.insns_retired;
+        let stop = if jit {
+            engine.run_jit(left)
         } else {
-            engine.run(INSN_APPROX)
+            engine.run(left)
         };
-        match reason {
-            StopReason::Exception(_)
-            | StopReason::Exit { .. }
-            | StopReason::Unsupported
-            | StopReason::Breakpoint
-            | StopReason::JitVerifyMismatch { .. } => break,
-            StopReason::Quantum => {}
-        }
+        assert_eq!(stop, StopReason::Quantum, "guest stopped early");
     }
 }
 
-fn bench_jit_modes(c: &mut Criterion) {
-    let mut group = c.benchmark_group("aarch64-se-mips");
-    group.throughput(Throughput::Elements(INSN_APPROX));
+fn bench_mips(c: &mut Criterion) {
+    let mut group = c.benchmark_group("aarch64-mips");
+    group.throughput(Throughput::Elements(INSNS));
+    group.sample_size(10);
 
-    for (mode, use_jit) in &[("interp", false), ("dynasm", true), ("tiered", true)] {
-        let mode = *mode;
-        let use_jit = *use_jit;
-        group.bench_with_input(BenchmarkId::from_parameter(mode), &mode, |b, _| {
-            b.iter(|| {
-                let mut engine = make_engine(mode);
-                run_to_exit(&mut engine, use_jit);
-                criterion::black_box(engine.insns_retired)
+    let modes: [(&str, fn() -> HelmEngine<VirtualTiming>); 2] =
+        [("se", se_engine), ("fs", fs_engine)];
+    for (mode, make_engine) in modes {
+        for (name, jit) in [("interp", false), ("jit", true)] {
+            group.bench_function(BenchmarkId::new(mode, name), |b| {
+                b.iter_batched(
+                    || {
+                        let mut engine = make_engine();
+                        engine.set_jit(jit);
+                        engine
+                    },
+                    |mut engine| {
+                        run(&mut engine, jit);
+                        engine
+                    },
+                    BatchSize::PerIteration,
+                );
             });
-        });
+        }
     }
 
     group.finish();
 }
 
-criterion_group!(benches, bench_jit_modes);
+criterion_group!(benches, bench_mips);
 criterion_main!(benches);
