@@ -386,7 +386,22 @@ State: phase 0 is on the local branch `jit/phase0-fs-throughput`, based on
    hashes) and run the checks and the Linux boot again.
 3. Start 1.1 (#33).
 
-Open defects that do not depend on the merge: #36-#40. Not verified: the RV64 JIT
+**Linux boot and SIMD**
+
+- Fixed vector `REV`, `RBIT` and `SMAXV` (#36, #41). Scalar SIMD and SHA
+  instructions no longer run as scalar FP (#42), and the CPU models advertise only
+  what the interpreter has (#43).
+- The kernel now uses its NEON SHA-256 and stops at about 318M instructions on
+  `MOV D19, V3.D[1]` (#49), so the boot comparison still covers the same part of the
+  boot as before.
+- Compared 39,640 SIMD and FP encodings from Alpine with QEMU. Much of the
+  interpreter is wrong or missing there: story #44, defects #45-#49. The JIT is only
+  as right as the interpreter, and no JIT comparison can find these.
+- The comparison is in `tmp/jit-phase0/tools/qemu-diff/` (this machine only): `gen.py`
+  makes the cases, `run.S` runs them in QEMU, `rs/` runs them in Helm and compares.
+  Putting it in the repository is part of #44 (phase 3, task 3.1).
+
+Open defects that do not depend on the merge: #37-#40 and #44-#49. Not verified: the RV64 JIT
 may not invalidate on `FENCE.I` (noted in #15). The SE JIT counts the final `BRK`
 as retired; #6 covers it, but its own workload was not re-run on this branch.
 
@@ -414,5 +429,6 @@ tmp/jit-phase0/tools/boot.sh jit 300000000 --jit
 tmp/jit-phase0/tools/same-console.sh int jit
 ```
 
-The console must be the same up to the SHA-256 panic at about 318M instructions.
+The console must be the same up to the panic in `sha256_block_neon` at about 318M
+instructions.
 One "Unpacking initramfs" line may move, and one heap address differs.
