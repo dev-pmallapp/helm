@@ -2472,6 +2472,33 @@ impl<T: TimingModel> HelmEngine<T> {
         Ok(())
     }
 
+    /// Make `vcpu_idx` the vCPU that runs next: record it as active, point the
+    /// GIC at it and keep the GIC's view of its security state in sync, so
+    /// NS/S access control evaluates against the real current world instead of
+    /// always treating the CPU as Secure. Clears its WFI idle state, since it
+    /// was selected to run. The interpreter and the JIT dispatcher share this.
+    fn activate_fs_vcpu(machine: &mut HelmBoard, active_fs_vcpu: &mut usize, vcpu_idx: usize) {
+        if let Some(HelmGic::V2(shared)) = &machine.gic {
+            shared.lock().unwrap().set_active_cpu(vcpu_idx);
+        }
+        *active_fs_vcpu = vcpu_idx;
+        let vcpu = &mut machine.vcpus[vcpu_idx];
+        let current_is_secure = vcpu.arch.current_el == 3 || (vcpu.arch.scr_el3 & 1 == 0);
+        match machine.gic.as_ref() {
+            Some(HelmGic::V2(shared)) => shared
+                .lock()
+                .unwrap()
+                .set_current_is_secure(current_is_secure),
+            Some(HelmGic::V3(shared)) => shared
+                .lock()
+                .unwrap()
+                .set_current_is_secure(current_is_secure),
+            None => {}
+        }
+        // This CPU was selected to run -- clear WFI idle state.
+        machine.vcpus[vcpu_idx].fs.wfi_idle = false;
+    }
+
     fn step_aarch64_system(&mut self) -> Result<(), HartException> {
         let HelmEngine {
             ref mut session,
@@ -2532,31 +2559,11 @@ impl<T: TimingModel> HelmEngine<T> {
                 Self::pick_next_fs_vcpu(machine).ok_or(HartException::WaitForInterrupt)?
             }
         };
-        if let Some(HelmGic::V2(shared)) = &machine.gic {
-            shared.lock().unwrap().set_active_cpu(vcpu_idx);
-        }
-        *active_fs_vcpu = vcpu_idx;
+        Self::activate_fs_vcpu(machine, active_fs_vcpu, vcpu_idx);
         let (a64, fs_state) = {
             let vcpu = &mut machine.vcpus[vcpu_idx];
             (&mut vcpu.arch, &mut vcpu.fs)
         };
-        // Keep the GIC's view of CPU security state in sync so NS/S access
-        // control (GICD_IGROUPRn, GICC_CTLR) evaluates against the real
-        // current world instead of always treating the CPU as Secure.
-        let current_is_secure = a64.current_el == 3 || (a64.scr_el3 & 1 == 0);
-        match machine.gic.as_ref() {
-            Some(HelmGic::V2(shared)) => shared
-                .lock()
-                .unwrap()
-                .set_current_is_secure(current_is_secure),
-            Some(HelmGic::V3(shared)) => shared
-                .lock()
-                .unwrap()
-                .set_current_is_secure(current_is_secure),
-            None => {}
-        }
-        // This CPU was selected to run — clear WFI idle state.
-        fs_state.wfi_idle = false;
 
         // Record PC before step so we can detect and log branches afterwards.
         // pc_before is retained for future branch probe wiring (Phase 2).

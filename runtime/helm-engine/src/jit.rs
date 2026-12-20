@@ -7,7 +7,7 @@ use helm_jit::block::{
     EXIT_EL_CHANGE, EXIT_EXCEPTION, EXIT_EXIT, EXIT_PSCI, EXIT_SYSCALL, EXIT_WFI,
 };
 use helm_jit::runtime::{
-    dispatch_trace, ensure_aarch64_jit_runtime_state, execute_cache_hit,
+    dispatch_trace, ensure_aarch64_jit_runtime_state, execute_cache_hit, handoff_to_interpreter,
     plan_aarch64_trace_recording, prepare_aarch64_jit_dispatch_context, probe_block_cache,
     record_aarch64_trace_candidate, resolve_aarch64_compile_miss, resolve_rejected_start,
     Aarch64JitBackendMode, Aarch64JitBackendPolicy, Aarch64JitMemoryMode, BlockCacheProbe,
@@ -34,6 +34,9 @@ impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
     }
 
     fn run_interpreter_batch(&mut self, max_insns: u64) -> Self::StopReason {
+        // In FS the interpreter would otherwise start with the next vCPU,
+        // not the one whose registers the JIT just committed.
+        self.pin_active_fs_vcpu();
         self.run(max_insns)
     }
 
@@ -164,6 +167,10 @@ impl<T: TimingModel> HelmEngine<T> {
         let mut config = self.jit_runtime_config;
         if self.active_mode() == ExecMode::System {
             config.trace_dispatch_enabled = false;
+            // Every interpreted instruction of a compiled FS guest must be
+            // followed by a scheduling decision, interrupt check and timer
+            // check, and those happen at dispatch.
+            config.interp_fallback_batch_insns = 1;
         }
         config
     }
@@ -337,85 +344,132 @@ impl<T: TimingModel> HelmEngine<T> {
         self.insns_retired += retired_insns;
     }
 
-    /// Perform FS-mode bookkeeping between JIT blocks: TLB flush, tick
-    /// advancement, IRQ injection. Returns `Some(StopReason)` if the JIT
-    /// loop should exit (e.g. WFI with no pending IRQ).
-    fn jit_fs_bookkeeping(&mut self, block_retired: u64) -> Option<StopReason> {
+    /// Perform FS-mode bookkeeping after a JIT block that retired
+    /// `block_retired` instructions on the active vCPU: advance its tick
+    /// counter, run the timer check, and advance the timing model and the
+    /// event queue (which hosts UART receive polling). The architectural state
+    /// must already be committed. Interrupt polling and delivery are done by
+    /// the dispatcher, which picks the vCPU before every block.
+    fn jit_fs_bookkeeping(&mut self, block_retired: u64) {
         let active_fs_vcpu = self.active_fs_vcpu;
-        let board = self
+        if let Some(board) = self
             .session
             .aarch64_mut()
-            .and_then(Aarch64Core::machine_mut)?;
-        let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
-        let vcpu = &mut board.vcpus[vcpu_idx];
-        let a64 = &mut vcpu.arch;
-        let fs = &mut vcpu.fs;
+            .and_then(Aarch64Core::machine_mut)
+        {
+            let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
+            let vcpu = &mut board.vcpus[vcpu_idx];
+            let a64 = &mut vcpu.arch;
+            let fs = &mut vcpu.fs;
 
-        // TLB flush: honour TLBI instructions executed during the block.
-        if a64.tlb_flush_pending {
-            if let Some(va) = a64.tlb_flush_va.take() {
-                fs.tlb.invalidate_va(va);
-            } else if let Some(asid) = a64.tlb_flush_asid.take() {
-                fs.tlb.flush_asid(asid);
-            } else if let Some(vmid) = a64.tlb_flush_vmid.take() {
-                fs.tlb.flush_vmid(vmid);
-            } else if let Some((vmid, ipa_page)) = a64.tlb_flush_ipa.take() {
-                fs.tlb.flush_ipa(vmid, ipa_page);
-            } else {
-                fs.tlb.flush();
-            }
-            a64.tlb_flush_pending = false;
-            a64.tlb_flush_broadcast = false;
-        }
-
-        // Advance tick counter by retired instructions.
-        let tick_scale = {
-            let phys_live = (a64.cntp_ctl_el0 & 1 != 0) && (a64.cntp_ctl_el0 & 2 == 0);
-            let virt_live = (a64.cntv_ctl_el0 & 1 != 0) && (a64.cntv_ctl_el0 & 2 == 0);
-            let hyp_live = (a64.cnthp_ctl_el2 & 1 != 0) && (a64.cnthp_ctl_el2 & 2 == 0);
-            if phys_live || virt_live || hyp_live {
-                1u64
-            } else {
-                fs.tick_scale
-            }
-        };
-        fs.tick += block_retired.saturating_mul(tick_scale);
-        a64.cntvct_el0 = fs.tick;
-
-        // Timer check: inject timer IRQs periodically.
-        self.timer_countdown = self.timer_countdown.saturating_sub(block_retired as u32);
-        if self.timer_countdown == 0 {
-            self.timer_countdown = crate::next_timer_countdown(a64, fs);
-            match board.gic.as_ref() {
-                Some(HelmGic::V3(shared)) => {
-                    crate::platform::arm_virt::inject_timers_gicv3(a64, fs, shared, vcpu_idx);
+            // Advance tick counter by retired instructions.
+            let tick_scale = {
+                let phys_live = (a64.cntp_ctl_el0 & 1 != 0) && (a64.cntp_ctl_el0 & 2 == 0);
+                let virt_live = (a64.cntv_ctl_el0 & 1 != 0) && (a64.cntv_ctl_el0 & 2 == 0);
+                let hyp_live = (a64.cnthp_ctl_el2 & 1 != 0) && (a64.cnthp_ctl_el2 & 2 == 0);
+                if phys_live || virt_live || hyp_live {
+                    1u64
+                } else {
+                    fs.tick_scale
                 }
-                _ => {
-                    crate::platform::arm_virt::inject_timers_gicv2(a64, fs, &mut board.sys_mem);
+            };
+            fs.tick += block_retired.saturating_mul(tick_scale);
+            a64.cntvct_el0 = fs.tick;
+
+            // Timer check: inject timer IRQs periodically.
+            self.timer_countdown = self
+                .timer_countdown
+                .saturating_sub(block_retired.min(u64::from(u32::MAX)) as u32);
+            if self.timer_countdown == 0 {
+                self.timer_countdown = crate::next_timer_countdown(a64, fs);
+                match board.gic.as_ref() {
+                    Some(HelmGic::V3(shared)) => {
+                        crate::platform::arm_virt::inject_timers_gicv3(a64, fs, shared, vcpu_idx);
+                    }
+                    _ => {
+                        crate::platform::arm_virt::inject_timers_gicv2(a64, fs, &mut board.sys_mem);
+                    }
                 }
             }
         }
 
-        // IRQ poll: check the GIC IRQ line.
-        self.irq_poll_countdown = self.irq_poll_countdown.saturating_sub(1);
-        if self.irq_poll_countdown == 0 {
-            self.irq_poll_countdown = crate::IRQ_POLL_INTERVAL;
-            fs.irq_pending = board
-                .irq_lines
-                .get(vcpu_idx)
-                .map_or(false, |l| l.load(std::sync::atomic::Ordering::Relaxed));
-        }
+        // The interpreter charges the timing model per instruction and lets
+        // due events run after each one; compiled code does both per block.
+        self.timing.on_insns(block_retired);
+        self.drain_ready_events();
+    }
 
-        // IRQ delivery: if unmasked, deliver the IRQ exception.
-        if fs.irq_pending && (a64.daif & 0x2) == 0 {
-            use helm_arch::aarch64::exception;
-            let target_el = exception::route_physical_irq(a64);
-            let vector_offset = exception::irq_vector_offset(a64, target_el);
-            exception::irq_entry_with_offset(a64, target_el, vector_offset);
-            fs.irq_pending = false;
-        }
+    /// Pick the vCPU the next FS dispatch runs and make it the active one,
+    /// exactly as the interpreter's step does. `Ok(None)`: every vCPU is idle.
+    fn pick_and_activate_fs_vcpu(&mut self) -> Result<Option<usize>, StopReason> {
+        let HelmEngine {
+            ref mut session,
+            ref mut active_fs_vcpu,
+            ..
+        } = *self;
+        let machine = session
+            .aarch64_mut()
+            .and_then(Aarch64Core::machine_mut)
+            .ok_or(StopReason::Unsupported)?;
+        Ok(Self::pick_next_fs_vcpu(machine).inspect(|&idx| {
+            Self::activate_fs_vcpu(machine, active_fs_vcpu, idx);
+        }))
+    }
 
-        None
+    /// Make the interpreter's next FS step run the active vCPU rather than
+    /// the one after it. A no-op outside FS.
+    fn pin_active_fs_vcpu(&mut self) {
+        if self.active_mode() != ExecMode::System {
+            return;
+        }
+        let active_fs_vcpu = self.active_fs_vcpu;
+        if let Some(board) = self
+            .session
+            .aarch64_mut()
+            .and_then(Aarch64Core::machine_mut)
+        {
+            board.next_vcpu = active_fs_vcpu;
+        }
+    }
+
+    /// Whether the active vCPU has an unmasked IRQ pending, which only the
+    /// interpreter's step knows how to take.
+    fn active_fs_vcpu_takes_irq(&self) -> bool {
+        self.session
+            .aarch64()
+            .and_then(Aarch64Core::machine)
+            .and_then(|board| {
+                let vcpu = board
+                    .vcpus
+                    .get(self.active_fs_vcpu.min(board.vcpus.len().saturating_sub(1)))?;
+                Some(vcpu.fs.irq_pending && (vcpu.arch.daif & 0x2) == 0)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Run exactly one FS instruction in the interpreter. The architectural
+    /// state is already committed, so nothing is written back and the flat
+    /// registers need no rebuilding: the next dispatch picks a vCPU and does
+    /// that. `pin`: run the active vCPU instead of the scheduler's choice.
+    /// The instruction is charged at least one against the budget.
+    fn interpret_one_fs_step(
+        &mut self,
+        pin: bool,
+        budget_remaining: &mut u64,
+        reason: &'static str,
+    ) -> Result<(), StopReason> {
+        if pin {
+            self.pin_active_fs_vcpu();
+        }
+        let before = self.insns_retired;
+        let stop = self.run(1);
+        let consumed = self.insns_retired.saturating_sub(before).max(1);
+        *budget_remaining = budget_remaining.saturating_sub(consumed);
+        self.emit_jit_fallback_event(consumed, Some(reason));
+        if stop != StopReason::Quantum {
+            return Err(stop);
+        }
+        Ok(())
     }
 
     #[cfg(feature = "jit-stencil")]
@@ -507,6 +561,10 @@ impl<T: TimingModel> HelmEngine<T> {
         budget_remaining: &mut u64,
         reason: &'static str,
     ) -> Result<(), StopReason> {
+        if self.active_mode() == ExecMode::System {
+            debug_assert_eq!(*retired, 0);
+            return self.interpret_one_fs_step(true, budget_remaining, reason);
+        }
         self.commit_aarch64_jit_state(flat_regs, *retired);
         *retired = 0;
 
@@ -918,10 +976,9 @@ impl<T: TimingModel> HelmEngine<T> {
             return self.run(max_insns);
         }
 
-        let cache = match self.jit_cache.as_mut() {
-            Some(c) => c as *mut helm_jit::cache::JitCache,
-            None => return self.run(max_insns),
-        };
+        if self.jit_cache.is_none() {
+            return self.run(max_insns);
+        }
 
         let mut flat_regs = match self.rebuild_aarch64_jit_flat_state() {
             Some(regs) => regs,
@@ -931,6 +988,7 @@ impl<T: TimingModel> HelmEngine<T> {
         let mut retired: u64 = 0;
         let mut budget_remaining = max_insns;
         let runtime_config = self.effective_jit_runtime_config();
+        let fs_mode = self.active_mode() == ExecMode::System;
         // Memory context compiled FS code reaches through `mem_ptr`; it must
         // outlive every block run in this loop.
         let mut fs_mem: Option<crate::fs::JitFsMem> = None;
@@ -940,8 +998,38 @@ impl<T: TimingModel> HelmEngine<T> {
             // the `IC` it ran (in the interpreter, as compiled code never
             // contains one) is the only signal, and it is acted on before any
             // block is looked up. FS handles it right after the step instead.
-            if self.active_mode() != ExecMode::System {
+            if !fs_mode {
                 self.apply_se_icache_flush();
+            }
+
+            if fs_mode {
+                // Architectural state is committed at the top of every FS
+                // dispatch, so the flat registers may still belong to a vCPU
+                // that is no longer the one to run: pick first, then rebuild.
+                debug_assert_eq!(retired, 0, "FS dispatch must start with nothing retired");
+                match self.pick_and_activate_fs_vcpu() {
+                    Err(stop) => return stop,
+                    Ok(None) => {
+                        // Every vCPU is idle in WFI: only the interpreter
+                        // knows how to fast-forward the timers.
+                        match self.interpret_one_fs_step(false, &mut budget_remaining, "all-idle") {
+                            Ok(()) => continue,
+                            Err(stop) => return stop,
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                }
+                if self.active_fs_vcpu_takes_irq() {
+                    // The interpreter's step delivers the exception.
+                    match self.interpret_one_fs_step(true, &mut budget_remaining, "irq") {
+                        Ok(()) => continue,
+                        Err(stop) => return stop,
+                    }
+                }
+                flat_regs = match self.rebuild_aarch64_jit_flat_state() {
+                    Some(r) => r,
+                    None => return StopReason::Unsupported,
+                };
             }
 
             // FS-mode helpers carry a snapshotted MMU/EL view, so rebuild the
@@ -959,7 +1047,6 @@ impl<T: TimingModel> HelmEngine<T> {
                 flat_regs[regs::REG_JIT_MEM_READ],
                 flat_regs[regs::REG_JIT_MEM_WRITE],
             );
-            let fs_mode = self.active_mode() == ExecMode::System;
             if let Some(b) = self.jit_backend.as_mut() {
                 b.set_mem_helpers(mr, mw);
                 b.set_system_mode(fs_mode);
@@ -981,6 +1068,7 @@ impl<T: TimingModel> HelmEngine<T> {
                 };
                 if use_interp {
                     self.commit_aarch64_jit_state(&mut flat_regs, retired);
+                    self.pin_active_fs_vcpu();
                     let batch = budget_remaining.min(1_000_000);
                     let insns_before = self.insns_retired;
                     let stop = self.run(batch);
@@ -1008,13 +1096,16 @@ impl<T: TimingModel> HelmEngine<T> {
                     }
                     DispatchDecision::FallbackToInterpreter => {
                         self.commit_aarch64_jit_state(&mut flat_regs, retired);
+                        self.pin_active_fs_vcpu();
                         return self.run(budget_remaining);
                     }
                     DispatchDecision::Execute => {}
                 }
             }
+            // Traces are an SE-only tier: FS blocks are keyed by physical page
+            // and dynasm already chains them.
             #[cfg(feature = "jit")]
-            {
+            if !fs_mode {
                 let trace_retired_before = retired;
                 match unsafe {
                     dispatch_trace(
@@ -1048,30 +1139,14 @@ impl<T: TimingModel> HelmEngine<T> {
                             );
                         }
 
-                        let blk = retired.saturating_sub(trace_retired_before);
                         match exit_code {
-                            EXIT_END_OF_BLOCK => {
-                                if self.active_mode() == ExecMode::System {
-                                    self.commit_aarch64_jit_state(&mut flat_regs, retired);
-                                    retired = 0;
-                                    self.jit_fs_bookkeeping(blk);
-                                    self.drain_pending_aarch64_exception_event();
-                                    flat_regs = match self.rebuild_aarch64_jit_flat_state() {
-                                        Some(r) => r,
-                                        None => return StopReason::Unsupported,
-                                    };
-                                }
-                                continue;
-                            }
+                            EXIT_END_OF_BLOCK => continue,
                             EXIT_EL_CHANGE => {
                                 self.commit_aarch64_jit_gprs_after_el_change(
                                     &mut flat_regs,
                                     retired,
                                 );
                                 retired = 0;
-                                if self.active_mode() == ExecMode::System {
-                                    self.jit_fs_bookkeeping(blk);
-                                }
                                 self.drain_pending_aarch64_exception_event();
                                 flat_regs = match self.rebuild_aarch64_jit_flat_state() {
                                     Some(r) => r,
@@ -1130,8 +1205,11 @@ impl<T: TimingModel> HelmEngine<T> {
                 helm_jit::cache::BlockKey::from(pc)
             };
 
-            let cache_ref = unsafe { &mut *cache };
-            match probe_block_cache(cache_ref, &self.jit_stats, key) {
+            let probe = match self.jit_cache.as_mut() {
+                Some(cache) => probe_block_cache(cache, &self.jit_stats, key),
+                None => return StopReason::Unsupported,
+            };
+            let rejected = match probe {
                 BlockCacheProbe::Hit(hit) => {
                     helm_probe::update_probe_insn_count(self.insns_retired.saturating_add(retired));
                     self.emit_jit_cache_event(pc, helm_probe::JitCacheOp::Hit, hit.exec_count);
@@ -1142,7 +1220,8 @@ impl<T: TimingModel> HelmEngine<T> {
                         None
                     };
                     let cached_tier = hit.tier;
-                    let exit_code = if hit.exec_count == helm_jit::cache::PROMOTE_THRESHOLD
+                    let exit_code = if !fs_mode
+                        && hit.exec_count == helm_jit::cache::PROMOTE_THRESHOLD
                         && hit.tier == helm_jit::cache::JitTier::Stencil
                     {
                         self.emit_jit_cache_event(
@@ -1151,19 +1230,17 @@ impl<T: TimingModel> HelmEngine<T> {
                             hit.exec_count,
                         );
                         // Decode the block again for dynasm recompilation.
-                        // In FS mode, dynasm uses the SE-TLB path which is not
-                        // wired in FS; disable hot-tier promotion to keep stencil.
                         let insns = self.decode_aarch64_jit_block(pc);
-                        let hot_backend = if self.active_mode() == ExecMode::System {
-                            None
-                        } else {
-                            self.jit_hot_backend
-                                .as_mut()
-                                .map(|b| b.as_mut() as *mut dyn helm_jit::backend::JitBackend)
+                        let hot_backend = self
+                            .jit_hot_backend
+                            .as_mut()
+                            .map(|b| b.as_mut() as *mut dyn helm_jit::backend::JitBackend);
+                        let Some(cache) = self.jit_cache.as_mut() else {
+                            return StopReason::Unsupported;
                         };
                         let exit_code = unsafe {
                             execute_cache_hit(
-                                cache_ref,
+                                cache,
                                 &self.jit_stats,
                                 hit,
                                 hot_backend.map(|ptr| &mut *ptr),
@@ -1178,9 +1255,12 @@ impl<T: TimingModel> HelmEngine<T> {
                         self.jit_decode_buf = insns;
                         exit_code
                     } else {
+                        let Some(cache) = self.jit_cache.as_mut() else {
+                            return StopReason::Unsupported;
+                        };
                         unsafe {
                             execute_cache_hit::<dyn helm_jit::backend::JitBackend>(
-                                cache_ref,
+                                cache,
                                 &self.jit_stats,
                                 hit,
                                 None,
@@ -1195,7 +1275,7 @@ impl<T: TimingModel> HelmEngine<T> {
                     };
 
                     #[cfg(feature = "jit")]
-                    if exit_code == EXIT_END_OF_BLOCK {
+                    if !fs_mode && exit_code == EXIT_END_OF_BLOCK {
                         let next_pc = flat_regs[regs::REG_PC];
                         self.maybe_note_aarch64_trace_candidate(pc, next_pc);
                     }
@@ -1264,33 +1344,34 @@ impl<T: TimingModel> HelmEngine<T> {
                             });
                         }
                     }
-                    match exit_code {
-                        EXIT_END_OF_BLOCK => {
-                            // FS bookkeeping between blocks.
-                            if self.active_mode() == ExecMode::System {
-                                let blk = retired.saturating_sub(retired_before);
-                                self.commit_aarch64_jit_state(&mut flat_regs, retired);
-                                retired = 0;
-                                self.jit_fs_bookkeeping(blk);
-                                self.drain_pending_aarch64_exception_event();
-                                flat_regs = match self.rebuild_aarch64_jit_flat_state() {
-                                    Some(r) => r,
-                                    None => return StopReason::Unsupported,
-                                };
-                            }
+
+                    if fs_mode {
+                        // Whatever way the block ended, its instructions retired:
+                        // commit them and charge the clocks, the timer check and
+                        // the event queue before anything else runs. (The
+                        // faulting access of an `EXIT_EXCEPTION` block is not
+                        // among them; the interpreter retires it below.)
+                        if exit_code == EXIT_EL_CHANGE {
+                            self.commit_aarch64_jit_gprs_after_el_change(&mut flat_regs, retired);
+                        } else {
+                            self.commit_aarch64_jit_state(&mut flat_regs, retired);
+                        }
+                        let block_retired = retired;
+                        retired = 0;
+                        self.jit_fs_bookkeeping(block_retired);
+                        if matches!(exit_code, EXIT_END_OF_BLOCK | EXIT_EL_CHANGE) {
+                            self.drain_pending_aarch64_exception_event();
                             continue;
                         }
+                    }
+
+                    match exit_code {
+                        EXIT_END_OF_BLOCK => continue,
                         EXIT_EL_CHANGE => {
                             // EL transition: commit GPRs without overwriting
                             // the PC/EL/DAIF that the helper set.
                             self.commit_aarch64_jit_gprs_after_el_change(&mut flat_regs, retired);
                             retired = 0;
-                            // FS bookkeeping (TLB flush, timer, IRQ).
-                            if self.active_mode() == ExecMode::System {
-                                let block_ret =
-                                    flat_regs.get(regs::REG_JIT_RETIRED).copied().unwrap_or(0);
-                                self.jit_fs_bookkeeping(block_ret);
-                            }
                             self.drain_pending_aarch64_exception_event();
                             // Rebuild flat state from the now-updated arch state.
                             flat_regs = match self.rebuild_aarch64_jit_flat_state() {
@@ -1319,7 +1400,7 @@ impl<T: TimingModel> HelmEngine<T> {
                         }
                         EXIT_WFI => {
                             self.commit_aarch64_jit_state(&mut flat_regs, retired);
-                            if self.active_mode() == ExecMode::System {
+                            if fs_mode {
                                 // Mark vCPU as WFI-idle for the scheduler.
                                 if let Some(board) = self
                                     .session
@@ -1351,22 +1432,105 @@ impl<T: TimingModel> HelmEngine<T> {
                         _ => break,
                     }
                 }
+                BlockCacheProbe::Rejected(rejected) => rejected,
                 BlockCacheProbe::Miss => {
                     helm_probe::update_probe_insn_count(self.insns_retired.saturating_add(retired));
                     self.emit_jit_cache_event(pc, helm_probe::JitCacheOp::Miss, 0);
-                }
-                BlockCacheProbe::Rejected(rejected) => {
-                    // The first instruction was refused before: do not decode
-                    // and compile it again, interpret past it.
-                    match resolve_rejected_start(
+
+                    // Cache miss - decode instructions and try to compile a block.
+                    log::trace!("jit: cache miss pc={pc:#x}, decoding...");
+                    let insns = self.decode_aarch64_jit_block(pc);
+                    log::trace!("jit: decoded {} insns starting at pc={pc:#x}", insns.len());
+                    self.jit_decode_buf = insns; // restore reusable buffer
+                    if self.jit_decode_buf.is_empty() {
+                        if fs_mode {
+                            // Nothing to compile or remember: take this one
+                            // instruction in the interpreter (which raises
+                            // the fault) rather than handing it the budget.
+                            match self.interpret_one_aarch64_jit_insn(
+                                &mut flat_regs,
+                                &mut retired,
+                                &mut budget_remaining,
+                                "empty-decode",
+                            ) {
+                                Ok(()) => continue,
+                                Err(stop) => return stop,
+                            }
+                        }
+                        return handoff_to_interpreter(
+                            self,
+                            &mut flat_regs,
+                            &mut retired,
+                            budget_remaining,
+                        );
+                    }
+
+                    // FS runs dynasm where it is built (the hot tier of a
+                    // tiered build), stencil otherwise; SE keeps the stencil
+                    // baseline with dynasm as its fallback.
+                    let (backend, fallback_backend) = if fs_mode {
+                        let ptr = match self.jit_hot_backend.as_mut() {
+                            Some(b) => Some(b.as_mut() as *mut dyn helm_jit::backend::JitBackend),
+                            None => self
+                                .jit_backend
+                                .as_mut()
+                                .map(|b| b.as_mut() as *mut dyn helm_jit::backend::JitBackend),
+                        };
+                        (ptr, None)
+                    } else {
+                        (
+                            self.jit_backend
+                                .as_mut()
+                                .map(|b| b.as_mut() as *mut dyn helm_jit::backend::JitBackend),
+                            self.jit_hot_backend
+                                .as_mut()
+                                .map(|b| b.as_mut() as *mut dyn helm_jit::backend::JitBackend),
+                        )
+                    };
+                    if backend.is_none() {
+                        return handoff_to_interpreter(
+                            self,
+                            &mut flat_regs,
+                            &mut retired,
+                            budget_remaining,
+                        );
+                    }
+                    let decoded_insns_ptr = self.jit_decode_buf.as_ptr();
+                    let decoded_insns_len = self.jit_decode_buf.len();
+                    let decoded =
+                        unsafe { std::slice::from_raw_parts(decoded_insns_ptr, decoded_insns_len) };
+                    let Some(cache) = self.jit_cache.as_mut().map(|c| c as *mut _) else {
+                        return StopReason::Unsupported;
+                    };
+                    match resolve_aarch64_compile_miss(
                         self,
+                        unsafe { &mut *cache },
+                        backend.map(|ptr| unsafe { &mut *ptr }),
+                        fallback_backend.map(|ptr| unsafe { &mut *ptr }),
+                        key,
+                        decoded,
                         &mut flat_regs,
                         &mut retired,
                         budget_remaining,
-                        rejected.opcode.as_deref(),
-                        rejected.reason,
-                        runtime_config,
+                        // Named only when the start is really refused.
+                        || decoded.first().map(|insn| format!("{:?}", insn.opcode)),
                     ) {
+                        CompileMissResolution::Cached { insn_count } => {
+                            log::trace!("jit: compiled block pc={pc:#x} insns={insn_count}");
+                            helm_probe::update_probe_insn_count(
+                                self.insns_retired.saturating_add(retired),
+                            );
+                            probe!(
+                                self.jit_probes.block_compile,
+                                helm_probe::JitBlockCompileEvent {
+                                    pc,
+                                    insn_count,
+                                    backend: helm_probe::JitBackendId::Other,
+                                }
+                            );
+                            // Loop back to execute the newly cached block.
+                            continue;
+                        }
                         CompileMissResolution::Resume {
                             budget_remaining: remaining,
                         } => {
@@ -1374,64 +1538,23 @@ impl<T: TimingModel> HelmEngine<T> {
                             continue;
                         }
                         CompileMissResolution::Stop { stop } => return stop,
-                        CompileMissResolution::Cached { .. } => {
-                            unreachable!("a rejected start never produces a cached block")
-                        }
+                        CompileMissResolution::Refused(rejected) => rejected,
                     }
                 }
-            }
-
-            // Cache miss - decode instructions and try to compile a block.
-            log::trace!("jit: cache miss pc={pc:#x}, decoding...");
-            let insns = self.decode_aarch64_jit_block(pc);
-
-            // Try to compile the block.
-            log::trace!("jit: decoded {} insns starting at pc={pc:#x}", insns.len());
-            let cache_ref = unsafe { &mut *cache };
-            let backend = self
-                .jit_backend
-                .as_mut()
-                .map(|b| b.as_mut() as *mut dyn helm_jit::backend::JitBackend);
-            let fallback_backend = if self.active_mode() == ExecMode::System {
-                None
-            } else {
-                self.jit_hot_backend
-                    .as_mut()
-                    .map(|b| b.as_mut() as *mut dyn helm_jit::backend::JitBackend)
             };
-            self.jit_decode_buf = insns; // restore reusable buffer
-            let decoded_insns_ptr = self.jit_decode_buf.as_ptr();
-            let decoded_insns_len = self.jit_decode_buf.len();
-            let unsupported_opcode = self
-                .jit_decode_buf
-                .first()
-                .map(|insn| format!("{:?}", insn.opcode));
-            match resolve_aarch64_compile_miss(
+
+            // The first instruction was refused, now or before: do not decode
+            // and compile it again, interpret past it. No borrow of the block
+            // cache is alive here, and the interpreter may invalidate it.
+            match resolve_rejected_start(
                 self,
-                cache_ref,
-                backend.map(|ptr| unsafe { &mut *ptr }),
-                fallback_backend.map(|ptr| unsafe { &mut *ptr }),
-                key,
-                unsafe { std::slice::from_raw_parts(decoded_insns_ptr, decoded_insns_len) },
                 &mut flat_regs,
                 &mut retired,
                 budget_remaining,
-                unsupported_opcode,
+                rejected.opcode.as_deref(),
+                rejected.reason,
                 runtime_config,
             ) {
-                CompileMissResolution::Cached { insn_count } => {
-                    log::trace!("jit: compiled block pc={pc:#x} insns={insn_count}");
-                    helm_probe::update_probe_insn_count(self.insns_retired.saturating_add(retired));
-                    probe!(
-                        self.jit_probes.block_compile,
-                        helm_probe::JitBlockCompileEvent {
-                            pc,
-                            insn_count,
-                            backend: helm_probe::JitBackendId::Other,
-                        }
-                    );
-                    // Loop back to execute the newly cached block.
-                }
                 CompileMissResolution::Resume {
                     budget_remaining: remaining,
                 } => {
@@ -1439,11 +1562,17 @@ impl<T: TimingModel> HelmEngine<T> {
                     continue;
                 }
                 CompileMissResolution::Stop { stop } => return stop,
+                CompileMissResolution::Cached { .. } | CompileMissResolution::Refused(_) => {
+                    unreachable!("interpreting a rejected start neither caches nor refuses")
+                }
             }
         }
 
-        // Sync flat regs -> arch state.
-        self.commit_aarch64_jit_state(&mut flat_regs, retired);
+        // Sync flat regs -> arch state. FS committed after every block, and
+        // the flat registers may no longer be the active vCPU's.
+        if !fs_mode {
+            self.commit_aarch64_jit_state(&mut flat_regs, retired);
+        }
 
         StopReason::Quantum
     }

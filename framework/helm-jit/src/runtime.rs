@@ -237,7 +237,7 @@ pub enum CompileOnMiss {
 }
 
 /// Result of resolving a decoded block cache miss.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum CompileMissResolution<S> {
     /// The block was compiled and inserted into the cache.
     Cached {
@@ -254,6 +254,53 @@ pub enum CompileMissResolution<S> {
         /// Host-specific stop reason.
         stop: S,
     },
+    /// No backend could compile the first instruction; the refusal is now
+    /// remembered in the cache. Nothing was interpreted, so the host has no
+    /// cache borrow alive when it interprets past the start with
+    /// [`resolve_rejected_start`] -- which may invalidate that very cache.
+    Refused(RejectedStart),
+}
+
+impl<S: PartialEq> PartialEq for CompileMissResolution<S> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Cached { insn_count: a }, Self::Cached { insn_count: b }) => a == b,
+            (
+                Self::Resume {
+                    budget_remaining: a,
+                },
+                Self::Resume {
+                    budget_remaining: b,
+                },
+            ) => a == b,
+            (Self::Stop { stop: a }, Self::Stop { stop: b }) => a == b,
+            (Self::Refused(a), Self::Refused(b)) => a.reason == b.reason && a.opcode == b.opcode,
+            _ => false,
+        }
+    }
+}
+
+impl<S: Eq> Eq for CompileMissResolution<S> {}
+
+impl<S: std::fmt::Debug> std::fmt::Debug for CompileMissResolution<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cached { insn_count } => f
+                .debug_struct("Cached")
+                .field("insn_count", insn_count)
+                .finish(),
+            Self::Resume { budget_remaining } => f
+                .debug_struct("Resume")
+                .field("budget_remaining", budget_remaining)
+                .finish(),
+            Self::Stop { stop } => f.debug_struct("Stop").field("stop", stop).finish(),
+            Self::Refused(rejected) => f
+                .debug_struct("Refused")
+                .field("reason", &rejected.reason)
+                .field("opcode", &rejected.opcode)
+                .finish(),
+        }
+    }
 }
 
 /// Result of attempting hot-tier promotion for a cached block.
@@ -785,6 +832,11 @@ pub fn handoff_to_interpreter<H: JitRuntimeHost>(
 }
 
 /// Resolve a decoded AArch64 block cache miss.
+///
+/// A refused block start is noted in the cache and returned as
+/// [`CompileMissResolution::Refused`]; the caller interprets past it, after
+/// it has let go of `cache`. `unsupported_opcode` names the first instruction
+/// and is only called when the start is refused, as formatting it allocates.
 pub fn resolve_aarch64_compile_miss<H: JitRuntimeHost, B: JitBackend + ?Sized>(
     host: &mut H,
     cache: &mut JitCache,
@@ -795,8 +847,7 @@ pub fn resolve_aarch64_compile_miss<H: JitRuntimeHost, B: JitBackend + ?Sized>(
     flat_regs: &mut [u64],
     retired: &mut u64,
     budget_remaining: u64,
-    unsupported_opcode: Option<String>,
-    config: JitRuntimeConfig,
+    unsupported_opcode: impl FnOnce() -> Option<String>,
 ) -> CompileMissResolution<H::StopReason> {
     let key = key.into();
     if decoded_insns.is_empty() {
@@ -843,17 +894,12 @@ pub fn resolve_aarch64_compile_miss<H: JitRuntimeHost, B: JitBackend + ?Sized>(
                 }
             }
 
-            let opcode = unsupported_opcode.map(String::into_boxed_str);
-            cache.note_rejected(key, reason, opcode.clone());
-            resolve_rejected_start(
-                host,
-                flat_regs,
-                retired,
-                budget_remaining,
-                opcode.as_deref(),
-                reason,
-                config,
-            )
+            let opcode = unsupported_opcode().map(String::into_boxed_str);
+            cache.note_rejected(key, reason, opcode);
+            match cache.rejected(key) {
+                Some(rejected) => CompileMissResolution::Refused(rejected.clone()),
+                None => unreachable!("a refusal was just noted"),
+            }
         }
     }
 }
@@ -1738,11 +1784,7 @@ mod tests {
             &mut flat_regs,
             &mut retired,
             17,
-            None,
-            JitRuntimeConfig {
-                interp_fallback_batch_insns: 8,
-                ..Default::default()
-            },
+            || None,
         );
 
         assert_eq!(result, CompileMissResolution::Stop { stop: Stop::Exit });
@@ -1782,11 +1824,7 @@ mod tests {
             &mut flat_regs,
             &mut retired,
             20,
-            None,
-            JitRuntimeConfig {
-                interp_fallback_batch_insns: 8,
-                ..Default::default()
-            },
+            || None,
         );
 
         assert_eq!(result, CompileMissResolution::Cached { insn_count: 5 });
@@ -1823,7 +1861,26 @@ mod tests {
             &mut flat_regs,
             &mut retired,
             19,
-            Some("Adrp".to_string()),
+            || Some("Adrp".to_string()),
+        );
+
+        // Refusing a start interprets nothing: the caller must first let go
+        // of the cache, which the interpreter may invalidate.
+        let CompileMissResolution::Refused(rejected) = result else {
+            panic!("expected a refused start");
+        };
+        assert_eq!(rejected.opcode.as_deref(), Some("Adrp"));
+        assert_eq!(host.prepare_calls, 0);
+        assert_eq!(host.last_batch_limit, None);
+        assert_eq!(retired, 2);
+
+        let result = resolve_rejected_start(
+            &mut host,
+            &mut flat_regs,
+            &mut retired,
+            19,
+            rejected.opcode.as_deref(),
+            rejected.reason,
             JitRuntimeConfig {
                 interp_fallback_batch_insns: 8,
                 ..Default::default()
@@ -1888,8 +1945,7 @@ mod tests {
             &mut flat_regs,
             &mut retired,
             16,
-            Some("Sys".to_string()),
-            JitRuntimeConfig::default(),
+            || Some("Sys".to_string()),
         );
 
         let stats = JitPerfStats::default();
@@ -1933,8 +1989,7 @@ mod tests {
             &mut flat_regs,
             &mut retired,
             32,
-            Some("Ccmp".to_string()),
-            JitRuntimeConfig::default(),
+            || Some("Ccmp".to_string()),
         );
 
         assert_eq!(result, CompileMissResolution::Cached { insn_count: 4 });
