@@ -70,8 +70,10 @@ pub fn execute(
         | SimdSt4 | SimdLd1r | SimdOther | SimdMvni | SimdOrrImm | SimdBif | SimdBit | SimdBsl
         | SimdCmtst | SimdSshl | SimdUshl | SimdSshr | SimdUshr | SimdShl | SimdTbl | SimdTbx
         | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdExt | SimdRev64
-        | SimdRev32 | SimdRev16 | SimdSxtl | SimdUxtl | SimdCnt | SimdClz | SimdSmin | SimdUmin
-        | SimdSmax | SimdUmax | SimdAddp | SimdAddv => simd::exec_simd(insn, a, mem),
+        | SimdRev32 | SimdRev16 | SimdRbit | SimdSmaxv | SimdSxtl | SimdUxtl | SimdCnt
+        | SimdClz | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdAddp | SimdAddv => {
+            simd::exec_simd(insn, a, mem)
+        }
         SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp | SimdXtn | SimdOrn | SimdBicImm
         | SimdShrn => simd::exec_simd(insn, a, mem),
         // FlagM

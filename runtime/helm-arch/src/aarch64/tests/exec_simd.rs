@@ -1038,3 +1038,187 @@ fn umaxp_still_picks_maxima() {
     step(&mut a, &mut m).unwrap();
     assert_eq!(a.v[0] & 0xFFFF, 0x8002);
 }
+
+// -- Vector REV / RBIT / SMAXV (issues #36, #41) -----------------------------
+//
+// The two-register-misc and across-lanes groups share one decoder arm that
+// keyed only on (U, bits[16:12]) and ignored bits[20:17] and `size`. That let
+// REV32 (U=1, opcode 0) be taken for REV64, RBIT for NOT, and SMAXV for
+// CMLT #0. Each encoding below comes from `llvm-mc`.
+
+/// Bytes 00 11 22 .. ff, lane 0 first: sixteen distinct bytes so any wrong
+/// lane order shows up.
+const DISTINCT_BYTES: u128 = 0xffee_ddcc_bbaa_9988_7766_5544_3322_1100;
+
+fn run_unary(raw: u32, src: u128) -> u128 {
+    let (mut a, mut m) = cpu_with_code(&[raw]);
+    a.v[1] = src;
+    a.v[0] = u128::MAX; // proves the unwritten bits of Vd are cleared
+    step(&mut a, &mut m).unwrap();
+    a.v[0]
+}
+
+fn assert_illegal(raw: u32) {
+    let (mut a, mut m) = cpu_with_code(&[raw]);
+    assert!(
+        matches!(
+            step(&mut a, &mut m),
+            Err(helm_core::HartException::IllegalInstruction { .. })
+        ),
+        "{raw:#010x} is unallocated and must be illegal"
+    );
+}
+
+#[test]
+fn rev64_reverses_elements_within_each_doubleword() {
+    // Issue #41: only the U=1 opcode-0 slot was decoded, and as REV64.
+    let b = DISTINCT_BYTES;
+    // REV64 Vd.16B / .8H / .4S
+    assert_eq!(
+        run_unary(0x4e20_0820, b),
+        0x8899_aabb_ccdd_eeff_0011_2233_4455_6677
+    );
+    assert_eq!(
+        run_unary(0x4e60_0820, b),
+        0x9988_bbaa_ddcc_ffee_1100_3322_5544_7766
+    );
+    assert_eq!(
+        run_unary(0x4ea0_0820, b),
+        0xbbaa_9988_ffee_ddcc_3322_1100_7766_5544
+    );
+    // 64-bit forms: .8B / .4H / .2S, upper half of Vd is zeroed.
+    assert_eq!(run_unary(0x0e20_0820, b), 0x0011_2233_4455_6677);
+    assert_eq!(run_unary(0x0e60_0820, b), 0x1100_3322_5544_7766);
+    assert_eq!(run_unary(0x0ea0_0820, b), 0x3322_1100_7766_5544);
+}
+
+#[test]
+fn rev32_reverses_elements_within_each_word() {
+    // Issue #36: REV32 (U=1) was decoded as REV64 and then rejected as
+    // illegal, panicking Linux in sha256_ce_transform.
+    let b = DISTINCT_BYTES;
+    // REV32 Vd.16B / .8H
+    assert_eq!(
+        run_unary(0x6e20_0820, b),
+        0xccdd_eeff_8899_aabb_4455_6677_0011_2233
+    );
+    assert_eq!(
+        run_unary(0x6e60_0820, b),
+        0xddcc_ffee_9988_bbaa_5544_7766_1100_3322
+    );
+    // 64-bit forms: .8B / .4H
+    assert_eq!(run_unary(0x2e20_0820, b), 0x4455_6677_0011_2233);
+    assert_eq!(run_unary(0x2e60_0820, b), 0x5544_7766_1100_3322);
+}
+
+#[test]
+fn rev32_v16_to_v16_from_the_sha256_ce_loop_executes() {
+    // Issue #36: the exact word Linux faulted on, with Vd == Vn.
+    let (mut a, mut m) = cpu_with_code(&[0x6e20_0a10]);
+    a.v[16] = DISTINCT_BYTES;
+    step(&mut a, &mut m).unwrap();
+    assert_eq!(a.v[16], 0xccdd_eeff_8899_aabb_4455_6677_0011_2233);
+}
+
+#[test]
+fn rev16_swaps_the_bytes_of_each_halfword() {
+    // Issue #41: REV16 had an opcode but no decode path.
+    let b = DISTINCT_BYTES;
+    assert_eq!(
+        run_unary(0x4e20_1820, b),
+        0xeeff_ccdd_aabb_8899_6677_4455_2233_0011
+    );
+    assert_eq!(run_unary(0x0e20_1820, b), 0x6677_4455_2233_0011);
+}
+
+#[test]
+fn rev_with_an_unallocated_element_size_is_illegal() {
+    // Issue #36: `size` was ignored, so unallocated sizes decoded as valid.
+    assert_illegal(0x4ee0_0820); // REV64, size 11
+    assert_illegal(0x6ea0_0820); // REV32, size 10
+    assert_illegal(0x6ee0_0820); // REV32, size 11
+    assert_illegal(0x4e60_1820); // REV16, size 01
+    assert_illegal(0x4ea0_1820); // REV16, size 10
+    assert_illegal(0x4ee0_1820); // REV16, size 11
+}
+
+#[test]
+fn rbit_reverses_the_bits_of_each_byte() {
+    // Issue #41: RBIT (U=1, opcode 00101, size 01) was executed as NOT.
+    let b = DISTINCT_BYTES;
+    assert_eq!(
+        run_unary(0x6e60_5820, b),
+        0xff77_bb33_dd55_9911_ee66_aa22_cc44_8800
+    );
+    assert_eq!(run_unary(0x2e60_5820, b), 0xee66_aa22_cc44_8800);
+}
+
+#[test]
+fn not_still_inverts_every_bit_and_is_not_confused_with_rbit() {
+    // The neighbouring case of the RBIT fix: size 00 stays NOT.
+    let b = DISTINCT_BYTES;
+    assert_eq!(
+        run_unary(0x6e20_5820, b),
+        0x0011_2233_4455_6677_8899_aabb_ccdd_eeff
+    );
+    assert_eq!(run_unary(0x2e20_5820, b), 0x8899_aabb_ccdd_eeff);
+    assert_illegal(0x6ea0_5820); // size 10 is unallocated
+}
+
+#[test]
+fn smaxv_compares_lanes_as_signed() {
+    // Issue #41: SMAXV (0x4e30a820) was executed as CMLT #0.
+    // Fourteen -128 lanes, then -2 and +5: signed max is 5, unsigned is 0xfe.
+    let mut bytes = [0x80u8; 16];
+    bytes[14] = 0xfe;
+    bytes[15] = 0x05;
+    assert_eq!(run_unary(0x4e30_a820, u128::from_le_bytes(bytes)), 0x05);
+
+    // 64-bit form ignores the upper half: lanes 0..8 are -128 except -2.
+    let mut low = [0x80u8; 16];
+    low[3] = 0xfe;
+    low[8..].fill(0x7f);
+    assert_eq!(run_unary(0x0e30_a820, u128::from_le_bytes(low)), 0xfe);
+}
+
+#[test]
+fn smaxv_handles_halfword_and_word_elements() {
+    // Halfwords: six 0x8000, then 0xfffe (-2) and 5.
+    let mut h = [0x8000u16; 8];
+    h[6] = 0xfffe;
+    h[7] = 0x0005;
+    let hv = h
+        .iter()
+        .enumerate()
+        .fold(0u128, |acc, (i, x)| acc | (u128::from(*x) << (i * 16)));
+    assert_eq!(run_unary(0x4e70_a820, hv), 0x0005);
+
+    // Words, all negative: the maximum is the least negative, zero-extended.
+    let w: [u32; 4] = [0x8000_0000, 0xffff_fff0, 0x9000_0000, 0x8000_0001];
+    let wv = w
+        .iter()
+        .enumerate()
+        .fold(0u128, |acc, (i, x)| acc | (u128::from(*x) << (i * 32)));
+    assert_eq!(run_unary(0x4eb0_a820, wv), 0xffff_fff0);
+}
+
+#[test]
+fn cmlt_zero_is_still_decoded_next_to_smaxv() {
+    // The neighbouring case: bits[20:17] = 0000 stays two-register-misc.
+    let mut bytes = [0u8; 16];
+    bytes[0] = 0x80;
+    bytes[1] = 0x01;
+    bytes[2] = 0xff;
+    assert_eq!(
+        run_unary(0x4e20_a820, u128::from_le_bytes(bytes)),
+        0x0000_0000_0000_0000_0000_0000_00ff_00ff
+    );
+}
+
+#[test]
+fn umaxv_still_uses_unsigned_order_and_clears_the_rest_of_vd() {
+    let mut bytes = [0x80u8; 16];
+    bytes[14] = 0xfe;
+    bytes[15] = 0x05;
+    assert_eq!(run_unary(0x6e30_a820, u128::from_le_bytes(bytes)), 0xfe);
+}

@@ -302,6 +302,8 @@ pub enum Opcode {
     SimdRev64,
     SimdRev32,
     SimdRev16,
+    SimdRbit,
+    SimdSmaxv,
     SimdCnt,
     SimdClz,
     SimdSxtl,

@@ -73,25 +73,39 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // SIMD two-reg misc + across-lanes
+    // SIMD two-reg misc (bits[20:17] = 0000) and across-lanes (bits[20:17] =
+    // 1000). The two groups share (U, opcode) values, so bits[20:17] and, for
+    // the REV/NOT/RBIT slots, `size` must be part of the match: ignoring them
+    // made RBIT decode as NOT and SMAXV as CMLT #0.
     if bits(raw, 28, 24) == 0b01110 && bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b10 {
         let opcode5 = bits(raw, 16, 12);
-        i.opcode = match (u, opcode5) {
-            (0, 0b01000) => Opcode::SimdCmgt0,
-            (0, 0b01001) => Opcode::SimdCmeq0,
-            (0, 0b01010) => Opcode::SimdCmlt0,
-            (1, 0b01000) => Opcode::SimdCmge0,
-            (1, 0b01001) => Opcode::SimdCmle0,
-            (1, 0b00101) => Opcode::SimdNot,
-            (1, 0b01011) => Opcode::SimdNeg,
-            (0, 0b01011) => Opcode::SimdAbs,
-            (0, 0b00100) => Opcode::SimdClz,
-            (0, 0b00101) => Opcode::SimdCnt,
-            (1, 0b00000) => Opcode::SimdRev64,
-            (1, 0b01010) => Opcode::SimdUmaxv,
-            (1, 0b11010) => Opcode::SimdUminv,
-            (0, 0b10010) => Opcode::SimdXtn,
-            (0, 0b11011) => Opcode::SimdAddv,
+        let size = bits(raw, 23, 22);
+        i.opcode = match bits(raw, 20, 17) {
+            0b0000 => match (u, opcode5) {
+                (0, 0b00000) if size != 0b11 => Opcode::SimdRev64,
+                (1, 0b00000) if size <= 0b01 => Opcode::SimdRev32,
+                (0, 0b00001) if size == 0b00 => Opcode::SimdRev16,
+                (0, 0b00101) => Opcode::SimdCnt,
+                (1, 0b00101) if size == 0b00 => Opcode::SimdNot,
+                (1, 0b00101) if size == 0b01 => Opcode::SimdRbit,
+                (1, 0b00100) => Opcode::SimdClz,
+                (0, 0b01000) => Opcode::SimdCmgt0,
+                (0, 0b01001) => Opcode::SimdCmeq0,
+                (0, 0b01010) => Opcode::SimdCmlt0,
+                (1, 0b01000) => Opcode::SimdCmge0,
+                (1, 0b01001) => Opcode::SimdCmle0,
+                (1, 0b01011) => Opcode::SimdNeg,
+                (0, 0b01011) => Opcode::SimdAbs,
+                (0, 0b10010) => Opcode::SimdXtn,
+                _ => Opcode::SimdOther,
+            },
+            0b1000 => match (u, opcode5) {
+                (0, 0b01010) => Opcode::SimdSmaxv,
+                (1, 0b01010) => Opcode::SimdUmaxv,
+                (1, 0b11010) => Opcode::SimdUminv,
+                (0, 0b11011) => Opcode::SimdAddv,
+                _ => Opcode::SimdOther,
+            },
             _ => Opcode::SimdOther,
         };
         return;

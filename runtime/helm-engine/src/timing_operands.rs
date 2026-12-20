@@ -362,6 +362,11 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
         | O::SimdCnt
         | O::SimdUmaxv
         | O::SimdUminv
+        | O::SimdSmaxv
+        | O::SimdRbit
+        | O::SimdRev64
+        | O::SimdRev32
+        | O::SimdRev16
         | O::SimdAddv
         | O::SimdUshr
         | O::ScalarAddp => {
@@ -550,6 +555,8 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::SimdAbs
         | O::SimdUmaxv
         | O::SimdUminv
+        | O::SimdSmaxv
+        | O::SimdRbit
         | O::SimdAddv
         | O::SimdSshl
         | O::SimdUshl

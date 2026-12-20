@@ -344,6 +344,31 @@ pub fn exec_simd(
             a.v[insn.rd as usize] = max_val as u128;
         }
 
+        // ── SIMD SMAXV (signed max across lanes) ─────────────────────────
+        SimdSmaxv => {
+            // size 11 and the 2S arrangement (size 10, Q=0) are unallocated.
+            if insn.size == 3 || (insn.size == 2 && !insn.sf) {
+                return Err(HartException::IllegalInstruction {
+                    pc: a.pc,
+                    raw: insn.raw,
+                });
+            }
+            let ebits = 8u32 << insn.size;
+            let lanes = (if insn.sf { 128 } else { 64 }) / ebits;
+            let emask = (1u128 << ebits) - 1;
+            let src = a.v[insn.rn as usize];
+            let sext = |lane: u32| -> i64 {
+                let raw = ((src >> (lane * ebits)) & emask) as u64;
+                ((raw << (64 - ebits)) as i64) >> (64 - ebits)
+            };
+            let mut max = sext(0);
+            for lane in 1..lanes {
+                max = max.max(sext(lane));
+            }
+            // The scalar result is zero-extended into Vd.
+            a.v[insn.rd as usize] = (max as u64 as u128) & emask;
+        }
+
         // ── SIMD UMINV (unsigned min across vector bytes) ────────────────
         SimdUminv => {
             let vn = a.v[insn.rn as usize];
@@ -662,6 +687,38 @@ pub fn exec_simd(
             a.v[insn.rd as usize] = !a.v[insn.rn as usize] & mask;
         }
 
+        // ── SIMD REV64/REV32/REV16 (reverse elements within containers) ──
+        SimdRev64 | SimdRev32 | SimdRev16 => {
+            let container = match insn.opcode {
+                SimdRev64 => 8usize,
+                SimdRev32 => 4,
+                _ => 2,
+            };
+            let esize = 1usize << insn.size;
+            let bytes = if insn.sf { 16usize } else { 8 };
+            let src = a.v[insn.rn as usize].to_le_bytes();
+            let mut out = [0u8; 16];
+            for base in (0..bytes).step_by(container) {
+                let n = container / esize;
+                for k in 0..n {
+                    let from = base + k * esize;
+                    let to = base + (n - 1 - k) * esize;
+                    out[to..to + esize].copy_from_slice(&src[from..from + esize]);
+                }
+            }
+            a.v[insn.rd as usize] = u128::from_le_bytes(out);
+        }
+
+        // ── SIMD RBIT (reverse bits within each byte) ────────────────────
+        SimdRbit => {
+            let bytes = if insn.sf { 16usize } else { 8 };
+            let mut out = a.v[insn.rn as usize].to_le_bytes();
+            for (i, b) in out.iter_mut().enumerate() {
+                *b = if i < bytes { b.reverse_bits() } else { 0 };
+            }
+            a.v[insn.rd as usize] = u128::from_le_bytes(out);
+        }
+
         // ── SIMD signed unary arithmetic ─────────────────────────────────
         SimdAbs | SimdNeg => {
             let bytes = if insn.sf { 16usize } else { 8 };
@@ -855,12 +912,12 @@ pub fn exec_simd(
 
         // ── Catch-all SIMD — silently skip unimplemented ─────────────────
         SimdOther | FcvtzsVec | FcvtzuVec | SimdMvni | SimdFmov | SimdAddv | SimdTbl | SimdTbx
-        | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdRev64
-        | SimdRev32 | SimdRev16 | SimdCnt | SimdClz | SimdSxtl | SimdUxtl | SimdSmin | SimdUmin
-        | SimdSmax | SimdUmax | SimdFadd | SimdFsub | SimdFmul | SimdFdiv | SimdFabs | SimdFneg
-        | SimdFsqrt | SimdFcmeq | SimdFcmgt | SimdFcmge | SimdFcvtzs | SimdFcvtzu | SimdScvtf
-        | SimdUcvtf | SimdFrintm | SimdFrintn | SimdFrintp | SimdFrintz | SimdLd2 | SimdSt2
-        | SimdLd3 | SimdSt3 | SimdLd4 | SimdSt4 | SimdLd1r => {
+        | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdCnt | SimdClz
+        | SimdSxtl | SimdUxtl | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdFadd | SimdFsub
+        | SimdFmul | SimdFdiv | SimdFabs | SimdFneg | SimdFsqrt | SimdFcmeq | SimdFcmgt
+        | SimdFcmge | SimdFcvtzs | SimdFcvtzu | SimdScvtf | SimdUcvtf | SimdFrintm | SimdFrintn
+        | SimdFrintp | SimdFrintz | SimdLd2 | SimdSt2 | SimdLd3 | SimdSt3 | SimdLd4 | SimdSt4
+        | SimdLd1r => {
             return Err(HartException::IllegalInstruction {
                 pc: a.pc,
                 raw: insn.raw,
