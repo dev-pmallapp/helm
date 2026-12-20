@@ -13,20 +13,20 @@ be finished, tested and committed in one sitting. Start at
 
 ## Status
 
-Update this table in the same commit as the work it describes. `review` means
-implemented and tested in the working tree, waiting for an issue and a commit.
+Update this table in the same commit as the work it describes. `committed` means
+done and committed, but the GitHub issue still has to be filed.
 
 | Task | What | Depends on | Issue | Status |
 |---|---|---|---|---|
-| 0.1 | Unlink chained callers when a block is replaced | - | pending | review |
-| 0.2 | Benchmark that really runs the guest, SE and FS | - | pending | review |
-| 0.3 | `jit-stencil` builds alone; CI covers JIT features | - | pending | review |
-| 0.4 | JIT code cache never runs stale code | 0.1 | pending | review |
-| 0.5 | JIT FS memory accesses match the interpreter | - | pending | review |
-| 0.6 | Dynasm is the FS backend | 0.4, 0.5 | pending | review |
-| 0.7 | Phase 0 gate: differential tests and a Linux boot | 0.1-0.6 | pending | review; speed target missed |
-| 0.8 | Dynasm integer, branch and memory code matches the interpreter | - | pending | review |
-| 0.9 | A Linux boot is faster with the JIT than without | 0.8 | pending | review |
+| 0.1 | Unlink chained callers when a block is replaced | - | pending | committed |
+| 0.2 | Benchmark that really runs the guest, SE and FS | - | pending | committed |
+| 0.3 | `jit-stencil` builds alone; CI covers JIT features | - | pending | committed |
+| 0.4 | JIT code cache never runs stale code | 0.1 | pending | committed |
+| 0.5 | JIT FS memory accesses match the interpreter | - | pending | committed |
+| 0.6 | Dynasm is the FS backend | 0.4, 0.5 | pending | committed |
+| 0.7 | Phase 0 gate: differential tests and a Linux boot | 0.1-0.6 | pending | committed; speed target missed |
+| 0.8 | Dynasm integer, branch and memory code matches the interpreter | - | pending | committed |
+| 0.9 | A Linux boot is faster with the JIT than without | 0.8 | pending | committed |
 | 1.1 | Inline FS TLB | 0.7 | - | todo |
 | 1.2 | Registers stay live between blocks | 0.7 | - | todo |
 | 1.3 | Event deadline replaces per-block bookkeeping | 1.2 | - | todo |
@@ -361,5 +361,81 @@ Target: FS at 250-450 MIPS.
 - Found and not fixed: vector `REV32` is missing, which stops the Alpine boot
   before userspace; the decoder accepts some unallocated encodings; `LDTR`/`STTR`
   do not check EL0 permissions.
-- **Next:** file the issues, commit 0.1-0.9 one by one, then start 1.1. Decide
-  whether the 8x target moves to 1.1.
+
+#### Handoff
+
+State: phase 0 is on the local branch `jit/phase0-fs-throughput`, 13 commits and
+this one ahead of `origin/main`. Nothing is pushed and there is no PR. All
+[checks](#checks) pass (3,914 tests). An independent review found no bug.
+
+**Waiting for the user**
+
+1. `gh` hangs on every call that needs the login, probably on a locked desktop
+   keyring. Fix: unlock it, or run `gh auth login -h github.com`.
+2. They want commit messages rewritten now that phase 0 is committed, but the map
+   for `git filter-repo --replace-message` is gone. Ask which messages, and what
+   should change. Rewording this unpushed branch is safe. Rewriting `main` (21
+   commits there have a `Co-Authored-By` trailer) needs a force-push, and
+   `filter-repo` also removes `origin`: take a backup and get a clear yes first.
+3. Whether the 8x speed criterion moves from 0.7 to 1.1. Recommended, since 1.1
+   removes the cost that causes the miss.
+
+**Next steps, in order**
+
+1. Once `gh` works, file the issues below under a Story and Epic. The user said
+   to keep committing without them, so this is catching up.
+2. Put the numbers in the ten messages that say `Issue: pending (plan task 0.x)`,
+   in the comments of the new tests, and in the Status table. Set those tasks to
+   `done`.
+3. Start 1.1. It does not depend on steps 1 and 2.
+
+**Issues to file**
+
+| Defect | Task | State |
+|---|---|---|
+| Replaced JIT blocks leave dangling chained jumps; tiered SE segfaults | 0.1 | fixed |
+| Dynasm-to-stencil chaining loses retired instructions | 0.1 | fixed |
+| `jit_mips` never runs the guest | 0.2 | fixed |
+| `jit-stencil` does not build alone; no JIT job in CI | 0.3 | fixed |
+| JIT cache is keyed by virtual PC and never invalidated | 0.4 | fixed |
+| FS JIT memory helpers skip page splits, MMIO, invalidation, exclusives | 0.5 | fixed |
+| FS JIT uses stencils only, starves vCPUs, never runs timed events | 0.6 | fixed |
+| Interpreter executes several integer and load/store forms wrongly | 0.8 | fixed |
+| Dynasm miscompiles several integer and load/store forms | 0.8 | fixed |
+| Guest `SDIV` overflow kills the simulator with `SIGFPE` | 0.8 | fixed |
+| JIT block cache thrashes on a Linux boot | 0.9 | fixed |
+| Every guest store scans all page tables | 0.9 | fixed |
+| Vector `REV32` (`0x6e200a10`) is missing; Alpine panics in `sha256_ce_transform` | - | open |
+| Decoder accepts unallocated encodings, such as `UBFM W` with `immr` over 31 | - | open |
+| `LDTR`/`STTR` do not check EL0 permissions | - | open |
+| FP ignores `FPCR`, never sets `FPSR`; `FMAX`/`FMIN` drop a NaN first operand | phase 3, 3.1 | open |
+| SE JIT counts the final `BRK` as retired | - | open |
+| `scripts/resources.json` pins Alpine kernels that return 404 | - | open |
+| RV64 JIT may not invalidate on `FENCE.I` | - | not verified |
+
+**Notes for 1.1**
+
+- In FS, `REG_JIT_SE_TLB` is null, so `emit_tlb_load` and `emit_tlb_store`
+  (`dynasm/emit/ldst.rs`) fall through to the helper. SIMD stores always call it.
+- Over half of FS time is behind that helper: `jit_fs_mem_read`/`write` to
+  `TranslatingMem` to `FlatMem` (`helm-engine/src/fs.rs`).
+- Stores must still reach `clear_exclusive_on_store`, the page-table tracker and
+  code invalidation. The helper does all three; an inline hit would do none.
+- The random test uses the helper path only. Extend it to the inline path before
+  trusting that path.
+- Only the interpreter runs `TLBI`, `MSR` and `IC`, and chains stay in one page,
+  so clearing the inline TLB at the fallback is enough. Keep it that way.
+
+**Local tools** in `tmp/jit-phase0/tools/` (ignored by git, this machine only):
+`boot.sh` boots Linux and can profile, `same-console.sh` compares two boots,
+`soak.sh` runs the random test with other seeds, `linux/` holds the kernel.
+
+```bash
+cargo build --release -p helm-cli --bin helm-system-aarch64 --features haj
+tmp/jit-phase0/tools/boot.sh int 300000000
+tmp/jit-phase0/tools/boot.sh jit 300000000 --jit
+tmp/jit-phase0/tools/same-console.sh int jit
+```
+
+The console must be the same up to the SHA-256 panic at about 318M instructions.
+One "Unpacking initramfs" line may move, and one heap address differs.
