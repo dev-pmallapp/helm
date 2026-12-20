@@ -1,6 +1,7 @@
 //! AArch64 Data Processing — Immediate instruction tests.
 //! Ported from exec_dp_imm.rs in the old implementation.
 use super::harness::*;
+use crate::aarch64::arch_state::Aarch64ArchState;
 
 fn encode_add_imm(sf: u32, sh: u32, imm12: u32, rn: u32, rd: u32) -> u32 {
     (sf << 31) | (0b10001 << 24) | (sh << 22) | (imm12 << 10) | (rn << 5) | rd
@@ -492,6 +493,20 @@ fn extr_32_ror() {
     step(&mut c, &mut m).unwrap();
     assert_eq!(c.x[0], 0xF000_0000);
 }
+/// `lsb == 0` selects the low register. The shifts were written as two halves,
+/// which cannot express it: the X form returned the high register instead and
+/// the W form shifted by 32.
+#[test]
+fn extr_with_zero_lsb_returns_the_low_register() {
+    for (sf, expected) in [(1, 0x2222_0000_0000_0002), (0, 0x0000_0002)] {
+        let (mut c, mut m) = cpu_with_code(&[encode_extr(sf, sf, 2, 0, 1, 0)]);
+        c.x[1] = 0x1111_0000_0000_0001;
+        c.x[2] = 0x2222_0000_0000_0002;
+        step(&mut c, &mut m).unwrap();
+        assert_eq!(c.x[0], expected);
+    }
+}
+
 #[test]
 fn extr_64_concat() {
     let (mut c, mut m) = cpu_with_code(&[encode_extr(1, 1, 2, 8, 1, 0)]);
@@ -512,4 +527,106 @@ fn adrp_page_aligned() {
     step(&mut c, &mut m).unwrap();
     let expected = (CODE_BASE & !0xFFF) + 0x4000;
     assert_eq!(c.x[0], expected);
+}
+
+// ── Defects found by comparing random instruction sequences with the JIT ────
+
+fn run_one(raw: u32, x1: u64, x2: u64, sp: u64) -> Aarch64ArchState {
+    let (mut c, mut m) = cpu_with_code(&[raw]);
+    c.x[0] = u64::MAX;
+    c.x[1] = x1;
+    c.x[2] = x2;
+    c.sp_el1 = sp;
+    step(&mut c, &mut m).unwrap();
+    c
+}
+
+/// Register 31 as the destination of AND/ORR/EOR (immediate) is SP. It was
+/// taken for XZR, so `AND SP, X1, #-16`, how compilers align a stack, did
+/// nothing.
+#[test]
+fn logical_immediate_can_write_the_stack_pointer() {
+    let c = run_one(
+        encode_and_imm(1, 1, 60, 59, 1, 31),
+        0x1_0000_0017,
+        0,
+        0x8000,
+    );
+    assert_eq!(c.sp_el1, 0x1_0000_0010, "AND SP, X1, #-16");
+    let c = run_one(encode_orr_imm(1, 1, 0, 0, 1, 31), 0x10, 0, 0x8000);
+    assert_eq!(c.sp_el1, 0x11, "ORR SP, X1, #1");
+    let c = run_one(encode_eor_imm(1, 1, 0, 0, 1, 31), 0x11, 0, 0x8000);
+    assert_eq!(c.sp_el1, 0x10, "EOR SP, X1, #1");
+}
+
+/// The flag-setting form has no SP destination: `TST X1, #1`.
+#[test]
+fn ands_immediate_still_discards_into_xzr() {
+    let c = run_one(encode_ands_imm(1, 1, 0, 0, 1, 31), 1, 0, 0x8000);
+    assert_eq!(c.sp_el1, 0x8000);
+    assert_eq!(c.nzcv, 0);
+}
+
+/// Register 31 as the source of ADDS/SUBS (immediate) is SP. It read as zero,
+/// so `CMP SP, #imm` compared the wrong value.
+#[test]
+fn flag_setting_add_sub_immediate_reads_the_stack_pointer() {
+    let c = run_one(encode_subs_imm(1, 0, 0x10, 31, 0), 0, 0, 0x8010);
+    assert_eq!(c.x[0], 0x8000);
+    assert_eq!(c.nzcv, 0x2000_0000, "C set: no borrow");
+    let c = run_one(encode_adds_imm(1, 0, 0x10, 31, 0), 0, 0, 0x8010);
+    assert_eq!(c.x[0], 0x8020);
+}
+
+/// The field mask was built with a shift by the field width, which wraps when
+/// the field is the whole register: in release builds `LSR X0, X1, #0` was 0.
+#[test]
+fn bitfield_moves_of_the_whole_register_copy_it() {
+    let value = 0x9234_5678_9ABC_DEF0;
+    for (raw, what) in [
+        (encode_bfm(1, 1, 0, 63, 1, 0), "BFM X0, X1, #0, #63"),
+        (0xD340_FC20, "LSR X0, X1, #0"),
+        (0x9340_FC20, "ASR X0, X1, #0"),
+    ] {
+        assert_eq!(run_one(raw, value, 0, 0).x[0], value, "{what}");
+    }
+}
+
+/// W forms clear the upper half of the destination whatever the operands hold.
+#[test]
+fn w_form_msub_and_rev16_clear_the_upper_half() {
+    let msub = 0x1B02_8020 | 3 << 10; // MSUB W0, W1, W2, W3
+    let (mut c, mut m) = cpu_with_code(&[msub]);
+    (c.x[1], c.x[2], c.x[3]) = (2, 3, 0xFFFF_FFFF_0000_000A);
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[0], 4);
+
+    let c = run_one(0x5AC0_0420, 0xFFFF_FFFF_1122_3344, 0, 0); // REV16 W0, W1
+    assert_eq!(c.x[0], 0x2211_4433);
+}
+
+/// REV32 swaps bytes inside each word. The words were swapped too, which is
+/// what REV does.
+#[test]
+fn rev32_keeps_the_words_in_place() {
+    let c = run_one(0xDAC0_0820, 0x1122_3344_5566_7788, 0, 0); // REV32 X0, X1
+    assert_eq!(c.x[0], 0x4433_2211_8877_6655);
+    let c = run_one(0xDAC0_0C20, 0x1122_3344_5566_7788, 0, 0); // REV X0, X1
+    assert_eq!(c.x[0], 0x8877_6655_4433_2211);
+}
+
+/// LDTR/STTR have an offset and no writeback. They were decoded as pre-index,
+/// so a kernel user access with an offset also moved its base register.
+#[test]
+fn unprivileged_load_and_store_leave_the_base_alone() {
+    for (raw, what) in [
+        (0xF840_8820, "LDTR X0, [X1, #8]"),
+        (0xF800_8820, "STTR X0, [X1, #8]"),
+        (0x3841_0820, "LDTRB W0, [X1, #16]"),
+    ] {
+        let c = run_one(raw, DATA_BASE, 0, 0);
+        assert_eq!(c.x[1], DATA_BASE, "{what}");
+    }
+    let c = run_one(0xF840_8C20, DATA_BASE, 0, 0); // LDR X0, [X1, #8]!
+    assert_eq!(c.x[1], DATA_BASE + 8);
 }

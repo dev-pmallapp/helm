@@ -104,8 +104,10 @@ pub(super) fn decode_ldst(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // ── Unscaled immediate (LDUR/STUR): bit24=0, bit21=0, bits[11:10]=00 ──
-    if bit(raw, 24) == 0 && bit(raw, 21) == 0 && bits(raw, 11, 10) == 0b00 {
+    // ── Unscaled immediate: bit24=0, bit21=0, no writeback ────────────────
+    // bits[11:10]: 00 = LDUR/STUR, 10 = LDTR/STTR. The latter should check
+    // permissions as EL0 does; that is not modelled.
+    if bit(raw, 24) == 0 && bit(raw, 21) == 0 && bit(raw, 10) == 0 {
         let imm9 = bits(raw, 20, 12);
         i.imm = sext(imm9 as u64, 9);
         let store = opc & 1 == 0;

@@ -128,11 +128,8 @@ pub(super) fn apply_shift(val: u64, stype: u32, amt: u32, sf: bool) -> u64 {
 pub(super) fn binop_imm(a: &mut Aarch64ArchState, i: &Instruction, f: impl Fn(u64, u64) -> u64) {
     let src = a.read_x(i.rn);
     let res = f(src, i.imm as u64);
-    if i.sf {
-        a.write_x(i.rd, res);
-    } else {
-        a.write_x(i.rd, (res as u32) as u64);
-    }
+    let res = if i.sf { res } else { (res as u32) as u64 };
+    a.write_xsp(i.rd, res);
 }
 
 /// Logical immediate with flag-setting (ANDS). Rn=31 means XZR. Rd=31 also XZR.
@@ -204,7 +201,7 @@ pub(super) fn exec_sbfm(a: &mut Aarch64ArchState, i: &Instruction) {
     let val = if imms >= immr {
         // SBFX / ASR: extract bits [imms:immr] and sign-extend
         let width = imms - immr + 1;
-        let extracted = (src >> immr) & ((1u64 << width) - 1);
+        let extracted = (src >> immr) & (u64::MAX >> (64 - width));
         sign_extend_bits(extracted, width as usize)
     } else {
         // SXTB/SXTH/SXTW / shift-insert (imms < immr = left-shift case)
@@ -212,7 +209,7 @@ pub(super) fn exec_sbfm(a: &mut Aarch64ArchState, i: &Instruction) {
         // sign-extend from the actual top bit of the inserted field.
         let width = imms + 1;
         let shift = esize - immr;
-        let bits = src & ((1u64 << width) - 1);
+        let bits = src & (u64::MAX >> (64 - width));
         let shifted = bits << shift;
         sign_extend_bits(shifted, (width + shift) as usize)
     };
@@ -232,12 +229,12 @@ pub(super) fn exec_ubfm(a: &mut Aarch64ArchState, i: &Instruction) {
     let val = if imms >= immr {
         // UBFX / LSR: extract bitfield [imms:immr]
         let width = imms - immr + 1;
-        (src >> immr) & ((1u64 << width) - 1)
+        (src >> immr) & (u64::MAX >> (64 - width))
     } else {
         // LSL / zero-insert (imms < immr = left-shift case)
         // extract low (imms+1) bits, shift left by (esize - immr)
         let width = imms + 1;
-        let bits = src & ((1u64 << width) - 1);
+        let bits = src & (u64::MAX >> (64 - width));
         bits << (esize - immr)
     };
     let val = if i.sf { val } else { val & 0xFFFF_FFFF };
@@ -263,7 +260,7 @@ pub(super) fn exec_bfm(a: &mut Aarch64ArchState, i: &Instruction) {
     } else {
         imms + 1
     };
-    let mask = (1u64 << width) - 1;
+    let mask = u64::MAX >> (64 - width);
     let extracted = if imms >= immr {
         (src >> immr) & mask
     } else {

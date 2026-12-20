@@ -81,7 +81,7 @@ pub fn exec_ldst(
                 .read(ea, sz, AccessType::Load)
                 .map_err(|e| mem_fault_load(e, ea))?;
             let v2 = mem
-                .read(ea + sz as u64, sz, AccessType::Load)
+                .read(ea.wrapping_add(sz as u64), sz, AccessType::Load)
                 .map_err(|e| mem_fault_load(e, ea))?;
             let (v1, v2) = if insn.signed_load {
                 (sign_extend(v1, sz), sign_extend(v2, sz))
@@ -100,8 +100,15 @@ pub fn exec_ldst(
             let v1 = a.read_x(insn.rd);
             let v2 = a.read_x(insn.pair_second);
             write_mem(a, mem, ea, sz, v1, AccessType::Store).map_err(|e| mem_fault_store(e, ea))?;
-            write_mem(a, mem, ea + sz as u64, sz, v2, AccessType::Store)
-                .map_err(|e| mem_fault_store(e, ea))?;
+            write_mem(
+                a,
+                mem,
+                ea.wrapping_add(sz as u64),
+                sz,
+                v2,
+                AccessType::Store,
+            )
+            .map_err(|e| mem_fault_store(e, ea))?;
             writeback_pre(a, insn, base, ea);
             writeback_post(a, insn, ea);
         }
@@ -148,8 +155,8 @@ pub fn exec_ldst(
                 .read(base, sz, AccessType::Atomic)
                 .map_err(|e| mem_fault_load(e, base))?;
             let v1 = mem
-                .read(base + sz as u64, sz, AccessType::Atomic)
-                .map_err(|e| mem_fault_load(e, base + sz as u64))?;
+                .read(base.wrapping_add(sz as u64), sz, AccessType::Atomic)
+                .map_err(|e| mem_fault_load(e, base.wrapping_add(sz as u64)))?;
             a.write_x(insn.rd, v0);
             a.write_x(insn.pair_second, v1);
             a.exclusive_addr = Some(base);
@@ -172,8 +179,15 @@ pub fn exec_ldst(
                 let v1 = a.read_x(insn.pair_second);
                 write_mem(a, mem, base, sz, v0, AccessType::Atomic)
                     .map_err(|e| mem_fault_store(e, base))?;
-                write_mem(a, mem, base + sz as u64, sz, v1, AccessType::Atomic)
-                    .map_err(|e| mem_fault_store(e, base + sz as u64))?;
+                write_mem(
+                    a,
+                    mem,
+                    base.wrapping_add(sz as u64),
+                    sz,
+                    v1,
+                    AccessType::Atomic,
+                )
+                .map_err(|e| mem_fault_store(e, base.wrapping_add(sz as u64)))?;
                 a.write_x(insn.rm, 0); // success
             } else {
                 a.write_x(insn.rm, 1); // failure
@@ -243,8 +257,8 @@ pub fn exec_ldst(
                     .read(load_addr, 8, AccessType::Load)
                     .map_err(|e| mem_fault_load(e, load_addr))?;
                 let hi = mem
-                    .read(load_addr + 8, 8, AccessType::Load)
-                    .map_err(|e| mem_fault_load(e, load_addr + 8))?;
+                    .read(load_addr.wrapping_add(8), 8, AccessType::Load)
+                    .map_err(|e| mem_fault_load(e, load_addr.wrapping_add(8)))?;
                 a.v[insn.rd as usize] = (hi as u128) << 64 | lo as u128;
             }
             if insn.imm != i64::MIN && insn.pre_index {
@@ -301,12 +315,12 @@ pub fn exec_ldst(
                 write_mem(
                     a,
                     mem,
-                    store_addr + 8,
+                    store_addr.wrapping_add(8),
                     8,
                     (val >> 64) as u64,
                     AccessType::Store,
                 )
-                .map_err(|e| mem_fault_store(e, store_addr + 8))?;
+                .map_err(|e| mem_fault_store(e, store_addr.wrapping_add(8)))?;
             }
             if insn.imm != i64::MIN && insn.pre_index {
                 a.write_xsp(insn.rn, store_addr);
@@ -335,8 +349,8 @@ pub fn exec_ldst(
                     .read(addr, 8, AccessType::Load)
                     .map_err(|e| mem_fault_load(e, addr))?;
                 let hi = mem
-                    .read(addr + 8, 8, AccessType::Load)
-                    .map_err(|e| mem_fault_load(e, addr + 8))?;
+                    .read(addr.wrapping_add(8), 8, AccessType::Load)
+                    .map_err(|e| mem_fault_load(e, addr.wrapping_add(8)))?;
                 a.v[insn.rd as usize] = (hi as u128) << 64 | lo as u128;
             }
         }
@@ -356,8 +370,15 @@ pub fn exec_ldst(
             } else {
                 write_mem(a, mem, addr, 8, val as u64, AccessType::Store)
                     .map_err(|e| mem_fault_store(e, addr))?;
-                write_mem(a, mem, addr + 8, 8, (val >> 64) as u64, AccessType::Store)
-                    .map_err(|e| mem_fault_store(e, addr + 8))?;
+                write_mem(
+                    a,
+                    mem,
+                    addr.wrapping_add(8),
+                    8,
+                    (val >> 64) as u64,
+                    AccessType::Store,
+                )
+                .map_err(|e| mem_fault_store(e, addr.wrapping_add(8)))?;
             }
         }
         LdpSimd => {
@@ -374,8 +395,8 @@ pub fn exec_ldst(
                     .read(eff, sz, AccessType::Load)
                     .map_err(|e| mem_fault_load(e, eff))?;
                 let v2 = mem
-                    .read(eff + sz as u64, sz, AccessType::Load)
-                    .map_err(|e| mem_fault_load(e, eff + sz as u64))?;
+                    .read(eff.wrapping_add(sz as u64), sz, AccessType::Load)
+                    .map_err(|e| mem_fault_load(e, eff.wrapping_add(sz as u64)))?;
                 a.v[insn.rd as usize] = v1 as u128;
                 a.v[insn.pair_second as usize] = v2 as u128;
             } else {
@@ -384,15 +405,15 @@ pub fn exec_ldst(
                     .read(eff, 8, AccessType::Load)
                     .map_err(|e| mem_fault_load(e, eff))?;
                 let hi1 = mem
-                    .read(eff + 8, 8, AccessType::Load)
-                    .map_err(|e| mem_fault_load(e, eff + 8))?;
+                    .read(eff.wrapping_add(8), 8, AccessType::Load)
+                    .map_err(|e| mem_fault_load(e, eff.wrapping_add(8)))?;
                 a.v[insn.rd as usize] = (hi1 as u128) << 64 | lo1 as u128;
                 let lo2 = mem
-                    .read(eff + 16, 8, AccessType::Load)
-                    .map_err(|e| mem_fault_load(e, eff + 16))?;
+                    .read(eff.wrapping_add(16), 8, AccessType::Load)
+                    .map_err(|e| mem_fault_load(e, eff.wrapping_add(16)))?;
                 let hi2 = mem
-                    .read(eff + 24, 8, AccessType::Load)
-                    .map_err(|e| mem_fault_load(e, eff + 24))?;
+                    .read(eff.wrapping_add(24), 8, AccessType::Load)
+                    .map_err(|e| mem_fault_load(e, eff.wrapping_add(24)))?;
                 a.v[insn.pair_second as usize] = (hi2 as u128) << 64 | lo2 as u128;
             }
             if insn.pre_index || insn.post_index {
@@ -422,23 +443,44 @@ pub fn exec_ldst(
                 write_mem(
                     a,
                     mem,
-                    eff + sz as u64,
+                    eff.wrapping_add(sz as u64),
                     sz,
                     a.v[insn.pair_second as usize] as u64,
                     AccessType::Store,
                 )
-                .map_err(|e| mem_fault_store(e, eff + sz as u64))?;
+                .map_err(|e| mem_fault_store(e, eff.wrapping_add(sz as u64)))?;
             } else {
                 let v1 = a.v[insn.rd as usize];
                 write_mem(a, mem, eff, 8, v1 as u64, AccessType::Store)
                     .map_err(|e| mem_fault_store(e, eff))?;
-                write_mem(a, mem, eff + 8, 8, (v1 >> 64) as u64, AccessType::Store)
-                    .map_err(|e| mem_fault_store(e, eff + 8))?;
+                write_mem(
+                    a,
+                    mem,
+                    eff.wrapping_add(8),
+                    8,
+                    (v1 >> 64) as u64,
+                    AccessType::Store,
+                )
+                .map_err(|e| mem_fault_store(e, eff.wrapping_add(8)))?;
                 let v2 = a.v[insn.pair_second as usize];
-                write_mem(a, mem, eff + 16, 8, v2 as u64, AccessType::Store)
-                    .map_err(|e| mem_fault_store(e, eff + 16))?;
-                write_mem(a, mem, eff + 24, 8, (v2 >> 64) as u64, AccessType::Store)
-                    .map_err(|e| mem_fault_store(e, eff + 24))?;
+                write_mem(
+                    a,
+                    mem,
+                    eff.wrapping_add(16),
+                    8,
+                    v2 as u64,
+                    AccessType::Store,
+                )
+                .map_err(|e| mem_fault_store(e, eff.wrapping_add(16)))?;
+                write_mem(
+                    a,
+                    mem,
+                    eff.wrapping_add(24),
+                    8,
+                    (v2 >> 64) as u64,
+                    AccessType::Store,
+                )
+                .map_err(|e| mem_fault_store(e, eff.wrapping_add(24)))?;
             }
             if insn.pre_index || insn.post_index {
                 let wb = if insn.post_index { addr } else { eff };

@@ -56,14 +56,14 @@ pub fn exec_dp(
             }
         }
         AddsImm => {
-            let rn = a.read_x(insn.rn);
+            let rn = a.read_xsp(insn.rn);
             let imm = insn.imm as u64;
             let (res, c, v) = awc(rn, imm, false, insn.sf);
             set_flags(a, res, c, v, insn.sf);
             a.write_x(insn.rd, res);
         }
         SubsImm => {
-            let rn = a.read_x(insn.rn);
+            let rn = a.read_xsp(insn.rn);
             let imm = insn.imm as u64;
             let (res, c, v) = awc(rn, !imm, true, insn.sf);
             set_flags(a, res, c, v, insn.sf);
@@ -126,15 +126,12 @@ pub fn exec_dp(
             let immr = insn.imm as u32;
             let rs1 = a.read_x(insn.rn);
             let rs2 = a.read_x(insn.rm);
+            // The result is the low half of `Rn:Rm >> lsb`.
             let val = if insn.sf {
-                if immr == 0 {
-                    rs1
-                } else {
-                    (rs1 << (64 - immr)) | (rs2 >> immr)
-                }
+                ((u128::from(rs1) << 64 | u128::from(rs2)) >> immr) as u64
             } else {
-                let r = ((rs1 as u32) << (32 - immr)) | ((rs2 as u32) >> immr);
-                r as u64
+                let pair = u64::from(rs1 as u32) << 32 | u64::from(rs2 as u32);
+                u64::from((pair >> immr) as u32)
             };
             a.write_x(insn.rd, val);
         }
@@ -248,7 +245,7 @@ pub fn exec_dp(
         Rev16 => {
             let src = a.read_x(insn.rn);
             let v = ((src & 0xFF00_FF00_FF00_FF00) >> 8) | ((src & 0x00FF_00FF_00FF_00FF) << 8);
-            a.write_x(insn.rd, v);
+            a.write_x(insn.rd, if insn.sf { v } else { v & 0xFFFF_FFFF });
         }
         Rev32 => {
             let src = a.read_x(insn.rn);
@@ -256,7 +253,7 @@ pub fn exec_dp(
             let lo = src as u32;
             a.write_x(
                 insn.rd,
-                ((lo.swap_bytes() as u64) << 32) | hi.swap_bytes() as u64,
+                ((hi.swap_bytes() as u64) << 32) | lo.swap_bytes() as u64,
             );
         }
         Rbit => {

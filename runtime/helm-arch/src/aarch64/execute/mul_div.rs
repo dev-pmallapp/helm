@@ -42,7 +42,7 @@ pub fn exec_mul_div(
                 0
             };
             let res = ra.wrapping_sub(rn.wrapping_mul(rm));
-            a.write_x(insn.rd, res);
+            a.write_x(insn.rd, if insn.sf { res } else { res & 0xFFFF_FFFF });
         }
         Smulh => {
             let rn = a.read_x(insn.rn) as i64 as i128;
