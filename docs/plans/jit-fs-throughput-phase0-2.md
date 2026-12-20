@@ -3,8 +3,9 @@
 **Created:** 2026-12-20
 **Goal:** take full-system (FS) AArch64 execution from ~6 MIPS to 250+ MIPS on the
 existing dynasm backend, without changing guest-visible behaviour.
-**Out of scope:** an IR with register allocation (phase 3). Decide on that only
-after the phase 2 gate, from measurements.
+**Out of scope:** an IR with register allocation, planned separately in
+[phase 3](jit-full-phase3.md). Decide on that only after the phase 2 gate, from
+measurements.
 
 This plan is written to be executed over several sessions. Each task is sized to
 be finished, tested and committed in one sitting. Start at

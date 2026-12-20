@@ -31,6 +31,7 @@ These are **not** fully replaced by the cursor execution series; keep them for d
 | [`aarch64-se-real-guest-threads.md`](aarch64-se-real-guest-threads.md) | SE `clone`/host threads | Separate long-horizon |
 | [`jit-rmsb-phase1-phase2.md`](jit-rmsb-phase1-phase2.md) | JIT performance phases | Orthogonal to correctness fixes; run after FS JIT vCPU context is stable |
 | [`jit-fs-throughput-phase0-2.md`](jit-fs-throughput-phase0-2.md) | JIT correctness and FS throughput, phases 0-2 | **Active.** Picks up where the RMSB plan stopped; session-by-session status lives there |
+| [`jit-full-phase3.md`](jit-full-phase3.md) | Full JIT, phase 3: full opcode coverage, optimizing IR | Planned. Starts after the phase 2 gate |
 
 ---
 
