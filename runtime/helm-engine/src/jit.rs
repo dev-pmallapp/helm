@@ -550,7 +550,7 @@ impl<T: TimingModel> HelmEngine<T> {
         insns
     }
 
-    #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+    #[cfg(feature = "jit")]
     fn maybe_note_aarch64_trace_candidate(&mut self, start_pc: u64, next_pc: u64) {
         let should_decode = {
             let recorder = self
@@ -934,7 +934,7 @@ impl<T: TimingModel> HelmEngine<T> {
                     DispatchDecision::Execute => {}
                 }
             }
-            #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+            #[cfg(feature = "jit")]
             {
                 let trace_retired_before = retired;
                 match unsafe {
@@ -1092,7 +1092,7 @@ impl<T: TimingModel> HelmEngine<T> {
                         }
                     };
 
-                    #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+                    #[cfg(feature = "jit")]
                     if exit_code == EXIT_END_OF_BLOCK {
                         let next_pc = flat_regs[regs::REG_PC];
                         self.maybe_note_aarch64_trace_candidate(pc, next_pc);

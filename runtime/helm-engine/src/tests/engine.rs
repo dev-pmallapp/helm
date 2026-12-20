@@ -1435,6 +1435,11 @@ fn jit_ubfm_compiles_without_fallback() {
 #[cfg(all(feature = "jit-dynasm", not(feature = "jit-stencil")))]
 #[test]
 fn jit_se_elf_smoke_runs_without_native_fault() {
+    // Downloaded asset, absent from a clean checkout.
+    if !std::path::Path::new(DEFAULT_INFLATE_TEST).exists() {
+        return;
+    }
+
     let mut engine = HelmEngine::new(
         Isa::AArch64,
         ExecMode::Syscall,

@@ -655,10 +655,10 @@ pub struct HelmEngine<T: TimingModel> {
     #[cfg(feature = "jit")]
     pub jit_se_tlb: Option<Box<helm_jit::helpers::JitSeTlb>>,
     /// Conservative trace cache placeholder for future trace-JIT activation.
-    #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+    #[cfg(feature = "jit")]
     jit_trace_cache: Option<helm_jit::trace::exit::TraceCache>,
     /// Hot backward-branch tracker for future trace-JIT activation.
-    #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+    #[cfg(feature = "jit")]
     jit_trace_recorder: Option<helm_jit::trace::recorder::TraceRecorder>,
     /// JIT debug/trace controller (breakpoints, trace windows, insn-count triggers).
     #[cfg(feature = "jit")]
@@ -838,7 +838,7 @@ impl<T: TimingModel> HelmEngine<T> {
             });
     }
 
-    #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+    #[cfg(feature = "jit")]
     fn invalidate_jit_traces(&mut self, event: helm_jit::trace::exit::TraceInvalidationEvent) {
         if let Some(cache) = &mut self.jit_trace_cache {
             let _ = cache.invalidate_for_event_with_stats(event, &self.jit_stats);
@@ -1080,9 +1080,9 @@ impl<T: TimingModel> HelmEngine<T> {
             jit_decode_buf: Vec::with_capacity(64),
             #[cfg(feature = "jit")]
             jit_se_tlb: None,
-            #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+            #[cfg(feature = "jit")]
             jit_trace_cache: None,
-            #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+            #[cfg(feature = "jit")]
             jit_trace_recorder: None,
             #[cfg(feature = "jit")]
             jit_debug: helm_jit::debug::JitDebugController::new(),
@@ -1366,7 +1366,7 @@ impl<T: TimingModel> HelmEngine<T> {
                 stats.cache_promotions = cache.promotions();
                 stats.cache_evictions = cache.evictions();
             }
-            #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+            #[cfg(feature = "jit")]
             if let Some(cache) = &self.jit_trace_cache {
                 stats.trace_cache_entries = cache.len();
             }
@@ -2666,7 +2666,7 @@ impl<T: TimingModel> HelmEngine<T> {
                     machine.vcpus[i].fs.decode_cache.flush();
                 }
             }
-            #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+            #[cfg(feature = "jit")]
             if let Some(cache) = &mut self.jit_trace_cache {
                 let _ = cache.invalidate_for_event_with_stats(
                     helm_jit::trace::exit::TraceInvalidationEvent::CodePatch,
@@ -3050,7 +3050,7 @@ impl<T: TimingModel> HelmEngine<T> {
                         if let Some(tlb) = &mut self.jit_se_tlb {
                             tlb.flush();
                         }
-                        #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+                        #[cfg(feature = "jit")]
                         self.invalidate_jit_traces(
                             helm_jit::trace::exit::TraceInvalidationEvent::AddressSpaceChange,
                         );
@@ -3099,7 +3099,7 @@ impl<T: TimingModel> HelmEngine<T> {
                 // ECALL does not advance PC automatically; execute.rs returns
                 // Err(EnvironmentCall) before advancing, so we advance here.
                 self.riscv_mut().pc = self.riscv().pc.wrapping_add(4);
-                #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+                #[cfg(feature = "jit")]
                 {
                     if matches!(nr, 214 | 215 | 222) {
                         self.invalidate_jit_traces(

@@ -71,6 +71,29 @@ jobs:
       - name: Run test suite
         run: cargo test --workspace
 
+  jit:
+    name: JIT (${{ matrix.backend }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [jit-dynasm, jit-stencil, jit-tiered]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run helm-jit tests
+        run: cargo test -p helm-jit --features backend-dynasm,backend-stencil
+
+      - name: Run helm-engine tests
+        run: cargo test -p helm-engine --features ${{ matrix.backend }}
+
   stats:
     name: Stats
     runs-on: ubuntu-latest
