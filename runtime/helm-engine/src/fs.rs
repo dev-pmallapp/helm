@@ -381,9 +381,17 @@ impl PageTableSpan {
     }
 }
 
+/// Bits in [`PageTableTracker::pages`], one per 4 KiB page, modulo the size.
+const PAGE_FILTER_BITS: u64 = 1 << 16;
+
 #[derive(Default)]
 struct PageTableTracker {
     spans: Vec<PageTableSpan>,
+    /// Which pages hold a table, so that an ordinary store is dismissed with
+    /// one bit test. Linux has hundreds of tables, and scanning `spans` on
+    /// every store took a fifth of the run time. Pages 256 MiB apart share a
+    /// bit; `spans` decides.
+    pages: Vec<u64>,
     valid: bool,
     signature: u64,
 }
@@ -393,6 +401,27 @@ impl PageTableTracker {
         self.spans.clear();
         self.valid = false;
         self.signature = 0;
+    }
+
+    /// Whether a write touches a page-table span.
+    fn is_table(&self, addr: u64, size: usize) -> bool {
+        let last = addr.saturating_add(size.saturating_sub(1) as u64);
+        let marked = |addr: u64| {
+            let bit = (addr >> 12) % PAGE_FILTER_BITS;
+            self.pages[(bit / 64) as usize] >> (bit % 64) & 1 != 0
+        };
+        (marked(addr) || marked(last)) && self.spans.iter().any(|span| span.intersects(addr, size))
+    }
+
+    fn build_filter(&mut self) {
+        self.pages.clear();
+        self.pages.resize((PAGE_FILTER_BITS / 64) as usize, 0);
+        for span in &self.spans {
+            for page in span.base >> 12..=(span.base + span.size - 1) >> 12 {
+                let bit = page % PAGE_FILTER_BITS;
+                self.pages[(bit / 64) as usize] |= 1 << (bit % 64);
+            }
+        }
     }
 
     fn note_write(
@@ -409,10 +438,7 @@ impl PageTableTracker {
         if !self.valid || self.signature != signature {
             self.rebuild(sys_mem, mmu_cfg);
         }
-        self.spans
-            .iter()
-            .copied()
-            .any(|span| span.intersects(addr, size))
+        self.is_table(addr, size)
     }
 
     fn rebuild(&mut self, sys_mem: &mut HelmAddressSpace, mmu_cfg: &MmuConfig) {
@@ -421,6 +447,7 @@ impl PageTableTracker {
         for root in active_translation_roots(mmu_cfg) {
             collect_table_spans(sys_mem, root, &mut seen, &mut self.spans);
         }
+        self.build_filter();
         self.valid = true;
         self.signature = page_table_tracker_signature(mmu_cfg);
     }
@@ -1983,6 +2010,29 @@ mod tests {
 
         fn region_size(&self) -> u64 {
             0x1000
+        }
+    }
+
+    /// The page filter in front of the exact check may only skip work: missing
+    /// a store to a page table leaves stale translations in the TLB.
+    #[test]
+    fn page_table_writes_are_detected_exactly_whatever_the_filter_says() {
+        let alias = PAGE_FILTER_BITS << 12;
+        let bases = [0x4000_0000u64, 0x4000_3000, 0x4000_3000 + 5 * alias];
+        let mut tracker = PageTableTracker::default();
+        for base in bases {
+            tracker.spans.push(PageTableSpan { base, size: 4096 });
+        }
+        tracker.build_filter();
+
+        for base in bases.into_iter().chain([0x4000_0000 + alias, 0x4800_0000]) {
+            for offset in -20i64..4120 {
+                for size in [1, 4, 8, 16] {
+                    let addr = base.wrapping_add_signed(offset);
+                    let exact = tracker.spans.iter().any(|s| s.intersects(addr, size));
+                    assert_eq!(tracker.is_table(addr, size), exact, "{addr:#x}+{size}");
+                }
+            }
         }
     }
 
