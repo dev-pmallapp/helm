@@ -262,44 +262,129 @@ pub fn exec_simd(
         }
 
         // ── SIMD UMOV / SMOV (move element to GPR) ──────────────────────
-        SimdUmov => {
+        SimdUmov | SimdSmov => {
+            // The element size is the lowest set bit of imm5.
             let imm5 = insn.imm as u32;
-            let v = a.v[insn.rn as usize];
-            if imm5 & 8 != 0 {
-                // 64-bit element
-                let idx = (imm5 >> 4) & 1;
-                let val = if idx == 0 { v as u64 } else { (v >> 64) as u64 };
-                a.write_x(insn.rd, val);
-            } else if imm5 & 4 != 0 {
-                let idx = (imm5 >> 3) & 3;
-                let val = ((v >> (idx * 32)) & 0xFFFF_FFFF) as u64;
-                a.write_x(insn.rd, val);
-            } else if imm5 & 2 != 0 {
-                let idx = (imm5 >> 2) & 7;
-                let val = ((v >> (idx * 16)) & 0xFFFF) as u64;
-                a.write_x(insn.rd, val);
-            } else if imm5 & 1 != 0 {
-                let idx = (imm5 >> 1) & 15;
-                let val = ((v >> (idx * 8)) & 0xFF) as u64;
-                a.write_x(insn.rd, val);
+            if imm5 & 0xF == 0 {
+                return Err(HartException::IllegalInstruction {
+                    pc: a.pc,
+                    raw: insn.raw,
+                });
             }
+            let sh = (imm5 & 0xF).trailing_zeros();
+            let idx = imm5 >> (sh + 1);
+            let bits = 8u32 << sh;
+            let v = a.v[insn.rn as usize];
+            let raw = ((v >> (idx * bits)) & ((1u128 << bits) - 1)) as u64;
+            let val = if insn.opcode == SimdSmov {
+                let ext = ((raw << (64 - bits)) as i64 >> (64 - bits)) as u64;
+                if insn.sf {
+                    ext
+                } else {
+                    ext & 0xFFFF_FFFF
+                }
+            } else {
+                raw
+            };
+            a.write_x(insn.rd, val);
         }
-        SimdSmov => {
+
+        // ── SIMD DUP (element): replicate Vn[index] across the vector ─────
+        SimdDupElem => {
             let imm5 = insn.imm as u32;
-            let v = a.v[insn.rn as usize];
-            if imm5 & 4 != 0 {
-                let idx = (imm5 >> 3) & 3;
-                let val = ((v >> (idx * 32)) & 0xFFFF_FFFF) as u64;
-                a.write_x(insn.rd, val as i32 as i64 as u64);
-            } else if imm5 & 2 != 0 {
-                let idx = (imm5 >> 2) & 7;
-                let val = ((v >> (idx * 16)) & 0xFFFF) as u64;
-                a.write_x(insn.rd, val as i16 as i64 as u64);
-            } else if imm5 & 1 != 0 {
-                let idx = (imm5 >> 1) & 15;
-                let val = ((v >> (idx * 8)) & 0xFF) as u64;
-                a.write_x(insn.rd, val as i8 as i64 as u64);
+            let sh = (imm5 & 0xF).trailing_zeros();
+            if imm5 & 0xF == 0 || (sh == 3 && !insn.sf) {
+                return Err(HartException::IllegalInstruction {
+                    pc: a.pc,
+                    raw: insn.raw,
+                });
             }
+            let idx = imm5 >> (sh + 1);
+            let bits = 8u32 << sh;
+            let e = (a.v[insn.rn as usize] >> (idx * bits)) & ((1u128 << bits) - 1);
+            let total = if insn.sf { 128 } else { 64 };
+            let mut val = 0u128;
+            let mut pos = 0;
+            while pos < total {
+                val |= e << pos;
+                pos += bits;
+            }
+            a.v[insn.rd as usize] = val;
+        }
+
+        // ── SIMD INS (element): Vd.T[i1] = Vn.T[i2] ──────────────────────
+        SimdInsElem => {
+            let imm5 = (insn.imm as u32) & 0x1F;
+            let imm4 = ((insn.imm as u32) >> 5) & 0xF;
+            if imm5 & 0xF == 0 {
+                return Err(HartException::IllegalInstruction {
+                    pc: a.pc,
+                    raw: insn.raw,
+                });
+            }
+            let sh = (imm5 & 0xF).trailing_zeros();
+            let dst = imm5 >> (sh + 1);
+            let src = imm4 >> sh;
+            let bits = 8u32 << sh;
+            let mask = (1u128 << bits) - 1;
+            let e = (a.v[insn.rn as usize] >> (src * bits)) & mask;
+            let d = &mut a.v[insn.rd as usize];
+            *d = (*d & !(mask << (dst * bits))) | (e << (dst * bits));
+        }
+
+        // ── SIMD TBL / TBX ───────────────────────────────────────────────
+        SimdTbl | SimdTbx => {
+            let regs = insn.imm as usize + 1;
+            let mut table = [0u8; 64];
+            for r in 0..regs {
+                let reg = (insn.rn as usize + r) % 32;
+                table[r * 16..r * 16 + 16].copy_from_slice(&a.v[reg].to_le_bytes());
+            }
+            let idx = a.v[insn.rm as usize].to_le_bytes();
+            let old = a.v[insn.rd as usize].to_le_bytes();
+            let n = if insn.sf { 16 } else { 8 };
+            let mut out = [0u8; 16];
+            for k in 0..n {
+                let ix = idx[k] as usize;
+                out[k] = if ix < regs * 16 {
+                    table[ix]
+                } else if insn.opcode == SimdTbx {
+                    old[k]
+                } else {
+                    0
+                };
+            }
+            a.v[insn.rd as usize] = u128::from_le_bytes(out);
+        }
+
+        // ── SIMD ZIP / UZP / TRN ─────────────────────────────────────────
+        SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 => {
+            let ebytes = 1usize << insn.size;
+            let total = if insn.sf { 16usize } else { 8 };
+            let elems = total / ebytes;
+            let half = elems / 2;
+            let n = a.v[insn.rn as usize].to_le_bytes();
+            let m = a.v[insn.rm as usize].to_le_bytes();
+            let mut out = [0u8; 16];
+            for e in 0..elems {
+                let (src, idx): (&[u8; 16], usize) = match insn.opcode {
+                    SimdZip1 => (if e & 1 == 0 { &n } else { &m }, e / 2),
+                    SimdZip2 => (if e & 1 == 0 { &n } else { &m }, half + e / 2),
+                    SimdUzp1 | SimdUzp2 => {
+                        let odd = usize::from(insn.opcode == SimdUzp2);
+                        if e < half {
+                            (&n, 2 * e + odd)
+                        } else {
+                            (&m, 2 * (e - half) + odd)
+                        }
+                    }
+                    SimdTrn1 => (if e & 1 == 0 { &n } else { &m }, e & !1),
+                    _ => (if e & 1 == 0 { &n } else { &m }, e | 1),
+                };
+                out[e * ebytes..(e + 1) * ebytes]
+                    .copy_from_slice(&src[idx * ebytes..(idx + 1) * ebytes]);
+            }
+            a.v[insn.rd as usize] = u128::from_le_bytes(out);
         }
 
         // ── SIMD INS (insert element from GPR or element) ───────────────
@@ -933,8 +1018,7 @@ pub fn exec_simd(
         | SimdLd1r => exec_simd_struct(insn, a, mem)?,
 
         // ── Catch-all SIMD — silently skip unimplemented ─────────────────
-        SimdOther | FcvtzsVec | FcvtzuVec | SimdMvni | SimdFmov | SimdAddv | SimdTbl | SimdTbx
-        | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdCnt | SimdClz
+        SimdOther | FcvtzsVec | FcvtzuVec | SimdMvni | SimdFmov | SimdAddv | SimdCnt | SimdClz
         | SimdSxtl | SimdUxtl | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdFadd | SimdFsub
         | SimdFmul | SimdFdiv | SimdFabs | SimdFneg | SimdFsqrt | SimdFcmeq | SimdFcmgt
         | SimdFcmge | SimdFcvtzs | SimdFcvtzu | SimdScvtf | SimdUcvtf | SimdFrintm | SimdFrintn

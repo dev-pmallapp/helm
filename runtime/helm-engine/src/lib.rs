@@ -4646,10 +4646,10 @@ pub(crate) fn classify_aarch64_opcode(
         DcZva => (InsnClass::System, "DcZva", false),
 
         // SIMD — implemented
-        SimdDup | SimdIns | SimdUmov | SimdSmov | SimdMovi | SimdAdd | SimdSub | SimdMul
-        | SimdAnd | SimdOrr | SimdEor | SimdBic | SimdNot | SimdNeg | SimdAbs | SimdCmeq
-        | SimdCmgt | SimdCmge | SimdCmhi | SimdCmhs | SimdUmaxv | SimdUminv | SimdSmaxv
-        | SimdRbit => (InsnClass::SimdAlu, "SimdImpl", false),
+        SimdDup | SimdDupElem | SimdIns | SimdInsElem | SimdUmov | SimdSmov | SimdMovi
+        | SimdAdd | SimdSub | SimdMul | SimdAnd | SimdOrr | SimdEor | SimdBic | SimdNot
+        | SimdNeg | SimdAbs | SimdCmeq | SimdCmgt | SimdCmge | SimdCmhi | SimdCmhs | SimdUmaxv
+        | SimdUminv | SimdSmaxv | SimdRbit => (InsnClass::SimdAlu, "SimdImpl", false),
 
         // SIMD — stubs (silently skipped)
         SimdOther => (InsnClass::SimdAlu, "SimdOther", true),
@@ -4666,9 +4666,9 @@ pub(crate) fn classify_aarch64_opcode(
         SimdSshl | SimdUshl | SimdSshr | SimdUshr | SimdShl | SimdShrn => {
             (InsnClass::SimdAlu, "SimdShift", false)
         }
-        SimdTbl | SimdTbx => (InsnClass::SimdAlu, "SimdTbl", true),
+        SimdTbl | SimdTbx => (InsnClass::SimdAlu, "SimdTbl", false),
         SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 => {
-            (InsnClass::SimdAlu, "SimdPermute", true)
+            (InsnClass::SimdAlu, "SimdPermute", false)
         }
         SimdExt => (InsnClass::SimdAlu, "SimdExt", false),
         SimdRev64 | SimdRev32 | SimdRev16 => (InsnClass::SimdAlu, "SimdRev", false),

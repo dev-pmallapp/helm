@@ -243,7 +243,9 @@ pub enum Opcode {
     Fnmul,
     // SIMD data processing
     SimdDup,
+    SimdDupElem,
     SimdIns,
+    SimdInsElem,
     SimdUmov,
     SimdSmov,
     SimdMovi,

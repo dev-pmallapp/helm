@@ -324,6 +324,31 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
             push_aarch64_src_gp(&mut regs, &mut len, insn.rn, false);
         }
 
+        O::SimdDupElem => {
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
+        }
+
+        // TBL reads every table register and the index vector; TBX also keeps
+        // bytes of Vd, so it reads Vd too. `imm` is the table length minus one.
+        O::SimdTbl | O::SimdTbx => {
+            if insn.opcode == O::SimdTbx {
+                push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rd));
+            }
+            for r in 0..=(insn.imm as u32 & 3) {
+                push_timing_reg(
+                    &mut regs,
+                    &mut len,
+                    aarch64_vec_timing_reg((insn.rn + r) % 32),
+                );
+            }
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rm));
+        }
+
+        O::SimdInsElem => {
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rd));
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
+        }
+
         O::SimdAdd
         | O::SimdSub
         | O::SimdMul
@@ -345,7 +370,13 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
         | O::SimdFmul
         | O::SimdFdiv
         | O::Sdot
-        | O::Udot => {
+        | O::Udot
+        | O::SimdZip1
+        | O::SimdZip2
+        | O::SimdUzp1
+        | O::SimdUzp2
+        | O::SimdTrn1
+        | O::SimdTrn2 => {
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rm));
         }
@@ -529,7 +560,17 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::Fsel
         | O::Fnmul
         | O::SimdDup
+        | O::SimdDupElem
         | O::SimdIns
+        | O::SimdInsElem
+        | O::SimdTbl
+        | O::SimdTbx
+        | O::SimdZip1
+        | O::SimdZip2
+        | O::SimdUzp1
+        | O::SimdUzp2
+        | O::SimdTrn1
+        | O::SimdTrn2
         | O::SimdMovi
         | O::SimdMvni
         | O::SimdFmov

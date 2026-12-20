@@ -34,9 +34,31 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // Advanced SIMD — dispatch by encoding groups
+    // Advanced SIMD vector groups. Arm ARM "Data Processing -- Scalar Floating-
+    // Point and Advanced SIMD" encoding tables. Every group is matched on all
+    // the bits that distinguish it; the order below only matters between
+    // groups that genuinely overlap (issue #45).
+
+    // SHA-3 / SHA-512 / SM3 / SM4: bits[31:24] = 0xCE. None are implemented
+    // and none are advertised; they must never fall into the vector groups.
+    if bit(raw, 31) == 1 {
+        i.opcode = if bits(raw, 31, 24) != 0xCE {
+            Opcode::SimdOther
+        } else {
+            match bits(raw, 23, 21) {
+                0b000 | 0b001 | 0b100 => Opcode::Sha3,
+                0b010 | 0b011 => Opcode::Sha512,
+                0b110 | 0b111 => Opcode::Sm3,
+                _ => Opcode::Sm4,
+            }
+        };
+        return;
+    }
+
+    let is_vec = bits(raw, 28, 24) == 0b01110;
+
     // SIMD three-same: bits[28:24]=01110, bit21=1, bit10=1
-    if bits(raw, 28, 24) == 0b01110 && bit(raw, 21) == 1 && bit(raw, 10) == 1 {
+    if is_vec && bit(raw, 21) == 1 && bit(raw, 10) == 1 {
         let opcode5 = bits(raw, 15, 11);
         let size = bits(raw, 23, 22);
         i.opcode = match (u, opcode5) {
@@ -79,11 +101,17 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
+    // Three different (SADDL, UMULL, ...): not implemented.
+    if is_vec && bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b00 {
+        i.opcode = Opcode::SimdOther;
+        return;
+    }
+
     // SIMD two-reg misc (bits[20:17] = 0000) and across-lanes (bits[20:17] =
     // 1000). The two groups share (U, opcode) values, so bits[20:17] and, for
     // the REV/NOT/RBIT slots, `size` must be part of the match: ignoring them
     // made RBIT decode as NOT and SMAXV as CMLT #0.
-    if bits(raw, 28, 24) == 0b01110 && bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b10 {
+    if is_vec && bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b10 {
         let opcode5 = bits(raw, 16, 12);
         let size = bits(raw, 23, 22);
         i.opcode = match bits(raw, 20, 17) {
@@ -119,12 +147,10 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
 
     // SIMD extract (EXT): 0 Q 101110 op2 0 Rm 0 imm4 0 Rn Rd.
     //
-    // This shares `bits[28:24] = 01110` and `bit21 = 0` with the SIMD copy
-    // group below and so must be matched first; the two are told apart by
-    // bit10 (0 for EXT, 1 for copy). `imm4` is the byte offset into the
+    // Told apart from the SIMD copy group by bit10 (0 for EXT, 1 for copy). `imm4` is the byte offset into the
     // Vm:Vn concatenation. With Q=0 only 8 bytes are addressable, so
     // `imm4[3] = 1` is UNDEFINED and is left to the SimdOther path.
-    if bits(raw, 28, 24) == 0b01110
+    if is_vec
         && u == 1
         && bits(raw, 23, 22) == 0b00
         && bit(raw, 21) == 0
@@ -141,17 +167,88 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // SIMD copy (DUP, INS, UMOV, SMOV)
-    if bits(raw, 28, 24) == 0b01110 && bit(raw, 21) == 0 {
+    // SIMD copy (DUP, INS, UMOV, SMOV): 0 Q op 01110000 imm5 0 imm4 1 Rn Rd.
+    if is_vec && bits(raw, 23, 21) == 0 && bit(raw, 15) == 0 && bit(raw, 10) == 1 {
         let imm4 = bits(raw, 14, 11);
-        i.imm = bits(raw, 20, 16) as i64;
-        i.opcode = match (u, imm4) {
-            (0, 0b0000) => Opcode::SimdDup,
-            (0, 0b0001) => Opcode::SimdDup,
-            (0, 0b0011) => Opcode::SimdIns,
-            (0, 0b0101) => Opcode::SimdSmov,
-            (0, 0b0111) => Opcode::SimdUmov,
-            _ => Opcode::SimdOther,
+        let imm5 = bits(raw, 20, 16);
+        i.imm = imm5 as i64;
+        i.opcode = if imm5 & 0xF == 0 {
+            Opcode::SimdOther
+        } else if u == 1 {
+            // INS (element): the source index (imm4) rides in imm[8:5].
+            if q == 1 {
+                i.imm = (imm5 | (imm4 << 5)) as i64;
+                Opcode::SimdInsElem
+            } else {
+                Opcode::SimdOther
+            }
+        } else {
+            match imm4 {
+                // DUP (element) of a D lane needs Q=1.
+                0b0000 if imm5 & 0xF == 0b1000 && q == 0 => Opcode::SimdOther,
+                0b0000 => Opcode::SimdDupElem,
+                0b0001 => Opcode::SimdDup,
+                0b0011 => Opcode::SimdIns,
+                0b0101 => Opcode::SimdSmov,
+                0b0111 => Opcode::SimdUmov,
+                _ => Opcode::SimdOther,
+            }
+        };
+        return;
+    }
+
+    // SIMD table lookup (TBL/TBX): 0 Q 001110 00 0 Rm 0 len op 00 Rn Rd.
+    if is_vec && u == 0 && bits(raw, 23, 21) == 0 && bit(raw, 15) == 0 && bits(raw, 11, 10) == 0b00
+    {
+        i.imm = bits(raw, 14, 13) as i64;
+        i.opcode = if bit(raw, 12) == 0 {
+            Opcode::SimdTbl
+        } else {
+            Opcode::SimdTbx
+        };
+        return;
+    }
+
+    // SIMD permute (UZP/TRN/ZIP): 0 Q 001110 size 0 Rm 0 opcode 10 Rn Rd.
+    if is_vec && u == 0 && bit(raw, 21) == 0 && bit(raw, 15) == 0 && bits(raw, 11, 10) == 0b10 {
+        let size = bits(raw, 23, 22);
+        i.opcode = if size == 0b11 && q == 0 {
+            Opcode::SimdOther
+        } else {
+            match bits(raw, 14, 12) {
+                0b001 => Opcode::SimdUzp1,
+                0b010 => Opcode::SimdTrn1,
+                0b011 => Opcode::SimdZip1,
+                0b101 => Opcode::SimdUzp2,
+                0b110 => Opcode::SimdTrn2,
+                0b111 => Opcode::SimdZip2,
+                _ => Opcode::SimdOther,
+            }
+        };
+        return;
+    }
+
+    // SIMD three-same extra (SDOT/UDOT, FCMLA, FCADD): 0 Q U 01110 size 0 Rm 1 opcode 1 Rn Rd.
+    if is_vec && bit(raw, 21) == 0 && bit(raw, 15) == 1 && bit(raw, 10) == 1 {
+        let opcode4 = bits(raw, 14, 11);
+        i.ra = bits(raw, 14, 10);
+        i.opcode = if opcode4 == 0b0010 && bits(raw, 23, 22) == 0b10 {
+            if u == 0 {
+                Opcode::Sdot
+            } else {
+                Opcode::Udot
+            }
+        } else if u == 1 && (bits(raw, 23, 22) == 0b00 || (q == 0 && bits(raw, 23, 22) == 0b11)) {
+            // FCMLA/FCADD: size 00 is reserved, and D lanes need Q=1.
+            Opcode::SimdOther
+        } else if u == 1 && opcode4 >> 2 == 0b10 {
+            i.imm = bits(raw, 12, 11) as i64;
+            Opcode::Fcmla
+        } else if u == 1 && opcode4 & 0b1101 == 0b1100 {
+            i.imm = bits(raw, 12, 12) as i64;
+            Opcode::Fcadd
+        } else {
+            Opcode::SimdOther
         };
         return;
     }
@@ -160,7 +257,11 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
     // be 0b0111100000. The `bits[23:19] == 0` half of that test is what keeps
     // this group from swallowing SIMD shift-by-immediate below, which shares
     // bits[28:24] = 0b01111 and is told apart by a non-zero `immh`.
-    if bits(raw, 28, 24) == 0b01111 && bits(raw, 23, 19) == 0 {
+    if bits(raw, 31, 24) & 0x9F == 0x0F && bits(raw, 23, 19) == 0 && bit(raw, 10) == 1 {
+        if bit(raw, 11) == 1 {
+            i.opcode = Opcode::SimdOther;
+            return;
+        }
         let abc = bits(raw, 18, 16);
         let cmode = bits(raw, 15, 12);
         let defgh = bits(raw, 9, 5);
@@ -184,7 +285,11 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
     // SIMD shift by immediate: bits[28:23] = 0b011110 with immh (bits[22:19])
     // non-zero. `imm` carries the raw immh:immb pair; the executor derives the
     // element width and shift amount from it.
-    if bits(raw, 28, 23) == 0b011110 && bits(raw, 22, 19) != 0 {
+    if bit(raw, 31) == 0
+        && bits(raw, 28, 23) == 0b011110
+        && bits(raw, 22, 19) != 0
+        && bit(raw, 10) == 1
+    {
         let opcode5 = bits(raw, 15, 11);
         i.imm = bits(raw, 22, 16) as i64;
         i.opcode = match (u, opcode5) {
@@ -197,49 +302,8 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // v8.4 Dot Product (SDOT/UDOT)
-    if bits(raw, 28, 24) == 0b01110 && bit(raw, 21) == 0 && bits(raw, 15, 12) == 0b1001 {
-        i.ra = bits(raw, 14, 10);
-        i.opcode = if u == 0 { Opcode::Sdot } else { Opcode::Udot };
-        return;
-    }
-
-    // v8.3 FCMA: FCADD
-    if bits(raw, 28, 24) == 0b01110 && bit(raw, 21) == 0 && bits(raw, 15, 10) == 0b110010 {
-        i.imm = bits(raw, 12, 12) as i64;
-        i.opcode = Opcode::Fcadd;
-        return;
-    }
-    // FCMLA
-    if bits(raw, 28, 24) == 0b01110
-        && bit(raw, 21) == 0
-        && bits(raw, 15, 14) == 0b11
-        && bits(raw, 11, 10) == 0b01
-    {
-        i.ra = bits(raw, 14, 10);
-        i.imm = bits(raw, 13, 12) as i64;
-        i.opcode = Opcode::Fcmla;
-        return;
-    }
-
-    // Crypto stubs
-    if bits(raw, 28, 23) == 0b110010 {
-        i.opcode = Opcode::Sha3;
-        return;
-    }
-    if bits(raw, 28, 24) == 0b11001 && bit(raw, 21) == 1 {
-        i.opcode = Opcode::Sha512;
-        return;
-    }
-    if bits(raw, 28, 24) == 0b11001 && bit(raw, 21) == 0 && bits(raw, 23, 22) == 0b00 {
-        i.opcode = Opcode::Sm3;
-        return;
-    }
-    if bits(raw, 28, 24) == 0b11001 && bit(raw, 21) == 0 && bits(raw, 23, 22) == 0b10 {
-        i.opcode = Opcode::Sm4;
-        return;
-    }
-
+    // Vector by element (MLA, MUL, FMLA, ...: bits[28:24] = 01111, bit10 = 0)
+    // is not implemented. It must fault rather than run as a shift (issue #45).
     i.opcode = Opcode::SimdOther;
 }
 

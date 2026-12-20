@@ -59,21 +59,20 @@ pub fn execute(
         | UcvtfGpr | FcvtnsGpr | FcvtnuGpr | FcvtmsGpr | FcvtmuGpr | FcvtpsGpr | FcvtpuGpr
         | FcvtasGpr | FcvtauGpr | FcvtzsVec | FcvtzuVec | Fsel | FmovImm | FmovReg | FmovGpr
         | Crc32 | Crc32c | Fccmp | Fccmpe | Fnmul | Fjcvtzs => fp::exec_fp(insn, a, mem),
-        SimdDup | SimdUmov | SimdSmov | SimdIns | SimdMovi | SimdAdd | SimdSub | SimdMul
-        | SimdCmgt0 | SimdCmeq0 | SimdCmlt0 | SimdCmge0 | SimdCmle0 | SimdCmeq | SimdUmaxv
-        | SimdUminv | SimdCmgt | SimdCmge | SimdCmhi | SimdCmhs | SimdAnd | SimdOrr | SimdEor
-        | SimdBic | SimdNot | SimdAbs | SimdNeg | Sdot | Udot | Fcadd | Fcmla | Sha3 | Sha512
-        | Sm3 | Sm4 | ScalarAddp | SimdFmov | SimdFadd | SimdFsub | SimdFmul | SimdFdiv
-        | SimdFabs | SimdFneg | SimdFsqrt | SimdFcmeq | SimdFcmgt | SimdFcmge | SimdFcvtzs
-        | SimdFcvtzu | SimdScvtf | SimdUcvtf | SimdFrintm | SimdFrintn | SimdFrintp
-        | SimdFrintz | SimdLd1 | SimdSt1 | SimdLd2 | SimdSt2 | SimdLd3 | SimdSt3 | SimdLd4
-        | SimdSt4 | SimdLd1r | SimdOther | SimdMvni | SimdOrrImm | SimdBif | SimdBit | SimdBsl
-        | SimdCmtst | SimdSshl | SimdUshl | SimdSshr | SimdUshr | SimdShl | SimdTbl | SimdTbx
-        | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdExt | SimdRev64
-        | SimdRev32 | SimdRev16 | SimdRbit | SimdSmaxv | SimdSxtl | SimdUxtl | SimdCnt
-        | SimdClz | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdAddp | SimdAddv => {
-            simd::exec_simd(insn, a, mem)
-        }
+        SimdDup | SimdDupElem | SimdInsElem | SimdUmov | SimdSmov | SimdIns | SimdMovi
+        | SimdAdd | SimdSub | SimdMul | SimdCmgt0 | SimdCmeq0 | SimdCmlt0 | SimdCmge0
+        | SimdCmle0 | SimdCmeq | SimdUmaxv | SimdUminv | SimdCmgt | SimdCmge | SimdCmhi
+        | SimdCmhs | SimdAnd | SimdOrr | SimdEor | SimdBic | SimdNot | SimdAbs | SimdNeg | Sdot
+        | Udot | Fcadd | Fcmla | Sha3 | Sha512 | Sm3 | Sm4 | ScalarAddp | SimdFmov | SimdFadd
+        | SimdFsub | SimdFmul | SimdFdiv | SimdFabs | SimdFneg | SimdFsqrt | SimdFcmeq
+        | SimdFcmgt | SimdFcmge | SimdFcvtzs | SimdFcvtzu | SimdScvtf | SimdUcvtf | SimdFrintm
+        | SimdFrintn | SimdFrintp | SimdFrintz | SimdLd1 | SimdSt1 | SimdLd2 | SimdSt2
+        | SimdLd3 | SimdSt3 | SimdLd4 | SimdSt4 | SimdLd1r | SimdOther | SimdMvni | SimdOrrImm
+        | SimdBif | SimdBit | SimdBsl | SimdCmtst | SimdSshl | SimdUshl | SimdSshr | SimdUshr
+        | SimdShl | SimdTbl | SimdTbx | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1
+        | SimdTrn2 | SimdExt | SimdRev64 | SimdRev32 | SimdRev16 | SimdRbit | SimdSmaxv
+        | SimdSxtl | SimdUxtl | SimdCnt | SimdClz | SimdSmin | SimdUmin | SimdSmax | SimdUmax
+        | SimdAddp | SimdAddv => simd::exec_simd(insn, a, mem),
         SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp | SimdXtn | SimdOrn | SimdBicImm
         | SimdShrn => simd::exec_simd(insn, a, mem),
         // FlagM
