@@ -3197,7 +3197,7 @@ fn assert_ran_as_compiled_code(run: &FsMmuRun, interpreted_insns: u64) {
 
 /// The old FS helper translated only the first address of an access, so an
 /// 8-byte store whose bytes straddle two pages wrote all of them into the
-/// frame of the first page and none into the second.
+/// frame of the first page and none into the second. Issue #27.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_store_across_a_page_boundary_reaches_both_frames() {
@@ -3240,7 +3240,7 @@ fn jit_fs_store_across_a_page_boundary_reaches_both_frames() {
 
 /// A compiled store to a page-table page left the TLB holding the old
 /// translation, so the next load still read the old frame; the interpreter
-/// flushes the TLB on such a store.
+/// flushes the TLB on such a store. Issue #27.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_store_to_a_page_table_takes_effect_for_the_next_load() {
@@ -3270,7 +3270,7 @@ fn jit_fs_store_to_a_page_table_takes_effect_for_the_next_load() {
 }
 
 /// A compiled plain store did not drop the exclusive reservation, so the
-/// following STXR succeeded where the interpreter makes it fail.
+/// following STXR succeeded where the interpreter makes it fail. Issue #27.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_store_clears_the_exclusive_reservation_like_the_interpreter() {
@@ -3412,6 +3412,7 @@ fn patching_guest_setup(m: &mut HelmAddressSpace, a: &mut Aarch64ArchState) {
 
 /// The block cache was keyed by virtual PC alone, so after the guest changed
 /// the page-table entry of an address the old frame's block still ran there.
+/// Issue #26.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_remapped_address_runs_the_new_code() {
@@ -3444,7 +3445,7 @@ fn jit_fs_remapped_address_runs_the_new_code() {
 }
 
 /// `IC IVAU` was a silent no-op, so a function the guest patched and
-/// invalidated kept running its compiled, pre-patch body.
+/// invalidated kept running its compiled, pre-patch body. Issue #26.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_patched_code_runs_after_ic_ivau() {
@@ -3459,6 +3460,7 @@ fn jit_fs_patched_code_runs_after_ic_ivau() {
 
 /// Over-correction check: `IC IVAU` for one page must drop only the blocks of
 /// that page. (The block of `f` going away is what shows the IC took effect.)
+/// Issue #26.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_ic_ivau_keeps_blocks_on_other_pages() {
@@ -3477,7 +3479,7 @@ fn jit_fs_ic_ivau_keeps_blocks_on_other_pages() {
 
 /// A block read straight on across a page boundary would be keyed by the
 /// physical page of its first instruction while holding the next virtual
-/// page's code, which sits in an unrelated frame.
+/// page's code, which sits in an unrelated frame. Issue #26.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_block_stops_at_the_page_end() {
@@ -3520,6 +3522,7 @@ fn jit_fs_block_stops_at_the_page_end() {
 
 /// A jump into an unmapped page must raise the instruction abort the
 /// interpreter raises, not be compiled from whatever the fetch returned.
+/// Issue #26.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_jump_to_an_unmapped_page_takes_the_instruction_abort() {
@@ -3574,7 +3577,7 @@ fn se_patching_engine(call_again: bool) -> HelmEngine<VirtualTiming> {
 }
 
 /// Same defect as the FS test, in SE mode where blocks are keyed by virtual
-/// PC: `IC IVAU` did not reach the block cache.
+/// PC: `IC IVAU` did not reach the block cache. Issue #26.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_se_patched_code_runs_after_ic_ivau() {
@@ -3587,6 +3590,7 @@ fn jit_se_patched_code_runs_after_ic_ivau() {
 
 /// `munmap` frees guest memory a later `mmap` may reuse for different code,
 /// yet the blocks compiled from the old contents stayed in the cache.
+/// Issue #26.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_se_munmap_drops_compiled_blocks() {
@@ -3659,7 +3663,7 @@ const FS_COUNTING_LOOP: [u32; 2] = [
 /// progress, each in its own registers. The old dispatcher ran whichever vCPU
 /// was active when `run_jit` was called and never asked the scheduler again,
 /// so the secondary stayed where it was; and it would have written the loop's
-/// registers back to the wrong vCPU had it ever switched.
+/// registers back to the wrong vCPU had it ever switched. Issue #30.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_secondary_vcpu_is_not_starved() {
@@ -3725,6 +3729,7 @@ fn jit_fs_secondary_vcpu_is_not_starved() {
 /// (register-offset loads, shifted-register arithmetic) run as compiled code
 /// instead of one interpreter call per instruction. The old FS dispatcher
 /// compiled with stencil only, because dynasm's FS memory path was not wired.
+/// Issue #30.
 #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
 #[test]
 fn jit_fs_compiles_with_dynasm_when_available() {
@@ -3758,7 +3763,7 @@ fn jit_fs_compiles_with_dynasm_when_available() {
 /// One instruction only the interpreter can run must cost one interpreter
 /// step, not the 256-instruction batch of the SE fallback: in FS every
 /// instruction run that way also skips the scheduler, interrupt and timer
-/// checks.
+/// checks. Issue #30.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_unsupported_instruction_interprets_only_itself() {
@@ -3791,7 +3796,7 @@ fn jit_fs_unsupported_instruction_interprets_only_itself() {
 /// An IRQ that goes up while compiled code loops was only looked at every
 /// `IRQ_POLL_INTERVAL` blocks, and with 4096-instruction chained blocks that
 /// is never in a bounded run. The vCPU is now picked, and its line sampled,
-/// before every block.
+/// before every block. Issue #30.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_pending_irq_is_delivered_between_blocks() {
@@ -3833,7 +3838,7 @@ fn jit_fs_pending_irq_is_delivered_between_blocks() {
 
 /// Compiled code never ran the event queue, so an event posted for tick N
 /// stayed pending however long the guest ran; UART receive polling hangs off
-/// that queue.
+/// that queue. Issue #30.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_runs_timed_events() {
@@ -3858,7 +3863,7 @@ fn jit_fs_runs_timed_events() {
 
 /// A block that ends in a data abort retires the instructions before the
 /// fault; their ticks (and so CNTVCT) were lost, because that exit skipped
-/// the bookkeeping the other exits ran.
+/// the bookkeeping the other exits ran. Issue #30.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_faulting_block_still_advances_the_counter() {
@@ -3895,6 +3900,7 @@ fn jit_fs_faulting_block_still_advances_the_counter() {
 
 /// The guest workload (sort, CRC, copy, list walk, ALU loop) ends in a spin,
 /// so the compiled and the interpreted run must end in the same state.
+/// Issue #30.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_fs_matches_interpreter_on_the_guest_workload() {

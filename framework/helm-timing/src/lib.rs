@@ -661,7 +661,7 @@ mod tests {
     }
 
     /// Compiled blocks report a retired count, not instructions; charging
-    /// them must cost what the same instructions cost one by one.
+    /// them must cost what the same instructions cost one by one. Issue #30.
     #[test]
     fn virtual_timing_on_insns_matches_repeated_on_insn() {
         for ipc in [1.0, 2.0] {

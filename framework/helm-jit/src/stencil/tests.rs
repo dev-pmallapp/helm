@@ -1632,7 +1632,7 @@ fn opcodes_still_rejected_for_sf0_keep_reporting_w_register() {
 }
 
 /// The most negative value divided by -1 overflows. ARM returns the value
-/// unchanged; x86 `idiv` traps, so a guest could kill the simulator.
+/// unchanged; x86 `idiv` traps, so a guest could kill the simulator. Issue #29.
 #[test]
 fn stencil_signed_division_overflow_does_not_trap() {
     for divisor in [u64::MAX, 1, 0] {

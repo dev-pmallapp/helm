@@ -1903,7 +1903,7 @@ mod tests {
 
     /// A refused block start must be remembered: the second probe reports
     /// `Rejected` with the same reason and opcode, so the dispatcher does not
-    /// decode and retry the same start on every visit.
+    /// decode and retry the same start on every visit. Issue #30.
     #[test]
     fn probe_reports_a_refused_block_start_as_rejected_with_its_reason() {
         struct RefusingBackend;

@@ -288,7 +288,7 @@ mod tests {
 
     /// The system-register emitters miss GICv3 registers, `AT` walks and WFI
     /// idling, which only FS mode needs; compiling them there diverges from the
-    /// interpreter. SE mode must keep compiling them.
+    /// interpreter. SE mode must keep compiling them. Issue #30.
     #[test]
     fn system_opcodes_are_left_to_the_interpreter_in_fs_mode_only() {
         for opcode in [Opcode::Mrs, Opcode::Wfi, Opcode::StpSimd] {
@@ -315,7 +315,7 @@ mod tests {
 
     /// Almost every kernel function starts with BTI or PACIASP, which the
     /// interpreter runs as no-ops. Refusing them made each call leave compiled
-    /// code: 57% of all fallbacks in a Linux boot.
+    /// code: 57% of all fallbacks in a Linux boot. Issue #31.
     #[test]
     fn function_entry_hints_do_not_end_a_block() {
         let mut backend = DynasmBackend::new();
@@ -339,6 +339,7 @@ mod tests {
     /// An `IC` invalidates code the block may be about to run, or chain into.
     /// SE mode skips the other system opcodes' guards, so the IC check must
     /// not depend on the mode; cache-clean `DC` forms must keep compiling.
+    /// Issue #26.
     #[test]
     fn instruction_cache_maintenance_ends_the_block_in_se_and_fs_mode() {
         for (name, op1, crm, op2) in [
@@ -358,6 +359,7 @@ mod tests {
         }
     }
 
+    /// Issue #26.
     #[test]
     fn data_cache_clean_still_compiles_in_se_mode() {
         let mut backend = DynasmBackend::new();
@@ -1740,6 +1742,7 @@ mod tests {
 
     /// LDPSW shares an opcode with LDP and differs only in `signed_load`, which
     /// the emitter ignored: Linux computed a patch address 4 GiB too high.
+    /// Issue #28.
     #[test]
     fn ldpsw_sign_extends_both_registers() {
         assert_same_with_memory(0x6940_0c20, "LDPSW X0, X3, [X1]");
@@ -1747,7 +1750,7 @@ mod tests {
     }
 
     /// The W form of a signed load extends to 32 bits and clears the rest; the
-    /// emitter always extended to 64.
+    /// emitter always extended to 64. Issue #28.
     #[test]
     fn signed_loads_extend_to_the_width_of_the_destination() {
         for (raw, label) in [
@@ -1763,6 +1766,7 @@ mod tests {
 
     /// The most negative value divided by -1 overflows. ARM returns the value
     /// unchanged; x86 `idiv` traps, so a guest could kill the simulator.
+    /// Issue #29.
     #[test]
     fn signed_division_overflow_does_not_trap() {
         for (raw, dividend, label) in [
@@ -1779,7 +1783,7 @@ mod tests {
     }
 
     /// The decoder marks a register offset with `imm == i64::MIN`; the emitter
-    /// added that to the base instead of the index register.
+    /// added that to the base instead of the index register. Issue #28.
     #[test]
     fn simd_stores_use_the_index_register() {
         assert_same_with_memory(0x3ca2_6820, "STR Q0, [X1, X2]");
@@ -1839,7 +1843,7 @@ mod tests {
     /// Hand-picked operands let a wrong flag computation through (see the test
     /// below), so run random instruction sequences instead. Sequences rather
     /// than single instructions, because flags are computed lazily and a fault
-    /// may only show in a later reader.
+    /// may only show in a later reader. Issue #28 and #35.
     #[test]
     fn random_sequences_match_the_interpreter() {
         // Fixed seed: a failure reproduces. xorshift64*.
@@ -1933,7 +1937,7 @@ mod tests {
 
     /// The flags of a register-form ANDS or BICS were saved as "result AND 0",
     /// so Z was set whatever the result and `TST Xn, Xm; B.EQ` always branched.
-    /// The test above missed it: its operands have no common bit.
+    /// The test above missed it: its operands have no common bit. Issue #28.
     #[test]
     fn register_logical_flags_follow_a_nonzero_result() {
         for (raw, label) in [

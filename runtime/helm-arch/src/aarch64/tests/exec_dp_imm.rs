@@ -495,7 +495,7 @@ fn extr_32_ror() {
 }
 /// `lsb == 0` selects the low register. The shifts were written as two halves,
 /// which cannot express it: the X form returned the high register instead and
-/// the W form shifted by 32.
+/// the W form shifted by 32. Issue #35.
 #[test]
 fn extr_with_zero_lsb_returns_the_low_register() {
     for (sf, expected) in [(1, 0x2222_0000_0000_0002), (0, 0x0000_0002)] {
@@ -543,7 +543,7 @@ fn run_one(raw: u32, x1: u64, x2: u64, sp: u64) -> Aarch64ArchState {
 
 /// Register 31 as the destination of AND/ORR/EOR (immediate) is SP. It was
 /// taken for XZR, so `AND SP, X1, #-16`, how compilers align a stack, did
-/// nothing.
+/// nothing. Issue #35.
 #[test]
 fn logical_immediate_can_write_the_stack_pointer() {
     let c = run_one(
@@ -559,7 +559,7 @@ fn logical_immediate_can_write_the_stack_pointer() {
     assert_eq!(c.sp_el1, 0x10, "EOR SP, X1, #1");
 }
 
-/// The flag-setting form has no SP destination: `TST X1, #1`.
+/// The flag-setting form has no SP destination: `TST X1, #1`. Issue #35.
 #[test]
 fn ands_immediate_still_discards_into_xzr() {
     let c = run_one(encode_ands_imm(1, 1, 0, 0, 1, 31), 1, 0, 0x8000);
@@ -568,7 +568,7 @@ fn ands_immediate_still_discards_into_xzr() {
 }
 
 /// Register 31 as the source of ADDS/SUBS (immediate) is SP. It read as zero,
-/// so `CMP SP, #imm` compared the wrong value.
+/// so `CMP SP, #imm` compared the wrong value. Issue #35.
 #[test]
 fn flag_setting_add_sub_immediate_reads_the_stack_pointer() {
     let c = run_one(encode_subs_imm(1, 0, 0x10, 31, 0), 0, 0, 0x8010);
@@ -580,6 +580,7 @@ fn flag_setting_add_sub_immediate_reads_the_stack_pointer() {
 
 /// The field mask was built with a shift by the field width, which wraps when
 /// the field is the whole register: in release builds `LSR X0, X1, #0` was 0.
+/// Issue #35.
 #[test]
 fn bitfield_moves_of_the_whole_register_copy_it() {
     let value = 0x9234_5678_9ABC_DEF0;
@@ -593,6 +594,7 @@ fn bitfield_moves_of_the_whole_register_copy_it() {
 }
 
 /// W forms clear the upper half of the destination whatever the operands hold.
+/// Issue #35.
 #[test]
 fn w_form_msub_and_rev16_clear_the_upper_half() {
     let msub = 0x1B02_8020 | 3 << 10; // MSUB W0, W1, W2, W3
@@ -606,7 +608,7 @@ fn w_form_msub_and_rev16_clear_the_upper_half() {
 }
 
 /// REV32 swaps bytes inside each word. The words were swapped too, which is
-/// what REV does.
+/// what REV does. Issue #35.
 #[test]
 fn rev32_keeps_the_words_in_place() {
     let c = run_one(0xDAC0_0820, 0x1122_3344_5566_7788, 0, 0); // REV32 X0, X1
@@ -617,6 +619,7 @@ fn rev32_keeps_the_words_in_place() {
 
 /// LDTR/STTR have an offset and no writeback. They were decoded as pre-index,
 /// so a kernel user access with an offset also moved its base register.
+/// Issue #35.
 #[test]
 fn unprivileged_load_and_store_leave_the_base_alone() {
     for (raw, what) in [

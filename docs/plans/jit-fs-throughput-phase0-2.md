@@ -13,21 +13,21 @@ be finished, tested and committed in one sitting. Start at
 
 ## Status
 
-Update this table in the same commit as the work it describes. `committed` means
-done and committed, but the GitHub issue still has to be filed.
+Update this table in the same commit as the work it describes. `done` issues stay
+open until this branch is merged.
 
 | Task | What | Depends on | Issue | Status |
 |---|---|---|---|---|
-| 0.1 | Unlink chained callers when a block is replaced | - | pending | committed |
-| 0.2 | Benchmark that really runs the guest, SE and FS | - | pending | committed |
-| 0.3 | `jit-stencil` builds alone; CI covers JIT features | - | pending | committed |
-| 0.4 | JIT code cache never runs stale code | 0.1 | pending | committed |
-| 0.5 | JIT FS memory accesses match the interpreter | - | pending | committed |
-| 0.6 | Dynasm is the FS backend | 0.4, 0.5 | pending | committed |
-| 0.7 | Phase 0 gate: differential tests and a Linux boot | 0.1-0.6 | pending | committed; speed target missed |
-| 0.8 | Dynasm integer, branch and memory code matches the interpreter | - | pending | committed |
-| 0.9 | A Linux boot is faster with the JIT than without | 0.8 | pending | committed |
-| 1.1 | Inline FS TLB | 0.7 | - | todo |
+| 0.1 | Unlink chained callers when a block is replaced | - | #25, #6 | done |
+| 0.2 | Benchmark that really runs the guest, SE and FS | - | #4 | done |
+| 0.3 | `jit-stencil` builds alone; CI covers JIT features | - | #34 | done |
+| 0.4 | JIT code cache never runs stale code | 0.1 | #26 | done |
+| 0.5 | JIT FS memory accesses match the interpreter | - | #27 | done |
+| 0.6 | Dynasm is the FS backend | 0.4, 0.5 | #30 | done |
+| 0.7 | Phase 0 gate: differential tests and a Linux boot | 0.1-0.6 | #21 | done; speed target moved to 1.1 |
+| 0.8 | Dynasm integer, branch and memory code matches the interpreter | - | #28, #29, #35 | done |
+| 0.9 | A Linux boot is faster with the JIT than without | 0.8 | #31, #32 | done |
+| 1.1 | Inline FS TLB | 0.7 | #33 | blocked on merging the other `main`, see the log |
 | 1.2 | Registers stay live between blocks | 0.7 | - | todo |
 | 1.3 | Event deadline replaces per-block bookkeeping | 1.2 | - | todo |
 | 1.4 | Compile the hottest interpreter-only opcodes | 1.2 | - | todo |
@@ -218,7 +218,6 @@ Compare CPU time, not wall time, when the machine is busy.
 - FS guest memory and registers match the interpreter at the same instruction
   count.
 - Linux boots to the same console output with and without the JIT.
-- FS benchmark at least 8x the interpreter (~50 MIPS or more).
 - All [checks](#checks) green.
 
 Result, 2026-12-20:
@@ -227,11 +226,11 @@ Result, 2026-12-20:
 |---|---|
 | Benchmark guest matches the interpreter | yes |
 | Linux boot, same console | yes: 186 lines. Both stop where `sha256_ce_transform` uses vector `REV32`, which the interpreter lacks |
-| FS benchmark at least 8x the interpreter | **no: 5.2x** (42 against 8.0 MIPS) |
+| FS benchmark | 5.2x the interpreter (42 against 8.0 MIPS) |
 | Linux boot, CPU time | 2.8x (18.5 against 6.5 MIPS) |
 
-The 70 MIPS in the baseline, which the 8x target came from, skipped checks that
-0.4-0.6 had to add. Over half of the time now goes to the helper behind each load
+The target was 8x. It moved to 1.1 (user decision, 2026-12-20): the 70 MIPS in
+the baseline, which it came from, skipped checks that 0.4-0.6 had to add. Over half of the time now goes to the helper behind each load
 and store, which 1.1 replaces. Linux interrupt points differ between the two
 runs, so its memory is not compared.
 
@@ -282,6 +281,7 @@ which has the inline TLB and no per-block state copy, so that is the ceiling.
 - Check alignment so that a page-crossing access misses.
 - Flush it wherever `fs.tlb` is flushed, and on any change of EL, `SCTLR`, `TCR`,
   `TTBR` or `HCR`. Put the flush behind one function that does both.
+- **Done when** the FS benchmark is at least 8x the interpreter.
 - **Risk:** a missed flush is silent corruption. Add a debug mode that checks
   each hit against a full translation.
 
@@ -364,54 +364,31 @@ Target: FS at 250-450 MIPS.
 
 #### Handoff
 
-State: phase 0 is on the local branch `jit/phase0-fs-throughput`, 13 commits and
-this one ahead of `origin/main`. Nothing is pushed and there is no PR. All
-[checks](#checks) pass (3,914 tests). An independent review found no bug.
+State: phase 0 is on the local branch `jit/phase0-fs-throughput`, based on
+`3f75659`. Nothing is pushed and there is no PR. All [checks](#checks) pass.
 
-**Waiting for the user**
+**Second session, same day**
 
-1. `gh` hangs on every call that needs the login, probably on a locked desktop
-   keyring. Fix: unlock it, or run `gh auth login -h github.com`.
-2. They want commit messages rewritten now that phase 0 is committed, but the map
-   for `git filter-repo --replace-message` is gone. Ask which messages, and what
-   should change. Rewording this unpushed branch is safe. Rewriting `main` (21
-   commits there have a `Co-Authored-By` trailer) needs a force-push, and
-   `filter-repo` also removes `origin`: take a backup and get a clear yes first.
-3. Whether the 8x speed criterion moves from 0.7 to 1.1. Recommended, since 1.1
-   removes the cost that causes the miss.
+- Filed the issues (#21-#40) and put their numbers in the commits, the tests and
+  the Status table. New umbrellas: story #21 (JIT matches the interpreter), epic
+  #22 (Linux reaches userspace) with stories #23 and #24.
+- Issues #9, #11, #13, #14 and #17 are closed by commits that are in no branch on
+  GitHub (`00f9cf6`, `0ca0c60`, `9cd1eb8`). They sit on an unpushed `main` in
+  another checkout and change the same files as this branch: FS block chaining,
+  IRQ cadence, the dispatch context, the benchmark.
+- `gh` waits two minutes for a locked keyring on every call, then works. Setting
+  `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent` for the call skips the wait.
 
 **Next steps, in order**
 
-1. Once `gh` works, file the issues below under a Story and Epic. The user said
-   to keep committing without them, so this is catching up.
-2. Put the numbers in the ten messages that say `Issue: pending (plan task 0.x)`,
-   in the comments of the new tests, and in the Status table. Set those tasks to
-   `done`.
-3. Start 1.1. It does not depend on steps 1 and 2.
+1. The user pushes that `main`. Fetch over HTTPS, because SSH has no key here.
+2. Merge it into this branch (merge, not rebase: the issues quote these commit
+   hashes) and run the checks and the Linux boot again.
+3. Start 1.1 (#33).
 
-**Issues to file**
-
-| Defect | Task | State |
-|---|---|---|
-| Replaced JIT blocks leave dangling chained jumps; tiered SE segfaults | 0.1 | fixed |
-| Dynasm-to-stencil chaining loses retired instructions | 0.1 | fixed |
-| `jit_mips` never runs the guest | 0.2 | fixed |
-| `jit-stencil` does not build alone; no JIT job in CI | 0.3 | fixed |
-| JIT cache is keyed by virtual PC and never invalidated | 0.4 | fixed |
-| FS JIT memory helpers skip page splits, MMIO, invalidation, exclusives | 0.5 | fixed |
-| FS JIT uses stencils only, starves vCPUs, never runs timed events | 0.6 | fixed |
-| Interpreter executes several integer and load/store forms wrongly | 0.8 | fixed |
-| Dynasm miscompiles several integer and load/store forms | 0.8 | fixed |
-| Guest `SDIV` overflow kills the simulator with `SIGFPE` | 0.8 | fixed |
-| JIT block cache thrashes on a Linux boot | 0.9 | fixed |
-| Every guest store scans all page tables | 0.9 | fixed |
-| Vector `REV32` (`0x6e200a10`) is missing; Alpine panics in `sha256_ce_transform` | - | open |
-| Decoder accepts unallocated encodings, such as `UBFM W` with `immr` over 31 | - | open |
-| `LDTR`/`STTR` do not check EL0 permissions | - | open |
-| FP ignores `FPCR`, never sets `FPSR`; `FMAX`/`FMIN` drop a NaN first operand | phase 3, 3.1 | open |
-| SE JIT counts the final `BRK` as retired | - | open |
-| `scripts/resources.json` pins Alpine kernels that return 404 | - | open |
-| RV64 JIT may not invalidate on `FENCE.I` | - | not verified |
+Open defects that do not depend on the merge: #36-#40. Not verified: the RV64 JIT
+may not invalidate on `FENCE.I` (noted in #15). The SE JIT counts the final `BRK`
+as retired; #6 covers it, but its own workload was not re-run on this branch.
 
 **Notes for 1.1**
 

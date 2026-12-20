@@ -386,7 +386,7 @@ fn mrs_dczid_el0_reports_64b_zva() {
     assert_eq!(c.x[0], 0x4);
 }
 /// `IC` used to be a silent no-op, which left the JIT no way to learn that the
-/// guest had patched code it had already translated.
+/// guest had patched code it had already translated. Issue #26.
 #[test]
 fn ic_instructions_report_which_code_to_invalidate() {
     for (op1, crm, op2, expected) in [
@@ -403,6 +403,7 @@ fn ic_instructions_report_which_code_to_invalidate() {
 
 /// `icache_flush` is one slot, so a second `IC IVAU` before the engine took
 /// the first used to overwrite it and leave the first page's code stale.
+/// Issue #26.
 #[test]
 fn second_ic_ivau_on_another_page_does_not_lose_the_first() {
     let (mut c, mut m) =
@@ -416,6 +417,7 @@ fn second_ic_ivau_on_another_page_does_not_lose_the_first() {
 
 /// The neighbouring case: two IVAUs on one page lose nothing by keeping the
 /// pending address, so the cheaper per-page invalidation is preserved.
+/// Issue #26.
 #[test]
 fn second_ic_ivau_on_the_same_page_keeps_the_page_invalidation() {
     let (mut c, mut m) =
@@ -431,7 +433,7 @@ fn second_ic_ivau_on_the_same_page_keeps_the_page_invalidation() {
 }
 
 /// `DC CVAU` precedes `IC IVAU` in every code-patching sequence and must not
-/// be mistaken for it.
+/// be mistaken for it. Issue #26.
 #[test]
 fn dc_cvau_does_not_request_an_icache_flush() {
     let (mut c, mut m) = cpu_with_code(&[encode_sys(0, 1, 3, 7, 11, 1)]);

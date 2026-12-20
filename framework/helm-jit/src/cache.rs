@@ -794,7 +794,7 @@ mod tests {
 
     /// A Linux boot runs tens of thousands of distinct blocks. The cache held
     /// 4096, so it compiled 640,000 blocks for 270M instructions and the JIT
-    /// was slower than the interpreter.
+    /// was slower than the interpreter. Issue #31.
     #[test]
     fn cache_keeps_the_blocks_of_a_booting_kernel() {
         let mut cache = JitCache::new();
@@ -810,7 +810,7 @@ mod tests {
     }
 
     /// Chained callers are found through an index; a stale or missing entry in
-    /// it would leave a jump into freed code.
+    /// it would leave a jump into freed code. Issue #31.
     #[test]
     fn caller_index_is_empty_once_every_block_is_gone() {
         let mut cache = cache_with_chained_pair(1);
@@ -829,6 +829,7 @@ mod tests {
     /// whose mapping is freed with its last reference: tiered SE runs
     /// segfaulted on the next chained jump. The old block is kept alive here so
     /// that the stale jump is observable as a wrong result, not as a crash.
+    /// Issue #25.
     #[test]
     fn promoting_a_block_redirects_callers_already_chained_to_it() {
         let mut cache = cache_with_chained_pair(1);
@@ -842,7 +843,7 @@ mod tests {
     }
 
     /// Same hazard through the other replacement path: re-inserting a block for
-    /// a PC that is already cached.
+    /// a PC that is already cached. Issue #25.
     #[test]
     fn reinserting_a_block_unlinks_callers_chained_to_the_old_one() {
         let mut cache = cache_with_chained_pair(1);
@@ -861,6 +862,7 @@ mod tests {
     /// through a chained jump the count is already non-zero, so the block's
     /// instructions went missing: tiered SE runs reached the right final state
     /// but retired 684692 instructions where the interpreter retires 688332.
+    /// Issue #6.
     #[test]
     fn blocks_that_do_not_count_their_own_retirement_are_never_chain_targets() {
         let source = compile_dynasm_block(0x1000, &[make_cbnz(0x1000, 0, 0x10)]).unwrap();
@@ -874,7 +876,7 @@ mod tests {
     }
 
     /// Blocks used to be found by virtual PC alone, so a process could run the
-    /// translation of another process's code at the same address.
+    /// translation of another process's code at the same address. Issue #26.
     #[test]
     fn same_pc_on_another_physical_page_is_a_different_block() {
         let mut cache = JitCache::new();
@@ -891,7 +893,7 @@ mod tests {
     }
 
     /// Nothing invalidated translations, so patched guest code kept running its
-    /// old version.
+    /// old version. Issue #26.
     #[test]
     fn invalidating_a_page_drops_its_blocks_and_no_others() {
         let mut cache = JitCache::new();
@@ -908,6 +910,7 @@ mod tests {
         assert_eq!(cache.invalidate_page(0x80), 0);
     }
 
+    /// Issue #26.
     #[test]
     fn invalidating_a_virtual_range_unlinks_callers_outside_it() {
         let mut cache = cache_with_chained_pair(1);
@@ -923,6 +926,7 @@ mod tests {
 
     /// The physical page is checked when a block is dispatched. A chained jump
     /// skips that check, so it may only stay on the page already checked.
+    /// Issue #26.
     #[test]
     fn tagged_blocks_chain_within_a_page_but_not_across_pages() {
         let link = |source_pc: u64, target_pc: u64, target_page: u64| {
@@ -945,6 +949,7 @@ mod tests {
         assert!(!link(0x1000, 0x1010, 0x90), "same address, other mapping");
     }
 
+    /// Issue #30.
     #[test]
     fn rejected_start_is_remembered_per_mapping_until_flush() {
         let mut cache = JitCache::new();

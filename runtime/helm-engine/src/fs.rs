@@ -2014,7 +2014,7 @@ mod tests {
     }
 
     /// The page filter in front of the exact check may only skip work: missing
-    /// a store to a page table leaves stale translations in the TLB.
+    /// a store to a page table leaves stale translations in the TLB. Issue #32.
     #[test]
     fn page_table_writes_are_detected_exactly_whatever_the_filter_says() {
         let alias = PAGE_FILTER_BITS << 12;
