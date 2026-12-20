@@ -312,6 +312,21 @@ pub fn exec_simd(
             a.v[insn.rd as usize] = val;
         }
 
+        // ── SIMD DUP (element, scalar): Vd = zero-extended Vn[index] ──────
+        SimdDupScalar => {
+            let imm5 = insn.imm as u32;
+            if imm5 & 0xF == 0 {
+                return Err(HartException::IllegalInstruction {
+                    pc: a.pc,
+                    raw: insn.raw,
+                });
+            }
+            let sh = (imm5 & 0xF).trailing_zeros();
+            let idx = imm5 >> (sh + 1);
+            let bits = 8u32 << sh;
+            a.v[insn.rd as usize] = (a.v[insn.rn as usize] >> (idx * bits)) & ((1u128 << bits) - 1);
+        }
+
         // ── SIMD INS (element): Vd.T[i1] = Vn.T[i2] ──────────────────────
         SimdInsElem => {
             let imm5 = (insn.imm as u32) & 0x1F;
@@ -799,6 +814,32 @@ pub fn exec_simd(
                     shift_right_lane(elem, ebits, amount, signed)
                 };
                 result |= (out & emask) << shift;
+            }
+            a.v[insn.rd as usize] = result;
+        }
+
+        // ── SIMD SLI (shift left and insert) ────────────────────────────
+        // Vd lane = (Vn lane << shift) in the bits at and above `shift`; the
+        // low `shift` bits of each Vd lane are kept.
+        SimdSli => {
+            let vn = a.v[insn.rn as usize];
+            let vd = a.v[insn.rd as usize];
+            let Some((ebits, immhb)) = asimd_shift_esize(insn.imm as u32) else {
+                return Err(illegal_instruction(insn));
+            };
+            if ebits == 64 && !insn.sf {
+                return Err(illegal_instruction(insn));
+            }
+            let amount = immhb - ebits;
+            let lanes = (if insn.sf { 128 } else { 64 }) / ebits;
+            let emask = lane_mask(ebits);
+            let keep = (1u128 << amount) - 1;
+            let mut result = 0u128;
+            for lane in 0..lanes {
+                let sh = lane * ebits;
+                let d = (vd >> sh) & emask;
+                let n = (vn >> sh) & emask;
+                result |= (((n << amount) & emask & !keep) | (d & keep)) << sh;
             }
             a.v[insn.rd as usize] = result;
         }

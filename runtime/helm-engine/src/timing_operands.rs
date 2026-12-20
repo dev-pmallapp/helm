@@ -324,7 +324,7 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
             push_aarch64_src_gp(&mut regs, &mut len, insn.rn, false);
         }
 
-        O::SimdDupElem => {
+        O::SimdDupElem | O::SimdDupScalar => {
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
         }
 
@@ -400,7 +400,15 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
         | O::SimdRev16
         | O::SimdAddv
         | O::SimdUshr
+        | O::SimdSshr
+        | O::SimdShl
         | O::ScalarAddp => {
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
+        }
+
+        // SLI keeps the low bits of each Vd lane, so it reads Vd as well as Vn.
+        O::SimdSli => {
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rd));
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
         }
 
@@ -561,6 +569,7 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::Fnmul
         | O::SimdDup
         | O::SimdDupElem
+        | O::SimdDupScalar
         | O::SimdIns
         | O::SimdInsElem
         | O::SimdTbl
@@ -604,6 +613,7 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::SimdSshr
         | O::SimdUshr
         | O::SimdShl
+        | O::SimdSli
         | O::SimdExt
         | O::SimdRev64
         | O::SimdRev32

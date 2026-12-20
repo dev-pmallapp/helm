@@ -244,6 +244,7 @@ pub enum Opcode {
     // SIMD data processing
     SimdDup,
     SimdDupElem,
+    SimdDupScalar,
     SimdIns,
     SimdInsElem,
     SimdUmov,
@@ -291,6 +292,7 @@ pub enum Opcode {
     SimdSshr,
     SimdUshr,
     SimdShl,
+    SimdSli,
     SimdShrn,
     SimdTbl,
     SimdTbx,

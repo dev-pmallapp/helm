@@ -15,6 +15,24 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
     i.sf = q != 0;
     i.size = bits(raw, 23, 22);
 
+    // Scalar copy (DUP element): 01 0 11110000 imm5 0 0000 1 Rn Rd. Bits 23:22
+    // are zero here, so this group never reaches the D-only check below.
+    if bits(raw, 31, 21) == 0b010_1111_0000
+        && bit(raw, 15) == 0
+        && bits(raw, 14, 11) == 0
+        && bit(raw, 10) == 1
+    {
+        let imm5 = bits(raw, 20, 16);
+        i.sf = false;
+        i.imm = imm5 as i64;
+        i.opcode = if imm5 & 0xF == 0 {
+            Opcode::SimdOther
+        } else {
+            Opcode::SimdDupScalar
+        };
+        return;
+    }
+
     // Scalar AdvSIMD integer encodings share the 0b11110 prefix with scalar FP
     // data processing. Route the D-register forms through the SIMD decoder
     // before falling back to scalar FP decode.
@@ -296,6 +314,8 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
             (0, 0b00000) => Opcode::SimdSshr,
             (1, 0b00000) => Opcode::SimdUshr,
             (0, 0b01010) => Opcode::SimdShl,
+            // SLI: a D lane (immh = 1xxx) needs Q=1.
+            (1, 0b01010) if q == 1 || bit(raw, 22) == 0 => Opcode::SimdSli,
             (0, 0b10000) => Opcode::SimdShrn,
             _ => Opcode::SimdOther,
         };

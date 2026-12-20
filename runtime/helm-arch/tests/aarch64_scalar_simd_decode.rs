@@ -42,6 +42,7 @@ fn is_scalar_integer_simd(op: Opcode) -> bool {
             | SimdAbs
             | SimdNeg
             | ScalarAddp
+            | SimdDupScalar
             | SimdOther
     )
 }

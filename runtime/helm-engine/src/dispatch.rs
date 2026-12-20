@@ -279,6 +279,7 @@ const fn build_table() -> [ExecFn; 384] {
     table[SimdSmov as usize] = exec_simd;
     table[SimdIns as usize] = exec_simd;
     table[SimdDupElem as usize] = exec_simd;
+    table[SimdDupScalar as usize] = exec_simd;
     table[SimdInsElem as usize] = exec_simd;
     table[SimdMovi as usize] = exec_simd;
     table[SimdAdd as usize] = exec_simd;
@@ -315,6 +316,7 @@ const fn build_table() -> [ExecFn; 384] {
     table[SimdSshr as usize] = exec_simd;
     table[SimdUshr as usize] = exec_simd;
     table[SimdShl as usize] = exec_simd;
+    table[SimdSli as usize] = exec_simd;
     table[SimdShrn as usize] = exec_simd;
     table[SimdNot as usize] = exec_simd;
     table[SimdRev64 as usize] = exec_simd;
