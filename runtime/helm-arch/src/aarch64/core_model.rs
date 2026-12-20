@@ -12,6 +12,14 @@
 
 use super::arch_state::Aarch64ArchState;
 
+/// ID_AA64ISAR0_EL1 for every model: advertise only what the interpreter
+/// executes. That is CRC32 (field 1) and nothing else: AES, PMULL, SHA1/2/3,
+/// SM3/4 and RDM all fault as illegal instructions, and a feature the guest
+/// believes in but cannot run crashes it (issue #43). Atomic stays 0 on
+/// purpose: Linux ignores the present value 1, and reporting 2 would change
+/// which code Linux runs, which is a separate decision.
+pub const ID_AA64ISAR0_ADVERTISED: u64 = 0x0000_0000_0001_0000;
+
 const ID_AA64PFR0_GIC_SHIFT: u64 = 24;
 const ID_AA64PFR0_GIC_MASK: u64 = 0xF << ID_AA64PFR0_GIC_SHIFT;
 const ID_AA64PFR0_EL2_EL3_MASK: u64 = 0xFF00;
@@ -135,8 +143,7 @@ impl ArmCoreModel {
             Self::Generic => {
                 // ARMv8.0 baseline — non-ARM implementer to avoid Spectre MIDR matching
                 a.midr_el1 = 0x480F_D034; // implementer=0x48 ('H'), part=A53
-                                          // ATOMIC=0 — pure baseline, no LSE
-                a.id_aa64isar0_el1 = 0x0000_0000_0001_1120;
+                a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
                 a.id_aa64isar1_el1 = 0x0000_0000_0000_0000;
                 // EL0=AArch64, EL1=AArch64, FP+AdvSIMD=present, GIC=1
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
@@ -147,8 +154,7 @@ impl ArmCoreModel {
             Self::CortexA53 => {
                 // Cortex-A53 feature set (ARMv8.0) — non-ARM implementer
                 a.midr_el1 = 0x480F_D034;
-                // CRC32=1, ATOMIC=2 (simulator implements LSE)
-                a.id_aa64isar0_el1 = 0x0000_0000_0002_1120;
+                a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
                 a.id_aa64isar1_el1 = 0x0000_0000_0000_0000;
                 // EL0=AArch64, EL1=AArch64, FP+AdvSIMD=present, GIC=1
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
@@ -162,10 +168,10 @@ impl ArmCoreModel {
                 // its Spectre-BHB vulnerability table. The simulator has no
                 // speculative execution and cannot suffer BHB attacks.
                 a.midr_el1 = 0x4810_D050; // implementer=0x48 ('H'), part=A55
-                                          // SHA1=1, SHA2=2 (512), AES=2, CRC32=1, ATOMIC=2, RDM=1, DP=1
-                a.id_aa64isar0_el1 = 0x0000_0000_1011_1120;
-                // LRCPC=1, DPB=1, JSCVT=1, FCMA=1
-                a.id_aa64isar1_el1 = 0x0000_0000_0000_1111;
+                a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
+                // DPB=1 (DC CVAP is a no-op). JSCVT and FCMA stay clear:
+                // FJCVTZS is inexact and FCADD/FCMLA fault (issue #43).
+                a.id_aa64isar1_el1 = 0x0000_0000_0000_0001;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 a.id_aa64pfr1_el1 = 0;
@@ -175,8 +181,7 @@ impl ArmCoreModel {
             Self::CortexA73 => {
                 // Cortex-A73 r0p2 — ARMv8.0 + CRC32 + Atomics
                 a.midr_el1 = 0x4800_D092; // non-ARM implementer
-                                          // SHA1=1, SHA2=1, AES=2, CRC32=1, ATOMIC=2
-                a.id_aa64isar0_el1 = 0x0000_0000_0001_1122;
+                a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
                 a.id_aa64isar1_el1 = 0x0000_0000_0000_0000;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
@@ -192,10 +197,9 @@ impl ArmCoreModel {
                     _ => unreachable!(),
                 };
                 a.midr_el1 = midr;
-                // SHA1=1, SHA2=2, AES=2, CRC32=1, ATOMIC=2, RDM=1, DP=1, SM3=1, SM4=1
-                a.id_aa64isar0_el1 = 0x0000_0000_1011_1120;
-                // LRCPC=2, DPB=2, JSCVT=1, FCMA=1, SB=1
-                a.id_aa64isar1_el1 = 0x0000_0000_0001_1212;
+                a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
+                // DPB=2 (DC CVAP/CVADP are no-ops); JSCVT/FCMA clear, see A55.
+                a.id_aa64isar1_el1 = 0x0000_0000_0000_0002;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 // BT=1 (BTI), SSBS=1
@@ -211,8 +215,8 @@ impl ArmCoreModel {
                     _ => unreachable!(),
                 };
                 a.midr_el1 = midr;
-                a.id_aa64isar0_el1 = 0x0000_0000_1011_1120;
-                a.id_aa64isar1_el1 = 0x0000_0000_0001_1212;
+                a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
+                a.id_aa64isar1_el1 = 0x0000_0000_0000_0002;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 a.id_aa64pfr1_el1 = 0x0000_0000_0000_0012; // BT=2 (BTI-c), SSBS=1

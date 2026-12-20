@@ -278,8 +278,7 @@ impl Default for Aarch64ArchState {
             // FP/AdvSIMD: present (no FP16), GIC: 0 (MMIO GICv2 only, no SRE)
             // CSV2=2 (bits 57:56), CSV3=1 (bit 60): no speculative execution.
             id_aa64pfr0_el1: 0x1200_0000_0000_0000,
-            // v8.2: SHA1=1, SHA2=1, AES=2, CRC32=1, ATOMIC=2, RDM=1
-            id_aa64isar0_el1: 0x0000_0000_0002_1000, // CRC32=1, ATOMIC=2 (LSE+CAS); no SHA/RDM we don't implement
+            id_aa64isar0_el1: crate::aarch64::core_model::ID_AA64ISAR0_ADVERTISED,
             // PAC: API=1 (IMP DEF address auth), GPI=1 (IMP DEF generic auth).
             // Implemented as identity function (PAC bits = 0, AUT = pass-through).
             id_aa64isar1_el1: 0x0000_0000_1000_0100, // GPI[31:28]=1, API[11:8]=1
