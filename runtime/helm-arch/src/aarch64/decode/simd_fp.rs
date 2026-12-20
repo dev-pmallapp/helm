@@ -22,9 +22,15 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // Scalar FP data processing: bits[28:24] = 0b11110
+    // Scalar FP data processing: bits[28:24] = 0b11110 with bits[30:29] = 00.
+    // Bit 30 or 29 set is scalar AdvSIMD / SHA, which `decode_scalar_asimd_d`
+    // did not accept: never let it fall into the FP decoder (issue #42).
     if bits(raw, 28, 24) == 0b11110 {
-        decode_fp_data(raw, i);
+        if bits(raw, 30, 29) != 0 {
+            i.opcode = Opcode::SimdOther;
+        } else {
+            decode_fp_data(raw, i);
+        }
         return;
     }
 
@@ -308,12 +314,6 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
         }
     }
 
-    // ── ADDP (scalar): bit[30]=1, ptype=3, bits[15:10]=101110 ──────────
-    if bit(raw, 30) == 1 && ptype == 3 && bits(raw, 15, 10) == 0b101110 {
-        i.opcode = Opcode::ScalarAddp;
-        return;
-    }
-
     // ── FMOV (immediate): bit[21]=1, bits[12:10]=100 ──────────────────
     if bit(raw, 21) == 1 && bits(raw, 12, 10) == 0b100 {
         let imm8 = bits(raw, 20, 13);
@@ -390,7 +390,9 @@ fn decode_scalar_asimd_d(raw: u32, u: u32, ptype: u32, i: &mut Instruction) -> b
         return i.opcode != Opcode::SimdOther;
     }
 
-    if bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b10 {
+    // Two-register misc: bits[20:17] must be 0000, or the encoding is another
+    // instruction (issue #42).
+    if bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b10 && bits(raw, 20, 17) == 0 {
         let opcode5 = bits(raw, 16, 12);
         i.sf = false;
         i.opcode = match (u, opcode5) {
@@ -406,7 +408,8 @@ fn decode_scalar_asimd_d(raw: u32, u: u32, ptype: u32, i: &mut Instruction) -> b
         return i.opcode != Opcode::SimdOther;
     }
 
-    if bit(raw, 30) == 1 && bits(raw, 15, 10) == 0b101110 {
+    // ADDP Dd, Vn.2D is exactly 0x5ef1b800 under mask 0xfffffc00.
+    if raw & 0xffff_fc00 == 0x5ef1_b800 {
         i.sf = false;
         i.opcode = Opcode::ScalarAddp;
         return true;
