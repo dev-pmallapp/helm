@@ -2616,6 +2616,55 @@ impl<T: TimingModel> HelmEngine<T> {
         let needs_tlbi_broadcast = a64.tlb_flush_broadcast;
         a64.tlb_flush_broadcast = false;
 
+        // `IC`: translate the address now, while the address space is still the
+        // one that issued the instruction. Taken even when there is no JIT
+        // cache, so the request cannot pile up behind a later enable.
+        let icache_flush = a64.icache_flush.take();
+        #[cfg(feature = "jit")]
+        if let Some(flush) = icache_flush {
+            use helm_arch::aarch64::IcacheFlush;
+            if let Some(cache) = &mut self.jit_cache {
+                let dropped = match flush {
+                    IcacheFlush::Va(va) => {
+                        let mmu_cfg = mmu::MmuConfig::from_arch(a64);
+                        let pa = if mmu_cfg.mmu_enabled() {
+                            mmu::translate_cfg(
+                                &mmu_cfg,
+                                va,
+                                mmu::MmuAccess::Read,
+                                machine.sys_mem.as_mut(),
+                                Some(&mut fs_state.tlb),
+                            )
+                            .ok()
+                        } else {
+                            Some(va)
+                        };
+                        match pa {
+                            Some(pa) => cache.invalidate_page(pa >> 12),
+                            None => {
+                                cache.flush();
+                                1
+                            }
+                        }
+                    }
+                    IcacheFlush::All => {
+                        cache.flush();
+                        1
+                    }
+                };
+                if dropped > 0 {
+                    if let Some(traces) = &mut self.jit_trace_cache {
+                        let _ = traces.invalidate_for_event_with_stats(
+                            helm_jit::trace::exit::TraceInvalidationEvent::CodePatch,
+                            &self.jit_stats,
+                        );
+                    }
+                }
+            }
+        }
+        #[cfg(not(feature = "jit"))]
+        let _ = icache_flush;
+
         // WFI fast-forward: when the kernel executes WFI, fs.tick stops advancing
         // (step returned early before tick += 1). Jump tick forward to the nearest
         // armed timer deadline so the next timer-check interval fires immediately
@@ -3046,7 +3095,27 @@ impl<T: TimingModel> HelmEngine<T> {
                 #[cfg(feature = "jit")]
                 {
                     use crate::se::linux_aarch64::nr;
-                    if matches!(nr, nr::BRK | nr::MUNMAP | nr::MMAP) {
+                    // Blocks compiled from memory the guest remapped may no
+                    // longer match what is there.
+                    if ret >= 0 {
+                        if let Some(cache) = &mut self.jit_cache {
+                            let page_round = |v: u64| (v.saturating_add(0xFFF)) & !0xFFF;
+                            match nr {
+                                nr::MMAP => {
+                                    cache.invalidate_range(ret as u64 & !0xFFF, page_round(x1));
+                                }
+                                nr::MUNMAP | nr::MPROTECT => {
+                                    cache.invalidate_range(x0 & !0xFFF, page_round(x1));
+                                }
+                                nr::MREMAP => cache.flush(),
+                                _ => {}
+                            }
+                        }
+                    }
+                    if matches!(
+                        nr,
+                        nr::BRK | nr::MUNMAP | nr::MMAP | nr::MPROTECT | nr::MREMAP
+                    ) {
                         if let Some(tlb) = &mut self.jit_se_tlb {
                             tlb.flush();
                         }

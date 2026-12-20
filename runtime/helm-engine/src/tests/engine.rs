@@ -3089,15 +3089,14 @@ fn fs_test_map(sys_mem: &mut HelmAddressSpace, va: u64, pa: u64) {
 }
 
 /// Build a one-vCPU FS machine with the MMU on, the code identity-mapped at
-/// 0x1000 and the test's own mappings installed by `setup`, then run `code`
-/// either as compiled code (`jit`) or through the interpreter.
+/// 0x1000 and the test's own mappings installed by `setup`. The engine is
+/// returned with PC at 0x1000 and not yet run, so a test can run it in steps.
 #[cfg(feature = "jit")]
-fn run_fs_mmu_guest(
+fn build_fs_mmu_engine(
     jit: bool,
     code: &[u32],
-    budget: u64,
     setup: impl FnOnce(&mut HelmAddressSpace, &mut Aarch64ArchState),
-) -> FsMmuRun {
+) -> HelmEngine<VirtualTiming> {
     let mut sys_mem = HelmAddressSpace::new(FlatMem::new(0, 0x10_0000));
     // L1 -> L2 -> L3 for VA 0..2 MiB.
     sys_mem
@@ -3150,6 +3149,19 @@ fn run_fs_mmu_guest(
         a64.ttbr0_el1 = 0x10000;
         a64.pc = 0x1000;
     }
+    engine
+}
+
+/// Build the machine of [`build_fs_mmu_engine`] and run `code` either as
+/// compiled code (`jit`) or through the interpreter.
+#[cfg(feature = "jit")]
+fn run_fs_mmu_guest(
+    jit: bool,
+    code: &[u32],
+    budget: u64,
+    setup: impl FnOnce(&mut HelmAddressSpace, &mut Aarch64ArchState),
+) -> FsMmuRun {
+    let mut engine = build_fs_mmu_engine(jit, code, setup);
     let stop = if jit {
         engine.run_jit(budget)
     } else {
@@ -3289,4 +3301,317 @@ fn jit_fs_store_clears_the_exclusive_reservation_like_the_interpreter() {
     assert_ran_as_compiled_code(&jit, 2);
     assert_eq!(jit.x(4), interp.x(4), "STXR status");
     assert_eq!(jit.x(6), interp.x(6), "memory after STXR");
+}
+
+// -- JIT code cache: compiled blocks must never outlive the code they came from ---
+
+#[cfg(feature = "jit")]
+fn encode_bl(imm26: i32) -> u32 {
+    0x9400_0000 | ((imm26 as u32) & 0x03FF_FFFF)
+}
+
+/// `IC IVAU, Xt`.
+#[cfg(feature = "jit")]
+fn encode_ic_ivau(rt: u32) -> u32 {
+    0xD50B_7520 | rt
+}
+
+#[cfg(feature = "jit")]
+const ENCODE_DSB_ISH: u32 = 0xD503_3B9F;
+#[cfg(feature = "jit")]
+const ENCODE_ISB: u32 = 0xD503_3FDF;
+#[cfg(feature = "jit")]
+const ENCODE_RET: u32 = 0xD65F_03C0;
+/// `STR W3, [X1]`.
+#[cfg(feature = "jit")]
+const ENCODE_STR_W3_X1: u32 = 0xB900_0023;
+
+#[cfg(feature = "jit")]
+fn fs_load_words(m: &mut HelmAddressSpace, pa: u64, words: &[u32]) {
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    m.ram.load_bytes(pa, &bytes);
+}
+
+#[cfg(feature = "jit")]
+fn fs_a64(engine: &mut HelmEngine<VirtualTiming>) -> &mut Aarch64ArchState {
+    engine
+        .session
+        .aarch64_mut()
+        .and_then(Aarch64Core::state_mut)
+        .expect("aarch64 cpu state")
+}
+
+/// Instruction count of the cached block starting at `pc`; `page` is the
+/// physical page number it was read from in FS mode, `None` in SE mode.
+#[cfg(feature = "jit")]
+fn jit_cached_block_insns(
+    engine: &HelmEngine<VirtualTiming>,
+    pc: u64,
+    page: Option<u64>,
+) -> Option<u32> {
+    use helm_jit::cache::BlockKey;
+    let key = match page {
+        Some(page) => BlockKey::tagged(pc, page),
+        None => BlockKey::from(pc),
+    };
+    engine
+        .jit_cache
+        .as_ref()
+        .and_then(|cache| cache.lookup(key))
+        .map(|block| block.insn_count)
+}
+
+/// Main code at VA 0x1000 calls `f` (VA 0x2000, a page of its own: `MOVZ X0,
+/// #1; RET`), overwrites `f`'s first instruction with `MOVZ X0, #2`, runs
+/// `IC IVAU` for it and, if `call_again`, calls `f` a second time.
+#[cfg(feature = "jit")]
+fn patching_guest(call_again: bool) -> Vec<u32> {
+    let mut code = vec![
+        encode_bl(0x400),                   // BL f
+        encode_orr_reg(1, 0, 0, 0, 31, 10), // MOV X10, X0   (first result)
+        ENCODE_STR_W3_X1,                   // STR W3, [X1]  (patch f)
+        encode_ic_ivau(1),                  // IC IVAU, X1
+        ENCODE_DSB_ISH,
+        ENCODE_ISB,
+    ];
+    if call_again {
+        code.push(encode_bl(0x3FA)); // BL f   (from 0x1018)
+    }
+    code.push(encode_b(0)); // B .
+    code
+}
+
+#[cfg(feature = "jit")]
+fn patching_guest_setup(m: &mut HelmAddressSpace, a: &mut Aarch64ArchState) {
+    fs_test_map(m, 0x2000, 0x2000);
+    fs_load_words(m, 0x2000, &[encode_movz(0, 1, 0), ENCODE_RET]);
+    a.write_x(1, 0x2000);
+    a.write_x(3, encode_movz(0, 2, 0) as u64);
+}
+
+/// The block cache was keyed by virtual PC alone, so after the guest changed
+/// the page-table entry of an address the old frame's block still ran there.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_remapped_address_runs_the_new_code() {
+    const VA: u64 = 0x20000;
+    let setup = |m: &mut HelmAddressSpace, _: &mut Aarch64ArchState| {
+        fs_test_map(m, VA, 0x30000);
+        fs_load_words(m, 0x30000, &[encode_movz(0, 1, 0), encode_b(0)]);
+        fs_load_words(m, 0x40000, &[encode_movz(0, 2, 0), encode_b(0)]);
+    };
+    let mut engine = build_fs_mmu_engine(true, &[encode_b(0)], setup);
+    fs_a64(&mut engine).pc = VA;
+    assert_eq!(engine.run_jit(20), crate::StopReason::Quantum);
+    assert!(engine.jit_perf_stats().blocks_executed.get() >= 1);
+    let mut run = FsMmuRun { engine };
+    assert_eq!(run.x(0), 1, "first frame's code");
+
+    {
+        let board = run
+            .engine
+            .session
+            .aarch64_mut()
+            .and_then(Aarch64Core::machine_mut)
+            .expect("system board");
+        fs_test_map(&mut board.sys_mem, VA, 0x40000);
+        board.vcpus[0].fs.tlb.flush();
+    }
+    fs_a64(&mut run.engine).pc = VA;
+    assert_eq!(run.engine.run_jit(20), crate::StopReason::Quantum);
+    assert_eq!(run.x(0), 2, "the remapped address must run the new frame");
+}
+
+/// `IC IVAU` was a silent no-op, so a function the guest patched and
+/// invalidated kept running its compiled, pre-patch body.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_patched_code_runs_after_ic_ivau() {
+    let code = patching_guest(true);
+    let interp = run_fs_mmu_guest(false, &code, 60, patching_guest_setup);
+    assert_eq!((interp.x(10), interp.x(0)), (1, 2), "interpreter");
+
+    let jit = run_fs_mmu_guest(true, &code, 60, patching_guest_setup);
+    assert_eq!(jit.x(10), 1, "first call runs the original code");
+    assert_eq!(jit.x(0), 2, "second call must run the patched code");
+}
+
+/// Over-correction check: `IC IVAU` for one page must drop only the blocks of
+/// that page. (The block of `f` going away is what shows the IC took effect.)
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_ic_ivau_keeps_blocks_on_other_pages() {
+    let code = patching_guest(false);
+    let jit = run_fs_mmu_guest(true, &code, 60, patching_guest_setup);
+    assert_eq!(jit.x(10), 1);
+    assert!(
+        jit_cached_block_insns(&jit.engine, 0x1000, Some(1)).is_some(),
+        "the block of the calling page must survive an IC for another page"
+    );
+    assert!(
+        jit_cached_block_insns(&jit.engine, 0x2000, Some(2)).is_none(),
+        "the block of the invalidated page must be gone"
+    );
+}
+
+/// A block read straight on across a page boundary would be keyed by the
+/// physical page of its first instruction while holding the next virtual
+/// page's code, which sits in an unrelated frame.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_block_stops_at_the_page_end() {
+    // Adjacent virtual pages, non-adjacent frames.
+    let setup = |m: &mut HelmAddressSpace, _: &mut Aarch64ArchState| {
+        fs_test_map(m, 0x20000, 0x30000);
+        fs_test_map(m, 0x21000, 0x50000);
+        fs_load_words(m, 0x30FF0, &[encode_add_imm(1, 0, 1, 0, 0); 4]);
+        fs_load_words(
+            m,
+            0x50000,
+            &[
+                encode_add_imm(1, 0, 10, 0, 0),
+                encode_add_imm(1, 0, 10, 0, 0),
+                encode_b(0),
+            ],
+        );
+    };
+    let start = |engine: &mut HelmEngine<VirtualTiming>| fs_a64(engine).pc = 0x20FF0;
+    let mut interp_engine = build_fs_mmu_engine(false, &[encode_b(0)], setup);
+    start(&mut interp_engine);
+    assert_eq!(interp_engine.run(30), crate::StopReason::Quantum);
+    let interp = FsMmuRun {
+        engine: interp_engine,
+    };
+    assert_eq!(interp.x(0), 24);
+
+    let mut engine = build_fs_mmu_engine(true, &[encode_b(0)], setup);
+    start(&mut engine);
+    assert_eq!(engine.run_jit(30), crate::StopReason::Quantum);
+    let jit = FsMmuRun { engine };
+    assert_eq!(jit.x(0), interp.x(0), "result of the straight-line code");
+    let first = jit_cached_block_insns(&jit.engine, 0x20FF0, Some(0x30))
+        .expect("block at the end of the first page");
+    assert!(
+        first <= 4,
+        "block holds {first} instructions; only 4 fit before the page end"
+    );
+}
+
+/// A jump into an unmapped page must raise the instruction abort the
+/// interpreter raises, not be compiled from whatever the fetch returned.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_jump_to_an_unmapped_page_takes_the_instruction_abort() {
+    let code = [0xD61F_0020u32]; // BR X1
+    let setup = |m: &mut HelmAddressSpace, a: &mut Aarch64ArchState| {
+        a.write_x(1, 0x7000);
+        // Vector for a synchronous exception from EL1 with SPx: VBAR + 0x200.
+        fs_load_words(m, 0x1200, &[encode_b(0)]);
+    };
+    let run = |jit: bool| {
+        let mut engine = build_fs_mmu_engine(jit, &code, setup);
+        fs_a64(&mut engine).vbar_el1 = 0x1000;
+        let stop = if jit {
+            engine.run_jit(20)
+        } else {
+            engine.run(20)
+        };
+        assert_eq!(stop, crate::StopReason::Quantum);
+        let a = fs_a64(&mut engine);
+        (a.elr_el1, a.esr_el1, a.far_el1, a.pc)
+    };
+    let interp = run(false);
+    assert_eq!(interp.0, 0x7000, "interpreter: ELR_EL1");
+    assert_eq!(interp.3, 0x1200, "interpreter: PC at the vector");
+    assert_eq!(run(true), interp, "ELR_EL1, ESR_EL1, FAR_EL1, PC");
+}
+
+/// SE-mode engine with `code` at 0x1000 and `f` at 0x2000, compiled code only
+/// (one interpreted instruction at a time).
+#[cfg(feature = "jit")]
+fn se_patching_engine(call_again: bool) -> HelmEngine<VirtualTiming> {
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::Functional,
+        VirtualTiming::new(1.0),
+        0,
+        0x4000,
+    );
+    engine.set_jit(true);
+    engine.set_jit_runtime_config(JitRuntimeConfig {
+        interp_fallback_batch_insns: 1,
+        ..DEFAULT_RUNTIME_CONFIG
+    });
+    let bytes = |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    engine.load_bytes(0x1000, &bytes(&patching_guest(call_again)));
+    engine.load_bytes(0x2000, &bytes(&[encode_movz(0, 1, 0), ENCODE_RET]));
+    engine.set_pc(0x1000);
+    let a64 = fs_a64(&mut engine);
+    a64.write_x(1, 0x2000);
+    a64.write_x(3, encode_movz(0, 2, 0) as u64);
+    engine
+}
+
+/// Same defect as the FS test, in SE mode where blocks are keyed by virtual
+/// PC: `IC IVAU` did not reach the block cache.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_se_patched_code_runs_after_ic_ivau() {
+    let mut engine = se_patching_engine(true);
+    assert_eq!(engine.run_jit(60), crate::StopReason::Quantum);
+    let a64 = fs_a64(&mut engine);
+    assert_eq!(a64.read_x(10), 1, "first call runs the original code");
+    assert_eq!(a64.read_x(0), 2, "second call must run the patched code");
+}
+
+/// `munmap` frees guest memory a later `mmap` may reuse for different code,
+/// yet the blocks compiled from the old contents stayed in the cache.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_se_munmap_drops_compiled_blocks() {
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::Syscall,
+        VirtualTiming::new(1.0),
+        0,
+        0x4000,
+    );
+    let mut state = Aarch64ArchState::new();
+    state.pc = 0x1000;
+    engine
+        .session
+        .replace_primary(HelmCore::Aarch64(Aarch64Core::Syscall {
+            state,
+            handler: crate::se::linux_aarch64::LinuxAarch64SyscallHandler::new(0x3000),
+        }));
+    engine.set_jit(true);
+    // Two blocks on different pages that branch to each other.
+    let words = |w: &[u32]| -> Vec<u8> { w.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    engine.load_bytes(
+        0x1000,
+        &words(&[encode_add_imm(1, 0, 1, 5, 5), encode_b(0x3FF)]),
+    );
+    engine.load_bytes(
+        0x2000,
+        &words(&[encode_add_imm(1, 0, 1, 6, 6), encode_b(-0x401)]),
+    );
+    assert_eq!(engine.run_jit(40), crate::StopReason::Quantum);
+    assert!(jit_cached_block_insns(&engine, 0x1000, None).is_some());
+    assert!(jit_cached_block_insns(&engine, 0x2000, None).is_some());
+
+    {
+        let a64 = fs_a64(&mut engine);
+        a64.write_x(0, 0x1000);
+        a64.write_x(1, 0x1000);
+    }
+    let stop = engine.dispatch_aarch64_syscall(crate::se::linux_aarch64::nr::MUNMAP);
+    assert_eq!(stop, crate::StopReason::Quantum);
+    assert!(
+        jit_cached_block_insns(&engine, 0x1000, None).is_none(),
+        "the block inside the unmapped range must be gone"
+    );
+    assert!(
+        jit_cached_block_insns(&engine, 0x2000, None).is_some(),
+        "a block outside the unmapped range must stay"
+    );
 }

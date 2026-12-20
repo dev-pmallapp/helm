@@ -444,6 +444,31 @@ impl<T: TimingModel> HelmEngine<T> {
         stop
     }
 
+    /// Act on a pending `IC` of an SE-mode guest: drop the blocks compiled
+    /// from the page it named (or all of them) and the traces built on them.
+    fn apply_se_icache_flush(&mut self) {
+        use helm_arch::aarch64::IcacheFlush;
+        let Some(flush) = self
+            .aarch64_state_mut_for_current_context()
+            .and_then(|a64| a64.icache_flush.take())
+        else {
+            return;
+        };
+        let Some(cache) = self.jit_cache.as_mut() else {
+            return;
+        };
+        let dropped = match flush {
+            IcacheFlush::Va(va) => cache.invalidate_range(va & !0xFFF, 0x1000),
+            IcacheFlush::All => {
+                cache.flush();
+                1
+            }
+        };
+        if dropped > 0 {
+            self.invalidate_jit_traces(helm_jit::trace::exit::TraceInvalidationEvent::CodePatch);
+        }
+    }
+
     fn rebuild_aarch64_jit_flat_state(&mut self) -> Option<[u64; regs::REG_COUNT]> {
         let a64 = self.aarch64_state_for_current_context()?;
         Some(regs::arch_to_flat(a64))
@@ -468,17 +493,31 @@ impl<T: TimingModel> HelmEngine<T> {
         retired: &mut u64,
         budget_remaining: &mut u64,
     ) -> Result<(), StopReason> {
+        self.interpret_one_aarch64_jit_insn(flat_regs, retired, budget_remaining, "mem-fault")
+    }
+
+    /// Commit, run exactly one instruction in the interpreter, and rebuild the
+    /// flat registers from whatever it left behind (an exception entry
+    /// included). The instruction is charged at least one against the budget,
+    /// so the dispatch loop cannot spin on the same PC.
+    fn interpret_one_aarch64_jit_insn(
+        &mut self,
+        flat_regs: &mut [u64; regs::REG_COUNT],
+        retired: &mut u64,
+        budget_remaining: &mut u64,
+        reason: &'static str,
+    ) -> Result<(), StopReason> {
         self.commit_aarch64_jit_state(flat_regs, *retired);
         *retired = 0;
 
         let before = self.insns_retired;
         let stop = self.run(1);
-        // The faulting instruction is charged even if the interpreter
-        // reported it as an exception rather than a retirement; without a
-        // floor of one the dispatch loop could spin on the same PC forever.
+        // The instruction is charged even if the interpreter reported it as an
+        // exception rather than a retirement; without a floor of one the
+        // dispatch loop could spin on the same PC forever.
         let consumed = self.insns_retired.saturating_sub(before).max(1);
         *budget_remaining = budget_remaining.saturating_sub(consumed);
-        self.emit_jit_fallback_event(consumed, Some("mem-fault"));
+        self.emit_jit_fallback_event(consumed, Some(reason));
 
         if stop != StopReason::Quantum {
             return Err(stop);
@@ -490,20 +529,19 @@ impl<T: TimingModel> HelmEngine<T> {
         Ok(())
     }
 
-    fn fetch_aarch64_jit_word(&mut self, pc: u64) -> Option<u32> {
-        if self.active_mode() != ExecMode::System {
-            return self.memory.fetch32(pc).ok();
-        }
-
+    /// Translate `va` for instruction fetch through the active vCPU's TLB, as
+    /// the interpreter's fetch does. Identity while the MMU is off; `None` when
+    /// the translation faults.
+    fn translate_aarch64_jit_fetch(&mut self, va: u64) -> Option<u64> {
         let active_fs_vcpu = self.active_fs_vcpu;
-        let (raw, mmu_stats) = {
+        let (pa, mmu_stats) = {
             let board = self
                 .session
                 .aarch64_mut()
                 .and_then(Aarch64Core::machine_mut)?;
             let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
             let mmu_cfg = MmuConfig::from_arch(&board.vcpus[vcpu_idx].arch);
-            let (pa, mmu_stats) = if mmu_cfg.mmu_enabled() {
+            if mmu_cfg.mmu_enabled() {
                 let before = if self.probes.mmu.has_listeners() {
                     Some(board.vcpus[vcpu_idx].fs.tlb.stats())
                 } else {
@@ -511,7 +549,7 @@ impl<T: TimingModel> HelmEngine<T> {
                 };
                 let result = mmu::translate_cfg(
                     &mmu_cfg,
-                    pc,
+                    va,
                     MmuAccess::Execute,
                     board.sys_mem.as_mut(),
                     Some(&mut board.vcpus[vcpu_idx].fs.tlb),
@@ -520,19 +558,30 @@ impl<T: TimingModel> HelmEngine<T> {
                 let after = before.map(|_| board.vcpus[vcpu_idx].fs.tlb.stats());
                 (result?, before.zip(after))
             } else {
-                (pc, None)
-            };
-            let raw = board
-                .sys_mem
-                .read(pa, 4, AccessType::Load)
-                .ok()
-                .map(|word| word as u32)?;
-            Some((raw, mmu_stats))
-        }?;
+                (va, None)
+            }
+        };
         if let Some((before, after)) = mmu_stats {
-            self.emit_mmu_translate_event(pc, MmuAccess::Execute, before, after);
+            self.emit_mmu_translate_event(va, MmuAccess::Execute, before, after);
         }
-        Some(raw)
+        Some(pa)
+    }
+
+    fn fetch_aarch64_jit_word(&mut self, pc: u64) -> Option<u32> {
+        if self.active_mode() != ExecMode::System {
+            return self.memory.fetch32(pc).ok();
+        }
+
+        let pa = self.translate_aarch64_jit_fetch(pc)?;
+        let board = self
+            .session
+            .aarch64_mut()
+            .and_then(Aarch64Core::machine_mut)?;
+        board
+            .sys_mem
+            .read(pa, 4, AccessType::Load)
+            .ok()
+            .map(|word| word as u32)
     }
 
     fn decode_aarch64_jit_block(&mut self, pc: u64) -> Vec<helm_arch::Aarch64Insn> {
@@ -540,7 +589,13 @@ impl<T: TimingModel> HelmEngine<T> {
         let mut insns = std::mem::take(&mut self.jit_decode_buf);
         insns.clear();
         let mut decode_pc = pc;
+        let fs_mode = self.active_mode() == ExecMode::System;
         for _ in 0..64 {
+            // An FS block is keyed by the physical page of its first
+            // instruction, and the next virtual page may sit in any frame.
+            if fs_mode && decode_pc != pc && decode_pc & 0xFFF == 0 {
+                break;
+            }
             let Some(raw) = self.fetch_aarch64_jit_word(decode_pc) else {
                 break;
             };
@@ -881,6 +936,14 @@ impl<T: TimingModel> HelmEngine<T> {
         let mut fs_mem: Option<crate::fs::JitFsMem> = None;
 
         while budget_remaining > 0 {
+            // SE has no address spaces to tell when the guest wrote code:
+            // the `IC` it ran (in the interpreter, as compiled code never
+            // contains one) is the only signal, and it is acted on before any
+            // block is looked up. FS handles it right after the step instead.
+            if self.active_mode() != ExecMode::System {
+                self.apply_se_icache_flush();
+            }
+
             // FS-mode helpers carry a snapshotted MMU/EL view, so rebuild the
             // helper context each dispatch iteration before executing compiled
             // code or re-entering after interpreter fallback.
@@ -1044,8 +1107,31 @@ impl<T: TimingModel> HelmEngine<T> {
                 }
             }
 
+            // FS blocks are keyed by the physical page they were read from, so
+            // a remapped virtual address cannot hit the old frame's block. A
+            // PC that does not translate is not compiled: the interpreter
+            // takes the instruction abort.
+            let key = if fs_mode {
+                match self.translate_aarch64_jit_fetch(pc) {
+                    Some(pa) => helm_jit::cache::BlockKey::tagged(pc, pa >> 12),
+                    None => {
+                        match self.interpret_one_aarch64_jit_insn(
+                            &mut flat_regs,
+                            &mut retired,
+                            &mut budget_remaining,
+                            "fetch-fault",
+                        ) {
+                            Ok(()) => continue,
+                            Err(stop) => return stop,
+                        }
+                    }
+                }
+            } else {
+                helm_jit::cache::BlockKey::from(pc)
+            };
+
             let cache_ref = unsafe { &mut *cache };
-            match probe_block_cache(cache_ref, &self.jit_stats, pc) {
+            match probe_block_cache(cache_ref, &self.jit_stats, key) {
                 BlockCacheProbe::Hit(hit) => {
                     helm_probe::update_probe_insn_count(self.insns_retired.saturating_add(retired));
                     self.emit_jit_cache_event(pc, helm_probe::JitCacheOp::Hit, hit.exec_count);
@@ -1325,7 +1411,7 @@ impl<T: TimingModel> HelmEngine<T> {
                 cache_ref,
                 backend.map(|ptr| unsafe { &mut *ptr }),
                 fallback_backend.map(|ptr| unsafe { &mut *ptr }),
-                pc,
+                key,
                 unsafe { std::slice::from_raw_parts(decoded_insns_ptr, decoded_insns_len) },
                 &mut flat_regs,
                 &mut retired,
