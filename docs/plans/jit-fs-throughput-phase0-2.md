@@ -13,17 +13,20 @@ be finished, tested and committed in one sitting. Start at
 
 ## Status
 
-Update this table in the same commit as the work it describes.
+Update this table in the same commit as the work it describes. `review` means
+implemented and tested in the working tree, waiting for an issue and a commit.
 
 | Task | What | Depends on | Issue | Status |
 |---|---|---|---|---|
-| 0.1 | Unlink chained callers when a block is replaced | - | pending | todo |
-| 0.2 | Benchmark that really runs the guest, SE and FS | - | pending | todo |
-| 0.3 | `jit-stencil` builds alone; CI covers JIT features | - | pending | todo |
-| 0.4 | JIT code cache never runs stale code | 0.1 | pending | todo |
-| 0.5 | JIT FS memory accesses match the interpreter | - | pending | todo |
-| 0.6 | Dynasm is the FS backend | 0.4, 0.5 | pending | todo |
-| 0.7 | Phase 0 gate: differential tests and a Linux boot | 0.1-0.6 | pending | todo |
+| 0.1 | Unlink chained callers when a block is replaced | - | pending | review |
+| 0.2 | Benchmark that really runs the guest, SE and FS | - | pending | review |
+| 0.3 | `jit-stencil` builds alone; CI covers JIT features | - | pending | review |
+| 0.4 | JIT code cache never runs stale code | 0.1 | pending | review |
+| 0.5 | JIT FS memory accesses match the interpreter | - | pending | review |
+| 0.6 | Dynasm is the FS backend | 0.4, 0.5 | pending | review |
+| 0.7 | Phase 0 gate: differential tests and a Linux boot | 0.1-0.6 | pending | review; speed target missed |
+| 0.8 | Dynasm integer, branch and memory code matches the interpreter | - | pending | review |
+| 0.9 | A Linux boot is faster with the JIT than without | 0.8 | pending | review |
 | 1.1 | Inline FS TLB | 0.7 | - | todo |
 | 1.2 | Registers stay live between blocks | 0.7 | - | todo |
 | 1.3 | Event deadline replaces per-block bookkeeping | 1.2 | - | todo |
@@ -120,9 +123,10 @@ cargo clippy --workspace --lib --bins -- -D warnings
 cargo fmt --all --check
 ```
 
-`jit_se_elf_smoke_runs_without_native_fault` needs
-`assets/aarch64/binaries/inflate_test`, which is not in the repo, so it fails on
-a clean checkout with `--features jit-dynasm`.
+`random_sequences_match_the_interpreter` in `helm-jit` runs random instruction
+sequences through dynasm and the interpreter. After changing an emitter, also
+run it once with other seeds and more rounds: a new opcode or operand pattern
+may not occur in the 30,000 rounds of a normal test run.
 
 ### Measuring
 
@@ -217,6 +221,51 @@ Compare CPU time, not wall time, when the machine is busy.
 - FS benchmark at least 8x the interpreter (~50 MIPS or more).
 - All [checks](#checks) green.
 
+Result, 2026-12-20:
+
+| Criterion | Result |
+|---|---|
+| Benchmark guest matches the interpreter | yes |
+| Linux boot, same console | yes: 186 lines. Both stop where `sha256_ce_transform` uses vector `REV32`, which the interpreter lacks |
+| FS benchmark at least 8x the interpreter | **no: 5.2x** (42 against 8.0 MIPS) |
+| Linux boot, CPU time | 2.8x (18.5 against 6.5 MIPS) |
+
+The 70 MIPS in the baseline, which the 8x target came from, skipped checks that
+0.4-0.6 had to add. Over half of the time now goes to the helper behind each load
+and store, which 1.1 replaces. Linux interrupt points differ between the two
+runs, so its memory is not compared.
+
+### 0.8 Dynasm integer, branch and memory code matches the interpreter
+
+Found when Linux would not boot under the JIT. The hand-written tests had picked
+operands that hid these.
+
+- **Dynasm wrong:** flags of `ANDS`/`BICS` (register); shifted operands of the
+  same; `ADCS`/`SBCS` carry; `CSEL` family with a signed condition; `BFM`; `EXTR`
+  by 0; `MOVK W`; `ADDS`/`SUBS` immediate from SP; signed loads to a W register;
+  `LDPSW`; SIMD store with a register offset; `SDIV` overflow, which killed the
+  simulator with `SIGFPE`.
+- **Interpreter wrong:** `AND`/`ORR`/`EOR` immediate to SP; `ADDS`/`SUBS`
+  immediate from SP; `EXTR` by 0; `LSR`/`ASR`/`BFM` by 0 on X registers;
+  `MSUB W` and `REV16 W` upper half; `REV32 X`; `LDTR`/`STTR` decoded with
+  writeback; pair accesses that wrap the address space panicked in debug builds.
+- **Test:** `random_sequences_match_the_interpreter`, plus a named test per
+  defect.
+
+### 0.9 A Linux boot is faster with the JIT than without
+
+The boot first ran slower than the interpreter.
+
+- The block cache held 4096 blocks and, because it was indexed by the low PC
+  bits, used about a quarter of them. It compiled 640,000 blocks in 270M
+  instructions. It now holds 65,536 behind a mixing hash.
+- Insert and evict scanned every entry to fix chained jumps. They now use a map
+  from target PC to callers (taken from 2.2).
+- `BTI` and the `PACIASP` family, 57% of fallbacks, compile to nothing, as in the
+  interpreter.
+- Every store scanned a list of all guest page tables, in both engines. A filter
+  with one bit per page now goes first; the interpreter gained about 20%.
+
 ## Phase 1: remove the per-block and per-access cost
 
 Target: FS at 150-200 MIPS on the benchmark. The same backend reaches 194 in SE,
@@ -252,9 +301,8 @@ which has the inline TLB and no per-block state copy, so that is the ceiling.
 
 ### 1.4 Compile the hottest interpreter-only opcodes
 
-- Take the list from the reject histogram of a Linux boot, not from this
-  document. Likely: `MRS`/`MSR` of `TPIDR_*` and `SP_EL0`, `DMB`, `LDXR`/`STXR`
-  and LSE atomics, `LDP`/`STP` of Q registers, `DC ZVA`.
+- Take the list from the reject histogram of a Linux boot. On 2026-12-20, after
+  0.9: `MRS` 58%, `DC ZVA` 20%, `SYS` 6%, exclusives 10%, `MSR` 5%.
 - Compile anything with side effects as a call to the interpreter's code, and
   end the block when it can change translation, EL or interrupt masking.
 
@@ -277,8 +325,6 @@ Target: FS at 250-450 MIPS.
 
 - Give `B`, `BL` and the not-taken side of conditionals a patch site.
 - When a block is inserted, also link *its* exits to targets already compiled.
-- Keep a map from target PC to incoming edges. `link_waiters` and `unlink_block`
-  scan all 4096 entries today.
 - Keep the same-page rule from 0.4 in FS.
 
 ### 2.3 Indirect-branch lookup without leaving JIT code
@@ -306,3 +352,14 @@ Target: FS at 250-450 MIPS.
 - `gh` had no valid login, so issues could not be filed.
 - The kernels pinned in `scripts/resources.json` return 404, because Alpine
   removes old package versions. Validation used the current Alpine netboot image.
+- Implemented 0.1-0.6. Linux then would not boot under the JIT, which added 0.8
+  and 0.9.
+- Speed was measured as CPU time in interleaved runs, because another build was
+  using the machine.
+- Surprising: the interpreter had wrong instructions of its own (0.8). A
+  comparison with QEMU (phase 3, task 3.1) is worth doing early.
+- Found and not fixed: vector `REV32` is missing, which stops the Alpine boot
+  before userspace; the decoder accepts some unallocated encodings; `LDTR`/`STTR`
+  do not check EL0 permissions.
+- **Next:** file the issues, commit 0.1-0.9 one by one, then start 1.1. Decide
+  whether the 8x target moves to 1.1.
