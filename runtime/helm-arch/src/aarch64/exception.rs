@@ -69,6 +69,8 @@ const HCR_TSC: u64 = 1 << 19;
 const HCR_TVM: u64 = 1 << 26;
 const HCR_TGE: u64 = 1 << 27;
 const HCR_IMO: u64 = 1 << 4;
+#[cfg(test)]
+const HCR_E2H: u64 = 1 << 34;
 const SCR_IRQ: u64 = 1 << 1;
 
 fn source_mode(a: &Aarch64ArchState) -> u32 {
@@ -188,6 +190,11 @@ pub fn route_physical_irq(a: &Aarch64ArchState) -> u8 {
         2 => 2,
         _ => 3,
     }
+}
+
+/// Whether PSTATE.I holds back a physical IRQ.
+pub fn physical_irq_masked(a: &Aarch64ArchState) -> bool {
+    a.daif & 0x2 != 0
 }
 
 /// Enter a synchronous exception at the chosen target EL.
@@ -330,6 +337,79 @@ pub fn exception_return(a: &mut Aarch64ArchState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A CPU at `el` with the given `HCR_EL2`, `SCR_EL3` and PSTATE.I.
+    fn irq_state(el: u8, hcr: u64, scr: u64, i: bool) -> Aarch64ArchState {
+        let mut a = Aarch64ArchState::new();
+        a.current_el = el;
+        a.hcr_el2 = hcr;
+        a.scr_el3 = scr;
+        a.daif = if i { 0x2 } else { 0 };
+        a
+    }
+
+    // #68: the interpreter and the JIT tested only PSTATE.I, so a guest that
+    // masked its interrupts also held back the hypervisor's.
+    #[test]
+    fn guest_el1_masking_irqs_does_not_hold_back_an_irq_for_el2() {
+        let a = irq_state(1, HCR_IMO, 0, true);
+        assert_eq!(route_physical_irq(&a), 2);
+        assert!(!physical_irq_masked(&a));
+    }
+
+    // #68: route_physical_irq looked at TGE only, so an EL0 IRQ under IMO went
+    // to the guest's EL1.
+    #[test]
+    fn el0_irq_under_imo_goes_to_el2_and_is_not_masked() {
+        let a = irq_state(0, HCR_IMO, 0, true);
+        assert_eq!(route_physical_irq(&a), 2);
+        assert!(!physical_irq_masked(&a));
+    }
+
+    #[test]
+    fn irq_for_el3_is_not_masked_from_a_lower_el() {
+        for el in [1, 2] {
+            let a = irq_state(el, 0, SCR_IRQ, true);
+            assert_eq!(route_physical_irq(&a), 3);
+            assert!(!physical_irq_masked(&a), "EL{el}");
+        }
+    }
+
+    // Neighbouring cases: an IRQ that targets the current EL, or EL1 from EL0,
+    // stays maskable.
+    #[test]
+    fn irq_that_targets_el1_stays_masked_at_el1_and_el0() {
+        for el in [0, 1] {
+            let a = irq_state(el, 0, 0, true);
+            assert_eq!(route_physical_irq(&a), 1);
+            assert!(physical_irq_masked(&a), "EL{el}");
+            let a = irq_state(el, 0, 0, false);
+            assert!(!physical_irq_masked(&a), "EL{el}");
+        }
+    }
+
+    #[test]
+    fn irq_at_el2_and_el3_is_masked_by_pstate_i() {
+        assert!(physical_irq_masked(&irq_state(2, 0, 0, true)));
+        assert!(!physical_irq_masked(&irq_state(2, 0, 0, false)));
+        assert!(physical_irq_masked(&irq_state(3, 0, 0, true)));
+    }
+
+    #[test]
+    fn el0_with_e2h_and_tge_still_masks_an_irq_for_el2() {
+        let a = irq_state(0, HCR_E2H | HCR_TGE, 0, true);
+        assert_eq!(route_physical_irq(&a), 2);
+        assert!(physical_irq_masked(&a));
+        let a = irq_state(0, HCR_E2H | HCR_TGE, 0, false);
+        assert!(!physical_irq_masked(&a));
+    }
+
+    #[test]
+    fn el0_with_tge_alone_does_not_mask_an_irq_for_el2() {
+        let a = irq_state(0, HCR_TGE, 0, true);
+        assert_eq!(route_physical_irq(&a), 2);
+        assert!(!physical_irq_masked(&a));
+    }
 
     #[test]
     fn route_physical_irq_from_el1_to_el2_with_imo() {
