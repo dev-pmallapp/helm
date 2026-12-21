@@ -69,7 +69,6 @@ const HCR_TSC: u64 = 1 << 19;
 const HCR_TVM: u64 = 1 << 26;
 const HCR_TGE: u64 = 1 << 27;
 const HCR_IMO: u64 = 1 << 4;
-#[cfg(test)]
 const HCR_E2H: u64 = 1 << 34;
 const SCR_IRQ: u64 = 1 << 1;
 
@@ -174,7 +173,7 @@ pub fn route_physical_irq(a: &Aarch64ArchState) -> u8 {
 
     match a.current_el {
         0 => {
-            if a.hcr_el2 & HCR_TGE != 0 {
+            if a.hcr_el2 & (HCR_TGE | HCR_IMO) != 0 {
                 2
             } else {
                 1
@@ -193,8 +192,20 @@ pub fn route_physical_irq(a: &Aarch64ArchState) -> u8 {
 }
 
 /// Whether PSTATE.I holds back a physical IRQ.
+///
+/// PSTATE.I does not mask an IRQ that targets EL2 or EL3 from a lower EL, so a
+/// guest cannot hold back its hypervisor's interrupts. The exception is EL2 with
+/// `HCR_EL2.{E2H,TGE} = {1,1}`, where EL0 is masked too. An IRQ that targets EL1
+/// stays maskable at EL0 and EL1 (ARM DDI0487, D1.3.6).
 pub fn physical_irq_masked(a: &Aarch64ArchState) -> bool {
-    a.daif & 0x2 != 0
+    if a.daif & 0x2 == 0 {
+        return false;
+    }
+    match route_physical_irq(a) {
+        3 if a.current_el < 3 => false,
+        2 if a.current_el < 2 => a.hcr_el2 & (HCR_E2H | HCR_TGE) == (HCR_E2H | HCR_TGE),
+        _ => true,
+    }
 }
 
 /// Enter a synchronous exception at the chosen target EL.

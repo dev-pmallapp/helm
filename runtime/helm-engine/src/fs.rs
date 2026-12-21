@@ -1071,8 +1071,7 @@ pub fn step_aarch64_fs<T: TimingModel>(
     pci_msi: Option<&MessageInterruptEmitter>,
 ) -> Result<(), HartException> {
     // 1. Check for pending IRQ: deliver if unmasked
-    if fs.irq_pending && (a64.daif & 0x2) == 0 {
-        // DAIF bit 1 = I (IRQ mask). 0 = unmasked.
+    if fs.irq_pending && !exception::physical_irq_masked(a64) {
         let target_el = exception::route_physical_irq(a64);
         let vector_offset = exception::irq_vector_offset(a64, target_el);
         exception::irq_entry_with_offset(a64, target_el, vector_offset);
