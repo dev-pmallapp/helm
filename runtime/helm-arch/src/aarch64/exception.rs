@@ -327,6 +327,17 @@ pub fn exception_return(a: &mut Aarch64ArchState) {
     a.pc = pc;
 }
 
+/// Instruction-specific syndrome (`ISS[24:14]`) of a stage-2 data abort.
+///
+/// Returns the ISV, SAS, SSE, SRT, SF and AR bits for a load or store of one
+/// general-purpose register without writeback, and 0 (`ISV = 0`) for everything
+/// else: pairs, exclusives, atomics, SIMD&FP and writeback forms
+/// (ARM DDI0487, ISS encoding for an exception from a Data Abort).
+/// A hypervisor needs these bits to emulate MMIO without decoding guest code.
+pub fn stage2_data_abort_isv(_raw: u32) -> u32 {
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

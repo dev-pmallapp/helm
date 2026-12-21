@@ -319,3 +319,30 @@ fn smc_from_el1_without_tsc_is_still_a_psci_call() {
         "{r:?}"
     );
 }
+
+// #67: a stage-2 data abort reported only DFSC and WnR. Without ISV and the
+// register fields a hypervisor cannot emulate MMIO, so uvmm killed its guest on
+// the first GIC distributor read.
+#[test]
+fn stage2_data_abort_syndrome_describes_single_register_accesses() {
+    use crate::aarch64::exception::stage2_data_abort_isv as isv;
+    assert_eq!(isv(0xb940_0000), 0x0180_0000); // LDR W0, [X0]
+    assert_eq!(isv(0xf900_0c25), 0x01c5_8000); // STR X5, [X1, #0x18]
+    assert_eq!(isv(0x3940_0022), 0x0102_0000); // LDRB W2, [X1]
+    assert_eq!(isv(0x88df_fc02), 0x0182_4000); // LDAR W2, [X0]
+    assert_eq!(isv(0xb980_0023), 0x01a3_8000); // LDRSW X3, [X1]
+    assert_eq!(isv(0x7863_6841), 0x0141_0000); // LDRH W1, [X2, X3]
+    assert_eq!(isv(0xb900_001f), 0x019f_0000); // STR WZR, [X0]
+}
+
+// Neighbouring cases: forms the architecture gives no valid syndrome.
+#[test]
+fn stage2_data_abort_syndrome_is_invalid_for_pairs_writeback_and_exclusives() {
+    use crate::aarch64::exception::stage2_data_abort_isv as isv;
+    assert_eq!(isv(0xa940_0400), 0); // LDP X0, X1, [X0]
+    assert_eq!(isv(0xb840_4420), 0); // LDR W0, [X1], #4
+    assert_eq!(isv(0xb840_4c20), 0); // LDR W0, [X1, #4]!
+    assert_eq!(isv(0x885f_7c20), 0); // LDXR W0, [X1]
+    assert_eq!(isv(0xb820_0041), 0); // LDADD W0, W1, [X2]
+    assert_eq!(isv(0x3dc0_0020), 0); // LDR Q0, [X1]
+}

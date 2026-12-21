@@ -2742,6 +2742,8 @@ mod tests {
         assert_eq!(a64.far_el2, data_va);
         assert_eq!(a64.hpfar_el2, hpfar_from_ipa(data_ipa));
         assert_eq!(a64.esr_el2 & 0xFC00_0000, EC_DATA_ABORT_EL0);
+        // LDR X0, [X1]: IL, then ISV, SAS=3, SRT=0, SF (#67), then the DFSC.
+        assert_eq!(a64.esr_el2 & 0x03FF_C000, 0x03C0_8000);
     }
 
     #[test]
