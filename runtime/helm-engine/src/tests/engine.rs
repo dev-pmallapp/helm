@@ -4231,3 +4231,30 @@ fn idle_gicv2_vcpu_timer_interrupt_goes_to_its_own_cpu() {
         );
     }
 }
+
+/// Neighbouring case for #83: the GIC's active CPU is the one that ran last
+/// and must be the same after the engine has injected for another vCPU.
+#[test]
+fn injecting_for_an_idle_vcpu_leaves_the_gicv2_active_cpu_alone() {
+    let mut engine = idle_gicv2_pair(0);
+    {
+        let vcpu = &mut fs_board(&mut engine).vcpus[1];
+        vcpu.arch.cntv_ctl_el0 = 1;
+        vcpu.arch.cntv_cval_el0 = 500;
+    }
+    let machine = fs_board(&mut engine);
+    for i in 0..2 {
+        let vcpu = &mut machine.vcpus[i];
+        crate::platform::arm_virt::inject_timers_for_vcpu(
+            &mut vcpu.arch,
+            &mut vcpu.fs,
+            machine.gic.as_ref(),
+            &mut machine.sys_mem,
+            i,
+        );
+    }
+    let Some(HelmGic::V2(gic)) = &machine.gic else {
+        panic!("the board must have a GICv2");
+    };
+    assert_eq!(gic.lock().unwrap().active_cpu_idx, 0);
+}

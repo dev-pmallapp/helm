@@ -184,6 +184,36 @@ pub fn inject_timers_gicv2(
     }
 }
 
+/// Inject the timer PPIs of vCPU `vcpu_idx` for either GIC version.
+///
+/// GICv2's pending registers are banked by the GIC's active CPU, which is the
+/// vCPU that ran last, not necessarily this one. Select `vcpu_idx` around the
+/// write and put the previous CPU back (#83).
+pub(crate) fn inject_timers_for_vcpu(
+    a64: &mut helm_arch::Aarch64ArchState,
+    fs: &mut FsState,
+    gic: Option<&crate::session::HelmGic>,
+    sys_mem: &mut HelmAddressSpace,
+    vcpu_idx: usize,
+) {
+    match gic {
+        Some(crate::session::HelmGic::V3(shared)) => {
+            inject_timers_gicv3(a64, fs, shared, vcpu_idx);
+        }
+        Some(crate::session::HelmGic::V2(shared)) => {
+            let previous = {
+                let mut gic = shared.lock().unwrap();
+                let previous = gic.active_cpu_idx;
+                gic.set_active_cpu(vcpu_idx);
+                previous
+            };
+            inject_timers_gicv2(a64, fs, sys_mem);
+            shared.lock().unwrap().set_active_cpu(previous);
+        }
+        None => inject_timers_gicv2(a64, fs, sys_mem),
+    }
+}
+
 /// Inject ARM generic timer PPIs into the vCPU-local GICv3 redistributor.
 pub fn inject_timers_gicv3(
     a64: &mut helm_arch::Aarch64ArchState,
