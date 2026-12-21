@@ -68,9 +68,9 @@ git push -u origin fix/701-shifted-reg-add-sub-reads-sp
 # 6. PR, with the issue in the body so it links
 gh pr create --fill --body "…Closes #701."
 
-# 7. merge once CI is green, squash, and delete the branch
+# 7. merge once CI is green, with a merge commit, and delete the branch
 gh pr checks --watch
-gh pr merge --squash --delete-branch
+gh pr merge --merge --delete-branch
 ```
 
 - **`git push` to `main` is not part of any workflow here.** If you have
@@ -78,9 +78,10 @@ gh pr merge --squash --delete-branch
 - **Branch name carries the issue number** — `fix/<n>-<slug>` for a defect,
   `feat/<n>-<slug>` for a feature. One issue per branch; if the work splits,
   the issues split first.
-- **Merge is squash-merge**, matching the existing history (#675, #677) — the
-  branch's commits collapse into one on `main`, so the PR body is what survives.
-  Make it say what changed and why, not just "fixes the thing".
+- **Merge with a merge commit, not a squash.** The branch's commits stay on
+  `main`, so the failing test and its fix remain separate commits in the history.
+  Each commit message, and the PR body, must say what changed and why, not just
+  "fixes the thing".
 - **Do not merge on red CI.** If CI fails for a reason that predates your
   branch, say so in the PR and on the issue rather than merging past it.
 - **Close the issue through the PR** (`Closes #<n>.` in the body) when the

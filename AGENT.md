@@ -83,7 +83,7 @@ They are stated in full at the top of `CLAUDE.md`; the short form is:
 
 1. **Every defect goes through GitHub before the fix is committed.** No silent
    fixes, including ones you tripped over while working on something else. One
-   issue, one `fix/<n>-<slug>` branch, one squash-merged PR — never a direct
+   issue, one `fix/<n>-<slug>` branch, one PR merged with a merge commit — never a direct
    push to `main`.
 2. **Write the failing test first, and watch it fail for the right reason.**
    A fix without a regression test is not a fix.
