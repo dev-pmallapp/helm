@@ -2129,6 +2129,78 @@ mod tests {
         }
     }
 
+    /// #58: the combined stage 1 + stage 2 TLB hit path re-checked the cached
+    /// permissions with `check_permissions(..)?`, which always reports a
+    /// stage-1 fault (no target EL, no IPA) even when stage 2 denied the access.
+    /// The hypervisor then never saw the fault. A denied hit must fall through
+    /// to the full walk so the miss path's stage/level/IPA reporting applies.
+    #[test]
+    fn stage2_write_to_read_only_page_on_tlb_hit_faults_to_el2() {
+        let mut a = Aarch64ArchState::new();
+        a.current_el = 1;
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        map_stage2_l3_page(
+            &mut mem,
+            a.vttbr_el2,
+            0x9_0000,
+            0x4000,
+            0x1234_5000,
+            // AF | S2AP=read-only
+            (1 << 10) | (0b01 << 6),
+        );
+
+        let expected = translate(&a, 0x4123, MmuAccess::Write, &mut mem, None).unwrap_err();
+        assert_eq!(expected.target_el, Some(2));
+
+        let mut tlb = Tlb::new();
+        translate(&a, 0x4123, MmuAccess::Read, &mut mem, Some(&mut tlb)).unwrap();
+        let fault = translate(&a, 0x4123, MmuAccess::Write, &mut mem, Some(&mut tlb))
+            .expect_err("write to a stage-2 read-only page must fault");
+
+        assert_eq!(fault.kind, FaultKind::Permission);
+        assert_eq!(fault.level, 3);
+        assert_eq!(fault.target_el, Some(2));
+        assert_eq!(fault.ipa, expected.ipa);
+        assert!(fault.ipa.is_some());
+        assert_eq!(fault.far, expected.far);
+        assert_eq!(fault.level, expected.level);
+        assert_eq!(fault.kind, expected.kind);
+    }
+
+    /// Neighbouring case for #58: a stage-1 denial on a TLB hit is still a
+    /// stage-1 fault, taken at EL1 (`target_el == None`), not routed to EL2.
+    #[test]
+    fn stage1_write_to_read_only_page_on_tlb_hit_stays_a_stage1_fault() {
+        let mut a = make_state_mmu_on();
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        let ipa_page: u64 = 0x6000_0000;
+        // AF | AP[2]=1 (read-only at EL1)
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, ipa_page, (1 << 10) | (1 << 7));
+        map_stage2_l3_page(
+            &mut mem,
+            a.vttbr_el2,
+            0x9_0000,
+            ipa_page,
+            0x7000_0000,
+            (1 << 10) | (0b11 << 6),
+        );
+
+        let mut tlb = Tlb::new();
+        translate(&a, 0x4123, MmuAccess::Read, &mut mem, Some(&mut tlb)).unwrap();
+        let fault = translate(&a, 0x4123, MmuAccess::Write, &mut mem, Some(&mut tlb))
+            .expect_err("write to a stage-1 read-only page must fault");
+
+        assert_eq!(fault.kind, FaultKind::Permission);
+        assert_eq!(fault.target_el, None);
+        assert_eq!(fault.ipa, None);
+    }
+
     /// Stage-2 `XN[1:0]` is one two-bit field, not two independent per-EL
     /// execute-never bits: `0b10` denies execution at both ELs and `0b11`
     /// denies it only at EL1.
