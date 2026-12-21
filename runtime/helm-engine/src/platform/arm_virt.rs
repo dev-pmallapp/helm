@@ -194,6 +194,7 @@ pub fn inject_timers_gicv3(
     const PTIMER_BIT: u32 = 1 << 30;
     const VTIMER_BIT: u32 = 1 << 27;
     const HTIMER_BIT: u32 = 1 << 26;
+    const MAINTENANCE_BIT: u32 = 1 << helm_arch::aarch64::vgic::MAINTENANCE_IRQ_PPI;
 
     let (p_fire, v_fire, h_fire) = fs::check_timers(a64, fs);
     let mut shared = gicv3.lock().unwrap();
@@ -215,6 +216,12 @@ pub fn inject_timers_gicv3(
         redist.sgi_ppi_pending |= HTIMER_BIT;
     } else {
         redist.sgi_ppi_pending &= !HTIMER_BIT;
+    }
+
+    if helm_arch::aarch64::vgic::maintenance_pending(a64) {
+        redist.sgi_ppi_pending |= MAINTENANCE_BIT;
+    } else {
+        redist.sgi_ppi_pending &= !MAINTENANCE_BIT;
     }
 
     let _ = redist;
@@ -1577,6 +1584,31 @@ mod tests {
         let (_sys_mem, _devs, _irqs, gic) =
             build_arm_virt_with_cpus(256, 2, Box::new(NullCharBackend));
         assert_eq!(gic.lock().unwrap().dist.num_irqs, ARM_VIRT_GIC_IRQ_CAPACITY);
+    }
+
+    // #69: the maintenance interrupt never reached the GIC, so a hypervisor
+    // waiting on an underflow or EOI count never ran.
+    #[test]
+    fn maintenance_condition_sets_and_clears_ppi_25_in_the_redistributor() {
+        const MAINTENANCE_BIT: u32 = 1 << 25;
+        let (_sys_mem, _devs, _irqs, gic) = build_arm_virt_gicv3(256, 1, Box::new(NullCharBackend));
+        let mut a64 = helm_arch::Aarch64ArchState::new();
+        let mut fs = FsState::new();
+
+        // ICH_HCR_EL2.{En, UIE} with no valid list register: underflow.
+        a64.ich_hcr_el2 = 0b11;
+        inject_timers_gicv3(&mut a64, &mut fs, &gic, 0);
+        assert_ne!(
+            gic.lock().unwrap().redists[0].sgi_ppi_pending & MAINTENANCE_BIT,
+            0
+        );
+
+        a64.ich_hcr_el2 = 0;
+        inject_timers_gicv3(&mut a64, &mut fs, &gic, 0);
+        assert_eq!(
+            gic.lock().unwrap().redists[0].sgi_ppi_pending & MAINTENANCE_BIT,
+            0
+        );
     }
 
     #[test]

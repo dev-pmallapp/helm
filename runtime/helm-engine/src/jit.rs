@@ -443,8 +443,9 @@ impl<T: TimingModel> HelmEngine<T> {
                     .vcpus
                     .get(self.active_fs_vcpu.min(board.vcpus.len().saturating_sub(1)))?;
                 Some(
-                    vcpu.fs.irq_pending
-                        && !helm_arch::aarch64::exception::physical_irq_masked(&vcpu.arch),
+                    (vcpu.fs.irq_pending
+                        && !helm_arch::aarch64::exception::physical_irq_masked(&vcpu.arch))
+                        || helm_arch::aarch64::vgic::virtual_irq_taken(&vcpu.arch),
                 )
             })
             .unwrap_or(false)
