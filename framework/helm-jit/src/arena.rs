@@ -66,30 +66,24 @@ impl CodeArena {
             .expect("CodeArena: make_exec failed (mprotect error)")
     }
 
-    /// Offset a `jmp rel32` at `site_rx` needs to reach `target_rx`.
+    /// Offset that a `jmp rel32` at `site_rx` needs to reach `target_rx`, or
+    /// `None` if the target is more than 2 GiB away.
+    ///
+    /// Every block has its own mapping, so two blocks can be that far apart:
+    /// guest RAM alone may fill the space between them.
     pub fn jmp_rel32(site_rx: *const u8, target_rx: *const u8) -> Option<i32> {
+        // The offset counts from the end of the 5-byte instruction.
         let next = site_rx as i64 + 5;
-        Some((target_rx as i64 - next) as i32)
+        i32::try_from(target_rx as i64 - next).ok()
     }
 
-    /// Write a direct `jmp rel32` at `byte_offset` in `buf`, jumping to `target_rx`.
-    ///
-    /// `site_rx` is the address of the first byte of the 5-byte slot inside the
-    /// RX (executable) view. Used to compute the relative offset.
-    ///
-    /// # Safety
-    /// - `site_rx` must be the actual runtime address of the patch site.
-    /// - The 5-byte slot must be within `buf` at `byte_offset`.
+    /// Write a direct `jmp rel32` at `byte_offset` in `buf`, with the offset
+    /// [`CodeArena::jmp_rel32`] gave for this site.
     pub fn write_jmp_rel32(
         buf: ExecutableBuffer,
         byte_offset: usize,
-        site_rx: *const u8,
-        target_rx: *const u8,
+        rel: i32,
     ) -> ExecutableBuffer {
-        // rel32 = target - (site + 5)
-        let from = site_rx as i64 + 5;
-        let to = target_rx as i64;
-        let rel = (to - from) as i32;
         let mut patch = [0u8; 5];
         patch[0] = 0xE9; // JMP rel32
         patch[1..5].copy_from_slice(&rel.to_le_bytes());

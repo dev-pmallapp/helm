@@ -434,7 +434,6 @@ impl JitCache {
     /// `jmp rel32` pointing at the new block's entry.
     ///
     /// Called immediately after `insert` / `insert_with_tier` in `run_jit`.
-    #[allow(unsafe_code)]
     pub fn link_waiters(&mut self, new_block: impl Into<BlockKey>) {
         use crate::arena::CodeArena;
 
@@ -478,13 +477,14 @@ impl JitCache {
                     Some(b) => b,
                     None => continue, // block is shared — skip
                 };
+                // The entry is at offset 0 of the buffer.
+                let site_rx = (block_mut.entry as *const u8).wrapping_add(byte_offset);
+                // Out of reach: leave the exit returning to the dispatcher.
+                let Some(rel) = CodeArena::jmp_rel32(site_rx, target_rx) else {
+                    continue;
+                };
                 if let Some((buf, entry_offset)) = block_mut.take_buffer() {
-                    // Compute site_rx = buf_base + byte_offset.
-                    // buf_base is the RX ptr of the first byte of the buffer.
-                    // We use target_rx as a reference; site_rx is reconstructed
-                    // from the entry pointer (which points to offset 0) + byte_offset.
-                    let site_rx = unsafe { (block_mut.entry as *const u8).add(byte_offset) };
-                    let patched = CodeArena::write_jmp_rel32(buf, byte_offset, site_rx, target_rx);
+                    let patched = CodeArena::write_jmp_rel32(buf, byte_offset, rel);
                     block_mut.restore_buffer(patched, entry_offset);
                     block_mut.patch_sites[site_idx].linked = true;
                 }
