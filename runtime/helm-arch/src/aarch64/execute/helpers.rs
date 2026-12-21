@@ -883,30 +883,51 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
         // CNTHCTL_EL2
         0b11_100_1110_0001_000 => a.cnthctl_el2 = val,
         // CNTHP_CTL_EL2
-        0b11_100_1110_0010_001 => a.cnthp_ctl_el2 = val as u32,
+        0b11_100_1110_0010_001 => {
+            a.cnthp_ctl_el2 = val as u32;
+            a.timer_written = true;
+        }
         // CNTHP_CVAL_EL2
-        0b11_100_1110_0010_010 => a.cnthp_cval_el2 = val,
+        0b11_100_1110_0010_010 => {
+            a.cnthp_cval_el2 = val;
+            a.timer_written = true;
+        }
         // CNTHP_TVAL_EL2
         0b11_100_1110_0010_000 => {
             a.cnthp_cval_el2 = a.cntvct_el0.wrapping_add((val as i32) as i64 as u64);
+            a.timer_written = true;
         }
         // CNTVOFF_EL2
         0b11_100_1110_0000_011 => a.cntvoff_el2 = val,
         // CNTP_CTL_EL0
-        0b11_011_1110_0010_001 => a.cntp_ctl_el0 = val as u32,
+        0b11_011_1110_0010_001 => {
+            a.cntp_ctl_el0 = val as u32;
+            a.timer_written = true;
+        }
         // CNTP_CVAL_EL0
-       0b11_011_1110_0010_010 => a.cntp_cval_el0 = val,
+       0b11_011_1110_0010_010 => {
+            a.cntp_cval_el0 = val;
+            a.timer_written = true;
+        }
        // CNTV_CTL_EL0
-       0b11_011_1110_0011_001 => a.cntv_ctl_el0 = val as u32,
+       0b11_011_1110_0011_001 => {
+            a.cntv_ctl_el0 = val as u32;
+            a.timer_written = true;
+        }
        // CNTV_CVAL_EL0
-       0b11_011_1110_0011_010 => a.cntv_cval_el0 = val,
+       0b11_011_1110_0011_010 => {
+            a.cntv_cval_el0 = val;
+            a.timer_written = true;
+        }
         // CNTP_TVAL_EL0 (3, 3, 14, 2, 0): write sets CVAL = CNTPCT + (i32)tval
         0b11_011_1110_0010_000 => {
             a.cntp_cval_el0 = a.cntvct_el0.wrapping_add((val as i32) as i64 as u64);
+            a.timer_written = true;
         }
         // CNTV_TVAL_EL0 (3, 3, 14, 3, 0): write sets CVAL = CNTVCT + (i32)tval
         0b11_011_1110_0011_000 => {
             a.cntv_cval_el0 = a.cntvct_el0.wrapping_add((val as i32) as i64 as u64);
+            a.timer_written = true;
         }
         // CSSELR_EL1
         0b11_010_0000_0000_000 => { /* ignore cache size selection writes */ }

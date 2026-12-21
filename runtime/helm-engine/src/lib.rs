@@ -2623,6 +2623,23 @@ impl<T: TimingModel> HelmEngine<T> {
             machine.pci_msi.as_ref(),
         );
 
+        // Timer interrupts are level-sensitive: a write that disables an
+        // expired timer drops its interrupt at once. Left to the periodic check
+        // above, the stale interrupt would still be taken (#79).
+        if std::mem::take(&mut a64.timer_written) {
+            self.timer_countdown = self
+                .timer_countdown
+                .min(next_timer_countdown(a64, fs_state));
+            match machine.gic.as_ref() {
+                Some(HelmGic::V3(shared)) => {
+                    arm_virt::inject_timers_gicv3(a64, fs_state, shared, vcpu_idx);
+                }
+                _ => {
+                    arm_virt::inject_timers_gicv2(a64, fs_state, &mut machine.sys_mem);
+                }
+            }
+        }
+
         // TLBI broadcast: if this vCPU issued a TLB invalidate, flush all
         // other vCPUs' TLBs. ARM TLBI instructions are broadcast (IS=Inner
         // Shareable) in SMP kernels. Without this, other CPUs use stale
