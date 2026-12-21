@@ -2566,14 +2566,17 @@ impl<T: TimingModel> HelmEngine<T> {
         Some(target)
     }
 
-    /// Account the ticks one vCPU's step or block advanced its own view by.
-    /// Scaled time (`tick_scale` > 1) only holds while no vCPU has a live
-    /// timer; the others are scanned only when the scale is in use.
-    fn advance_shared_clock(machine: &mut HelmBoard, idx: usize, own_ticks: u64) {
-        let mut ticks = own_ticks;
-        if ticks > 1 && machine.vcpus[idx].fs.tick_scale != 1 && machine.live_timer_elsewhere(idx) {
-            ticks = 1;
-        }
+    /// Account a step or block of one vCPU: `insns` instructions, which moved
+    /// its own view by `own_ticks`. Scaled time (`tick_scale` > 1) only holds
+    /// while no vCPU has a live timer; otherwise each instruction is one tick.
+    /// The others are scanned only when the scale is in use.
+    fn advance_shared_clock(machine: &mut HelmBoard, idx: usize, insns: u64, own_ticks: u64) {
+        let scaled = own_ticks > insns;
+        let ticks = if scaled && machine.live_timer_elsewhere(idx) {
+            insns
+        } else {
+            own_ticks
+        };
         machine.advance_clock(ticks);
         machine.refresh_view(idx);
     }
@@ -2665,7 +2668,7 @@ impl<T: TimingModel> HelmEngine<T> {
         // The step advanced this vCPU's own view; fold that into the board's
         // counter and take the shared value back (#84).
         let own_ticks = fs_state.tick.saturating_sub(tick_before);
-        Self::advance_shared_clock(machine, vcpu_idx, own_ticks);
+        Self::advance_shared_clock(machine, vcpu_idx, 1, own_ticks);
         let (a64, fs_state) = {
             let vcpu = &mut machine.vcpus[vcpu_idx];
             (&mut vcpu.arch, &mut vcpu.fs)

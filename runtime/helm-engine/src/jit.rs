@@ -371,7 +371,12 @@ impl<T: TimingModel> HelmEngine<T> {
                     vcpu.fs.tick_scale
                 }
             };
-            Self::advance_shared_clock(board, vcpu_idx, block_retired.saturating_mul(tick_scale));
+            Self::advance_shared_clock(
+                board,
+                vcpu_idx,
+                block_retired,
+                block_retired.saturating_mul(tick_scale),
+            );
 
             // Timer check: inject the timers of every vCPU periodically.
             self.timer_countdown = self
