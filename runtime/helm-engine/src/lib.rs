@@ -2679,11 +2679,16 @@ impl<T: TimingModel> HelmEngine<T> {
 
         // Timer interrupts are level-sensitive: a write that disables an
         // expired timer drops its interrupt at once. Left to the periodic check
-        // above, the stale interrupt would still be taken (#79).
-        if std::mem::take(&mut a64.timer_written) {
+        // above, the stale interrupt would still be taken (#79). The vGIC
+        // maintenance interrupt is level-sensitive too: a guest's EOI must reach
+        // the hypervisor before the guest can leave for another reason (#87).
+        let timer_written = std::mem::take(&mut a64.timer_written);
+        if timer_written {
             self.timer_countdown = self
                 .timer_countdown
                 .min(next_timer_countdown(a64, fs_state));
+        }
+        if std::mem::take(&mut a64.vgic_written) || timer_written {
             arm_virt::inject_timers_for_vcpu(
                 a64,
                 fs_state,

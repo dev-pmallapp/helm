@@ -756,6 +756,10 @@ pub fn read_sysreg(a: &mut Aarch64ArchState, encoded: u32) -> u64 {
 }
 
 pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
+    // ICH_HCR_EL2 and ICH_VMCR_EL2 (CRm 11), ICH_LR<n>_EL2 (CRm 12 and 13).
+    if matches!(encoded >> 3, 0b11_100_1100_1011..=0b11_100_1100_1101) {
+        a.vgic_written = true;
+    }
     // Privilege checks (ARM DDI 0487):
     //   op1=6 (0b110) → EL3 register; trap if current_el < 3
     //   op1=4 (0b100) → EL2 register; trap if current_el < 2

@@ -162,6 +162,11 @@ pub struct Aarch64ArchState {
     /// Set when an instruction writes a generic-timer `CTL`, `CVAL` or `TVAL`
     /// register. The engine clears it and updates the timer interrupts.
     pub timer_written: bool,
+    /// Set when an instruction changes the virtual CPU interface: a list
+    /// register, `ICH_HCR_EL2`, `ICH_VMCR_EL2`, or a guest's acknowledge, EOI
+    /// or `ICV_*` write. The engine clears it and updates the maintenance
+    /// interrupt.
+    pub vgic_written: bool,
     /// When set, the pending TLB flush targets only this VA (page-aligned).
     /// `None` means full flush; `Some(va)` means per-VA invalidation.
     pub tlb_flush_va: Option<u64>,
@@ -319,6 +324,7 @@ impl Default for Aarch64ArchState {
             tlb_flush_pending: false,
             tlb_flush_broadcast: false,
             timer_written: false,
+            vgic_written: false,
             tlb_flush_va: None,
             tlb_flush_asid: None,
             tlb_flush_vmid: None,
