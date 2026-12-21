@@ -4,6 +4,20 @@
 
 use helm_diag::{install_monitor, uninstall_monitor, DiagSink};
 
+/// Serialises the tests that install, use or uninstall a monitor.
+///
+/// `install_monitor` also sets a process-wide fallback monitor, which an
+/// `emit` on any thread with no monitor of its own writes to. Without this
+/// lock, `macros_without_monitor_do_not_panic` could emit into another test's
+/// capture file and add a line it did not expect. Issues #65 and #71.
+static MONITOR_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn monitor_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    MONITOR_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Pick a fresh temp-file path for one capture.
 ///
 /// Issue #71: the name used to come from the clock's sub-second nanos alone.
@@ -47,6 +61,7 @@ fn cleanup(path: &std::path::Path) {
 // T-MACRO-01
 #[test]
 fn sim_stub_with_pc() {
+    let _guard = monitor_test_guard();
     let (sink, path) = open_capture();
     helm_diag::sim_stub!(
         component = "test-crate",
@@ -80,6 +95,7 @@ fn sim_stub_with_pc() {
 // T-MACRO-02
 #[test]
 fn sim_stub_without_pc() {
+    let _guard = monitor_test_guard();
     let (sink, path) = open_capture();
     helm_diag::sim_stub!(component = "test-crate", "no pc stub");
     uninstall_monitor();
@@ -103,6 +119,7 @@ fn sim_stub_without_pc() {
 // T-MACRO-03
 #[test]
 fn sim_warn_with_pc() {
+    let _guard = monitor_test_guard();
     let (sink, path) = open_capture();
     helm_diag::sim_warn!(
         component = "pl011",
@@ -126,6 +143,7 @@ fn sim_warn_with_pc() {
 // T-MACRO-04
 #[test]
 fn sim_warn_without_pc() {
+    let _guard = monitor_test_guard();
     let (sink, path) = open_capture();
     helm_diag::sim_warn!(
         component = "helm-loader",
@@ -147,6 +165,7 @@ fn sim_warn_without_pc() {
 // T-MACRO-05
 #[test]
 fn sim_info_emits_info_level() {
+    let _guard = monitor_test_guard();
     let (sink, path) = open_capture();
     helm_diag::sim_info!(
         component = "helm-loader",
@@ -174,6 +193,7 @@ fn sim_info_emits_info_level() {
 // T-MACRO-06
 #[test]
 fn macros_accept_format_args() {
+    let _guard = monitor_test_guard();
     let (sink, path) = open_capture();
     let x: u32 = 0xABCD;
     let y: u64 = 0x1234_5678;
@@ -190,6 +210,7 @@ fn macros_accept_format_args() {
 // T-MACRO-07
 #[test]
 fn macros_without_monitor_do_not_panic() {
+    let _guard = monitor_test_guard();
     uninstall_monitor();
     helm_diag::sim_stub!(component = "test", "no monitor stub");
     helm_diag::sim_warn!(component = "test", "no monitor warn");
