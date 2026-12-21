@@ -4258,3 +4258,202 @@ fn injecting_for_an_idle_vcpu_leaves_the_gicv2_active_cpu_alone() {
     };
     assert_eq!(gic.lock().unwrap().active_cpu_idx, 0);
 }
+
+// -- One system counter for the board (#84) ------------------------------------
+
+const ADD_X0_X0_1: u32 = 0x9100_0400;
+const B_BACK_ONE: u32 = 0x17FF_FFFF; // B .-4
+const WFI: u32 = 0xD503_207F;
+
+/// A GICv3 board with one EL1 vCPU per entry of `code`, powered on, each
+/// running its own words from `0x1000 * (i + 1)`, with every PPI enabled and
+/// IRQs masked so that only the pending bits and the counters change.
+fn smp_engine(code: &[&[u32]]) -> HelmEngine<VirtualTiming> {
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::System,
+        VirtualTiming::new(1.0),
+        0x4000_0000,
+        2 * 1024 * 1024,
+    );
+    engine
+        .install_arm_virt_board(
+            2,
+            code.len(),
+            crate::platform::arm_virt::ArmVirtGicVersion::V3,
+            Box::new(helm_devices::NullCharBackend),
+        )
+        .expect("install board");
+    engine
+        .with_system_memory_mut(|sys| {
+            for (i, words) in code.iter().enumerate() {
+                fs_load_words(sys, 0x1000 * (i as u64 + 1), words);
+            }
+        })
+        .expect("system memory");
+    let board = fs_board(&mut engine);
+    for (i, vcpu) in board.vcpus.iter_mut().enumerate() {
+        vcpu.powered_on = true;
+        vcpu.arch.current_el = 1;
+        vcpu.arch.spsel = true;
+        vcpu.arch.daif = 0xF;
+        vcpu.arch.pc = 0x1000 * (i as u64 + 1);
+    }
+    let Some(HelmGic::V3(gic)) = &board.gic else {
+        panic!("the board must have a GICv3");
+    };
+    for redist in &mut gic.lock().unwrap().redists {
+        redist.sgi_ppi_enabled = !0;
+    }
+    engine
+}
+
+/// The interpreter, and the JIT where it is built.
+fn smp_modes() -> Vec<bool> {
+    if cfg!(feature = "jit") {
+        vec![false, true]
+    } else {
+        vec![false]
+    }
+}
+
+fn smp_run(engine: &mut HelmEngine<VirtualTiming>, jit: bool, insns: u64) {
+    #[cfg(feature = "jit")]
+    if jit {
+        engine.set_jit(true);
+        assert_eq!(engine.run_jit(insns), crate::StopReason::Quantum);
+        return;
+    }
+    let _ = jit;
+    assert_eq!(engine.run(insns), crate::StopReason::Quantum);
+}
+
+fn vcpu_counter(engine: &mut HelmEngine<VirtualTiming>, i: usize) -> u64 {
+    let vcpu = &fs_board(engine).vcpus[i];
+    assert_eq!(
+        vcpu.fs.tick, vcpu.arch.cntvct_el0,
+        "vCPU {i}: tick and CNTVCT"
+    );
+    vcpu.arch.cntvct_el0
+}
+
+fn vcpu_timer_ppis(engine: &mut HelmEngine<VirtualTiming>, i: usize) -> u32 {
+    let Some(HelmGic::V3(gic)) = &fs_board(engine).gic else {
+        panic!("the board must have a GICv3");
+    };
+    let pending = gic.lock().unwrap().redists[i].sgi_ppi_pending;
+    pending & ((1 << 26) | (1 << 27) | (1 << 30))
+}
+
+fn arm_virtual_timer(engine: &mut HelmEngine<VirtualTiming>, i: usize, deadline: u64) {
+    let arch = &mut fs_board(engine).vcpus[i].arch;
+    arch.cntv_ctl_el0 = 1;
+    arch.cntv_cval_el0 = deadline;
+}
+
+/// One vCPU: K instructions advance the counter by exactly K. The single-CPU
+/// timing must not change with the shared counter.
+#[test]
+fn single_vcpu_counter_advances_one_per_instruction() {
+    for jit in smp_modes() {
+        let mut engine = smp_engine(&[&[ADD_X0_X0_1, B_BACK_ONE]]);
+        smp_run(&mut engine, jit, 1_000);
+        let counter = vcpu_counter(&mut engine, 0);
+        if jit {
+            assert!((998..=1_002).contains(&counter), "JIT: {counter}");
+        } else {
+            assert_eq!(counter, 1_000);
+        }
+    }
+}
+
+/// #84: every vCPU kept its own counter, so a vCPU that started late read
+/// less than the others for ever, and an idle one read more. After 1,000
+/// instructions on vCPU 0 alone and 2,000 more on both, both read 2,000: the
+/// first 1,000, then two CPUs in parallel for 1,000 ticks.
+#[test]
+fn a_vcpu_that_starts_late_reads_the_same_counter() {
+    for jit in smp_modes() {
+        let mut engine = smp_engine(&[&[ADD_X0_X0_1, B_BACK_ONE], &[ADD_X0_X0_1, B_BACK_ONE]]);
+        fs_board(&mut engine).vcpus[1].powered_on = false;
+        smp_run(&mut engine, jit, 1_000);
+        fs_board(&mut engine).vcpus[1].powered_on = true;
+        smp_run(&mut engine, jit, 2_000);
+        for i in 0..2 {
+            let counter = vcpu_counter(&mut engine, i);
+            assert!(
+                (1_990..=2_010).contains(&counter),
+                "vCPU {i}, jit {jit}: {counter}"
+            );
+        }
+    }
+}
+
+/// Neighbouring case for #84: two busy vCPUs are two CPUs in parallel, so
+/// 2K instructions in all is K ticks. Not 0, and not 2K.
+#[test]
+fn two_busy_vcpus_advance_the_counter_by_half_the_instructions() {
+    for jit in smp_modes() {
+        let mut engine = smp_engine(&[&[ADD_X0_X0_1, B_BACK_ONE], &[ADD_X0_X0_1, B_BACK_ONE]]);
+        smp_run(&mut engine, jit, 2_000);
+        for i in 0..2 {
+            let counter = vcpu_counter(&mut engine, i);
+            assert!(
+                (990..=1_010).contains(&counter),
+                "vCPU {i}, jit {jit}: {counter}"
+            );
+        }
+    }
+}
+
+/// #84: `WFI` jumped the vCPU's own counter to its next deadline at once,
+/// also while another vCPU could still run. Here the deadline is a million
+/// ticks away and nobody may reach it by waiting.
+#[test]
+fn wfi_does_not_move_time_while_another_vcpu_runs() {
+    for jit in smp_modes() {
+        let mut engine = smp_engine(&[&[ADD_X0_X0_1, B_BACK_ONE], &[WFI, B_BACK_ONE]]);
+        arm_virtual_timer(&mut engine, 1, 1_000_000);
+        smp_run(&mut engine, jit, 100);
+        assert!(fs_board(&mut engine).vcpus[1].fs.wfi_idle, "vCPU 1 sleeps");
+        for i in 0..2 {
+            let counter = vcpu_counter(&mut engine, i);
+            assert!(counter <= 100, "vCPU {i}, jit {jit}: {counter}");
+        }
+        let counter = vcpu_counter(&mut engine, 0);
+        assert!(counter >= 90, "the running vCPU's time grows: {counter}");
+    }
+}
+
+/// #84: only the vCPU that ran checked its timers, so an idle vCPU's timer
+/// never fired while another ran. It must fire once the shared counter
+/// reaches the deadline, and not before.
+#[test]
+fn an_idle_vcpus_timer_fires_when_the_counter_reaches_its_deadline() {
+    for jit in smp_modes() {
+        let mut engine = smp_engine(&[&[ADD_X0_X0_1, B_BACK_ONE], &[ADD_X0_X0_1, B_BACK_ONE]]);
+        fs_board(&mut engine).vcpus[1].fs.wfi_idle = true;
+        arm_virtual_timer(&mut engine, 1, 5_000);
+        smp_run(&mut engine, jit, 4_000);
+        assert_eq!(vcpu_timer_ppis(&mut engine, 1), 0, "early, jit {jit}");
+        assert!(fs_board(&mut engine).vcpus[1].fs.wfi_idle);
+        smp_run(&mut engine, jit, 1_200);
+        assert_eq!(vcpu_timer_ppis(&mut engine, 1), 1 << 27, "jit {jit}");
+    }
+}
+
+/// #84: with every vCPU idle each one jumped to its own deadline. Time must
+/// go to the earliest deadline of all of them, and that vCPU wakes.
+#[test]
+fn all_idle_time_jumps_to_the_earliest_deadline_of_any_vcpu() {
+    let mut engine = smp_engine(&[&[WFI, B_BACK_ONE], &[WFI, B_BACK_ONE]]);
+    for (i, deadline) in [(0, 5_000), (1, 2_000)] {
+        fs_board(&mut engine).vcpus[i].fs.wfi_idle = true;
+        arm_virtual_timer(&mut engine, i, deadline);
+    }
+    engine.run(1);
+    assert_eq!(vcpu_counter(&mut engine, 0), 2_000);
+    assert_eq!(vcpu_counter(&mut engine, 1), 2_000);
+    assert_eq!(vcpu_timer_ppis(&mut engine, 1), 1 << 27);
+    assert_eq!(vcpu_timer_ppis(&mut engine, 0), 0);
+}
