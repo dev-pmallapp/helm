@@ -350,6 +350,15 @@ pub enum Opcode {
 
     // ── Scalar SIMD ──────────────────────────────────────────────────────────
     ScalarAddp, // ADDP Dd, Vn.2D — scalar pair-wise add (sums two D lanes)
+    /// SCVTF Sd/Dd, Sn/Dn — scalar AdvSIMD two-reg-misc, S/D in V registers
+    /// (`ftype` 0 = S, 1 = D).
+    ScalarScvtf,
+    /// UCVTF Sd/Dd, Sn/Dn — scalar AdvSIMD two-reg-misc, S/D in V registers.
+    ScalarUcvtf,
+    /// FCVTZS Sd/Dd, Sn/Dn — scalar AdvSIMD two-reg-misc, S/D in V registers.
+    ScalarFcvtzs,
+    /// FCVTZU Sd/Dd, Sn/Dn — scalar AdvSIMD two-reg-misc, S/D in V registers.
+    ScalarFcvtzu,
 
     // ── v8.3 — LRCPC: load-acquire RCpc ─────────────────────────────────────
     Ldapr,  // LDAPR  (64/32-bit)

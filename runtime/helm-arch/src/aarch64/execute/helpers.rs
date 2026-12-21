@@ -1191,20 +1191,65 @@ pub(super) fn exec_fp_gpr_convert(a: &mut Aarch64ArchState, i: &Instruction) {
     }
 }
 
+/// FMADD/FMSUB/FNMADD/FNMSUB with a single rounding. Decode is the only gate
+/// for ftype: H (0b11) and 0b10 are mapped to `SimdOther` there and never
+/// reach this function. Issue #53.
 pub(super) fn exec_fp_fused(a: &mut Aarch64ArchState, i: &Instruction) {
-    if i.ftype == 1 {
-        let rn = f64::from_bits(a.v[i.rn as usize] as u64);
-        let rm = f64::from_bits(a.v[i.rm as usize] as u64);
-        let ra = f64::from_bits(a.v[i.ra as usize] as u64);
-        let res = match i.opcode {
-            Opcode::Fmadd => rn * rm + ra,
-            Opcode::Fmsub => -rn * rm + ra,
-            Opcode::Fnmadd => -rn * rm - ra,
-            Opcode::Fnmsub => rn * rm - ra,
-            _ => 0.0,
-        };
-        a.v[i.rd as usize] = res.to_bits() as u128;
+    let (rn, rm, ra, rd) = (i.rn as usize, i.rm as usize, i.ra as usize, i.rd as usize);
+    match i.ftype {
+        0 => {
+            let n = f32::from_bits(a.v[rn] as u32);
+            let m = f32::from_bits(a.v[rm] as u32);
+            let r = f32::from_bits(a.v[ra] as u32);
+            let res = match i.opcode {
+                Opcode::Fmadd => n.mul_add(m, r),
+                Opcode::Fmsub => (-n).mul_add(m, r),
+                Opcode::Fnmadd => (-n).mul_add(m, -r),
+                _ => n.mul_add(m, -r),
+            };
+            a.v[rd] = res.to_bits() as u128;
+        }
+        1 => {
+            let n = f64::from_bits(a.v[rn] as u64);
+            let m = f64::from_bits(a.v[rm] as u64);
+            let r = f64::from_bits(a.v[ra] as u64);
+            let res = match i.opcode {
+                Opcode::Fmadd => n.mul_add(m, r),
+                Opcode::Fmsub => (-n).mul_add(m, r),
+                Opcode::Fnmadd => (-n).mul_add(m, -r),
+                _ => n.mul_add(m, -r),
+            };
+            a.v[rd] = res.to_bits() as u128;
+        }
+        _ => {}
     }
+}
+
+/// Scalar AdvSIMD SCVTF/UCVTF/FCVTZS/FCVTZU on S (`ftype` 0) or D (`ftype` 1)
+/// registers. Rust `as` casts saturate and map NaN to 0, matching FCVTZ*.
+/// Result is zero-extended into Vd. Issue #53.
+pub(super) fn exec_scalar_fp_int_convert(a: &mut Aarch64ArchState, i: &Instruction) {
+    let src = a.v[i.rn as usize];
+    let bits: u64 = if i.ftype == 1 {
+        let x = src as u64;
+        let f = f64::from_bits(x);
+        match i.opcode {
+            Opcode::ScalarScvtf => ((x as i64) as f64).to_bits(),
+            Opcode::ScalarUcvtf => (x as f64).to_bits(),
+            Opcode::ScalarFcvtzs => (f as i64) as u64,
+            _ => f as u64,
+        }
+    } else {
+        let x = src as u32;
+        let f = f32::from_bits(x);
+        (match i.opcode {
+            Opcode::ScalarScvtf => ((x as i32) as f32).to_bits(),
+            Opcode::ScalarUcvtf => (x as f32).to_bits(),
+            Opcode::ScalarFcvtzs => (f as i32) as u32,
+            _ => f as u32,
+        }) as u64
+    };
+    a.v[i.rd as usize] = bits as u128;
 }
 
 // ── Memory fault conversion ───────────────────────────────────────────────────

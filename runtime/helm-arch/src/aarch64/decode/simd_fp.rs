@@ -45,10 +45,32 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
     // did not accept: never let it fall into the FP decoder (issue #42).
     if bits(raw, 28, 24) == 0b11110 {
         if bits(raw, 30, 29) != 0 {
-            i.opcode = Opcode::SimdOther;
+            i.opcode = decode_scalar_fp_int_convert(raw, i);
         } else {
             decode_fp_data(raw, i);
         }
+        return;
+    }
+
+    // FP data processing (3 source): FMADD/FMSUB/FNMADD/FNMSUB.
+    // bits[31:29] must be 000. ftype 0b11 (FP16) is not advertised and 0b10 is
+    // unallocated, so both stay illegal.
+    if bits(raw, 28, 24) == 0b11111 && bits(raw, 31, 29) == 0b000 {
+        i.rd = bits(raw, 4, 0);
+        i.rn = bits(raw, 9, 5);
+        i.ra = bits(raw, 14, 10);
+        i.rm = bits(raw, 20, 16);
+        i.ftype = bits(raw, 23, 22);
+        i.opcode = if i.ftype >= 0b10 {
+            Opcode::SimdOther
+        } else {
+            match (bit(raw, 21), bit(raw, 15)) {
+                (0, 0) => Opcode::Fmadd,
+                (0, 1) => Opcode::Fmsub,
+                (1, 0) => Opcode::Fnmadd,
+                _ => Opcode::Fnmsub,
+            }
+        };
         return;
     }
 
@@ -445,6 +467,31 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
 
     // Fallback
     i.opcode = Opcode::Fcvt;
+}
+
+/// Scalar AdvSIMD two-reg-misc integer<->FP conversions, S and D forms:
+/// SCVTF/UCVTF (`01 U 11110 0 sz 10000 11101 10`) and FCVTZS/FCVTZU
+/// (`01 U 11110 1 sz 10000 11011 10`). Sets `ftype = sz` (0 = S, 1 = D) and
+/// returns `SimdOther` for anything else. Issue #53.
+fn decode_scalar_fp_int_convert(raw: u32, i: &mut Instruction) -> Opcode {
+    if bits(raw, 31, 30) != 0b01
+        || bit(raw, 21) != 1
+        || bits(raw, 20, 17) != 0
+        || bits(raw, 11, 10) != 0b10
+    {
+        return Opcode::SimdOther;
+    }
+    let u = bit(raw, 29);
+    let op = match (bit(raw, 23), bits(raw, 16, 12), u) {
+        (0, 0b11101, 0) => Opcode::ScalarScvtf,
+        (0, 0b11101, _) => Opcode::ScalarUcvtf,
+        (1, 0b11011, 0) => Opcode::ScalarFcvtzs,
+        (1, 0b11011, _) => Opcode::ScalarFcvtzu,
+        _ => return Opcode::SimdOther,
+    };
+    i.sf = false;
+    i.ftype = bit(raw, 22);
+    op
 }
 
 fn decode_scalar_asimd_d(raw: u32, u: u32, ptype: u32, i: &mut Instruction) -> bool {

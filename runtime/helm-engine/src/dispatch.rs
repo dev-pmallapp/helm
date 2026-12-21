@@ -231,6 +231,10 @@ const fn build_table() -> [ExecFn; 384] {
     table[Fdiv as usize] = exec_fp;
     table[Fsqrt as usize] = exec_fp;
     table[Fabs as usize] = exec_fp;
+    table[ScalarScvtf as usize] = exec_fp;
+    table[ScalarUcvtf as usize] = exec_fp;
+    table[ScalarFcvtzs as usize] = exec_fp;
+    table[ScalarFcvtzu as usize] = exec_fp;
     table[Fneg as usize] = exec_fp;
     table[Fmax as usize] = exec_fp;
     table[Fmin as usize] = exec_fp;
