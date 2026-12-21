@@ -347,6 +347,9 @@ fn finalize_arm_virt_board(
         irq_lines,
         gic: Some(gic),
         pci_msi: Some(pci_msi),
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     }
 }
 

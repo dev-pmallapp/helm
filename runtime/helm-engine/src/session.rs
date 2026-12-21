@@ -25,11 +25,80 @@ pub(crate) struct HelmBoard {
     pub(crate) irq_lines: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub(crate) gic: Option<HelmGic>,
     pub(crate) pci_msi: Option<MessageInterruptEmitter>,
+    /// The board's one system counter. Each vCPU's `fs.tick` and
+    /// `CNTVCT_EL0` are its view of this value (#84).
+    pub(crate) clock: u64,
+    /// Ticks owed to `clock` that do not make a whole tick yet.
+    pub(crate) clock_rem: u64,
+    /// Runnable vCPUs at the last scheduling decision, at least 1.
+    pub(crate) running: u64,
 }
 
 impl HelmBoard {
     pub(crate) fn has_quirk(&self, key: QuirkKey) -> bool {
         self.quirks.contains(key)
+    }
+
+    /// Account `ticks` of execution by one vCPU. The runnable vCPUs run in
+    /// parallel, so the counter moves by `ticks / running`; with one runnable
+    /// vCPU every tick counts.
+    pub(crate) fn advance_clock(&mut self, ticks: u64) {
+        let running = self.running.max(1);
+        self.clock_rem = self.clock_rem.saturating_add(ticks);
+        self.clock = self.clock.saturating_add(self.clock_rem / running);
+        self.clock_rem %= running;
+    }
+
+    /// Make vCPU `idx` see the current counter.
+    pub(crate) fn refresh_view(&mut self, idx: usize) {
+        let clock = self.clock;
+        let vcpu = &mut self.vcpus[idx];
+        vcpu.fs.tick = clock;
+        vcpu.arch.cntvct_el0 = clock;
+    }
+
+    /// Whether a powered-on vCPU other than `except` has an enabled, unmasked
+    /// timer. Time may only be scaled while none has.
+    pub(crate) fn live_timer_elsewhere(&self, except: usize) -> bool {
+        self.vcpus.iter().enumerate().any(|(i, v)| {
+            let live = |ctl: u32| ctl & 1 != 0 && ctl & 2 == 0;
+            i != except
+                && v.powered_on
+                && (live(v.arch.cntp_ctl_el0)
+                    || live(v.arch.cntv_ctl_el0)
+                    || live(v.arch.cnthp_ctl_el2))
+        })
+    }
+
+    /// Whether a powered-on vCPU has an expired, unmasked timer and its IRQ line
+    /// is up. Call it with the timer interrupts up to date.
+    pub(crate) fn overdue_timer_signalled(&self) -> bool {
+        self.vcpus.iter().zip(&self.irq_lines).any(|(v, line)| {
+            let due = |ctl: u32, cval: u64| ctl & 3 == 1 && cval <= self.clock;
+            v.powered_on
+                && line.load(std::sync::atomic::Ordering::Relaxed)
+                && (due(v.arch.cntp_ctl_el0, v.arch.cntp_cval_el0)
+                    || due(v.arch.cntv_ctl_el0, v.arch.cntv_cval_el0)
+                    || due(v.arch.cnthp_ctl_el2, v.arch.cnthp_cval_el2))
+        })
+    }
+
+    /// The earliest enabled timer deadline of any powered-on vCPU that is
+    /// later than the counter.
+    pub(crate) fn next_deadline(&self) -> Option<u64> {
+        let mut nearest: Option<u64> = None;
+        for v in self.vcpus.iter().filter(|v| v.powered_on) {
+            for (ctl, cval) in [
+                (v.arch.cntp_ctl_el0, v.arch.cntp_cval_el0),
+                (v.arch.cntv_ctl_el0, v.arch.cntv_cval_el0),
+                (v.arch.cnthp_ctl_el2, v.arch.cnthp_cval_el2),
+            ] {
+                if ctl & 1 != 0 && cval > self.clock {
+                    nearest = Some(nearest.map_or(cval, |n| n.min(cval)));
+                }
+            }
+        }
+        nearest
     }
 }
 
