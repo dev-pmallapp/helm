@@ -4,14 +4,19 @@
 
 use helm_diag::{install_monitor, uninstall_monitor, DiagSink};
 
-fn open_capture() -> (DiagSink, std::path::PathBuf) {
-    let path = std::env::temp_dir().join(format!(
+/// Pick a fresh temp-file path for one capture.
+fn capture_path() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
         "helm-diag-macro-test-{}.log",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .subsec_nanos()
-    ));
+    ))
+}
+
+fn open_capture() -> (DiagSink, std::path::PathBuf) {
+    let path = capture_path();
     // Clean up any leftover from prior runs.
     std::fs::remove_file(&path).ok();
     let uri = format!("file:{}", path.display());
@@ -183,4 +188,39 @@ fn macros_without_monitor_do_not_panic() {
     helm_diag::sim_stub!(component = "test", "no monitor stub");
     helm_diag::sim_warn!(component = "test", "no monitor warn");
     helm_diag::sim_info!(component = "test", "no monitor info");
+}
+
+// Issue #71: `capture_path` was derived from the clock's sub-second nanos
+// alone, so tests running in parallel could be handed the same file, and one
+// test's `cleanup` then deleted the file another was still writing. Every name
+// handed out must be distinct, however many threads ask at once.
+#[test]
+fn captures_opened_at_the_same_time_use_different_files() {
+    const THREADS: usize = 16;
+    const NAMES_PER_THREAD: usize = 2000;
+
+    let barrier = std::sync::Barrier::new(THREADS);
+    let names: Vec<std::path::PathBuf> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    (0..NAMES_PER_THREAD)
+                        .map(|_| capture_path())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+
+    let distinct: std::collections::HashSet<_> = names.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        names.len(),
+        "capture_path handed the same file name to more than one caller"
+    );
 }
