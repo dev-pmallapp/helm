@@ -5,13 +5,19 @@
 use helm_diag::{install_monitor, uninstall_monitor, DiagSink};
 
 /// Pick a fresh temp-file path for one capture.
+///
+/// Issue #71: the name used to come from the clock's sub-second nanos alone.
+/// The clock is coarse, so tests running in parallel were handed the same
+/// file, and one test's `cleanup` deleted the file another was still using.
+/// The process ID separates concurrent test binaries, and the counter makes
+/// every call within this process unique.
 fn capture_path() -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     std::env::temp_dir().join(format!(
-        "helm-diag-macro-test-{}.log",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .subsec_nanos()
+        "helm-diag-macro-test-{}-{}.log",
+        std::process::id(),
+        n
     ))
 }
 
