@@ -385,3 +385,104 @@ fn stp_q_pair_stores_both_registers() {
     );
     assert_eq!(m.read_u64(DATA_BASE + 0x48), 0x41D, "q29 hi stored");
 }
+
+// ── Pair faults report the address that faulted (#59) ────────────────────────
+
+/// Data accesses at or above `unmapped_from` fault with a `PageFault` carrying
+/// the address that was accessed, as the real MMU does. Fetches always succeed.
+struct UnmappedAboveMem {
+    inner: TestMem,
+    unmapped_from: u64,
+}
+
+impl helm_core::MemInterface for UnmappedAboveMem {
+    fn read(
+        &mut self,
+        addr: u64,
+        size: usize,
+        ty: helm_core::AccessType,
+    ) -> Result<u64, helm_core::MemFault> {
+        if ty != helm_core::AccessType::Fetch && addr >= self.unmapped_from {
+            return Err(helm_core::MemFault::PageFault {
+                addr,
+                iss: 0x7,
+                target_el: None,
+                ipa: None,
+            });
+        }
+        self.inner.read(addr, size, ty)
+    }
+    fn write(
+        &mut self,
+        addr: u64,
+        size: usize,
+        val: u64,
+        ty: helm_core::AccessType,
+    ) -> Result<(), helm_core::MemFault> {
+        if addr >= self.unmapped_from {
+            return Err(helm_core::MemFault::PageFault {
+                addr,
+                iss: 0x7,
+                target_el: None,
+                ipa: None,
+            });
+        }
+        self.inner.write(addr, size, val, ty)
+    }
+}
+
+/// Run one instruction at x3 = 0x2018 with data unmapped from `unmapped_from`.
+fn step_pair_with_unmapped_from(
+    insn: u32,
+    unmapped_from: u64,
+) -> (
+    crate::aarch64::Aarch64ArchState,
+    Result<(), helm_core::HartException>,
+) {
+    let (mut c, inner) = cpu_with_code(&[insn]);
+    let mut m = UnmappedAboveMem {
+        inner,
+        unmapped_from,
+    };
+    c.x[1] = 0x1111;
+    c.x[2] = 0x2222;
+    c.x[3] = 0x2018;
+    let raw = helm_core::MemInterface::read(&mut m, c.pc, 4, helm_core::AccessType::Fetch).unwrap();
+    let i = crate::aarch64::decode(raw as u32, c.pc).unwrap();
+    let r = crate::aarch64::execute(&i, &mut c, &mut m, None).map(|_| ());
+    (c, r)
+}
+
+fn abort_addr(r: Result<(), helm_core::HartException>) -> u64 {
+    match r {
+        Err(helm_core::HartException::DataAbort { addr, .. }) => addr,
+        other => panic!("expected DataAbort, got {other:?}"),
+    }
+}
+
+// #59: `mem_fault_store` replaced the faulting address with the caller's, which
+// is the base of the pair for both halves, so a fault on the second register
+// of an STP reported the first register's address.
+#[test]
+fn stp_fault_on_second_register_reports_the_second_address() {
+    // STP x1, x1, [x3, #-0x20]: halves at 0x1ff8 (mapped) and 0x2000 (not).
+    let (_, r) = step_pair_with_unmapped_from(0xa93e_0461, 0x2000);
+    assert_eq!(abort_addr(r), 0x2000);
+}
+
+// Same defect on the load side; also the first half must not be committed.
+#[test]
+fn ldp_fault_on_second_register_reports_the_second_address_and_keeps_registers() {
+    // LDP x1, x2, [x3, #-0x20]
+    let (c, r) = step_pair_with_unmapped_from(0xa97e_0861, 0x2000);
+    assert_eq!(abort_addr(r), 0x2000);
+    assert_eq!(c.x[1], 0x1111);
+    assert_eq!(c.x[2], 0x2222);
+}
+
+// Neighbouring case: a fault on the first register still reports the base.
+#[test]
+fn stp_fault_on_first_register_still_reports_the_first_address() {
+    let (_, r) = step_pair_with_unmapped_from(0xa93e_0461, 0);
+    assert_eq!(abort_addr(r), 0x1ff8);
+}

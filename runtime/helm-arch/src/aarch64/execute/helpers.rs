@@ -1257,11 +1257,13 @@ pub(super) fn exec_scalar_fp_int_convert(a: &mut Aarch64ArchState, i: &Instructi
 pub(super) fn mem_fault_load(e: MemFault, addr: u64) -> HartException {
     match e {
         // Use the ISS from the MMU fault (correct DFSC level and fault class).
+        // `addr` shadows the parameter: it is the address that really faulted,
+        // which for the second half of a pair is not the base.
         MemFault::PageFault {
+            addr,
             iss,
             target_el,
             ipa,
-            ..
         } => HartException::DataAbort {
             addr,
             iss,
@@ -1274,11 +1276,12 @@ pub(super) fn mem_fault_load(e: MemFault, addr: u64) -> HartException {
 pub(super) fn mem_fault_store(e: MemFault, addr: u64) -> HartException {
     match e {
         // ISS already has correct DFSC; OR in WnR (bit 6) to indicate store.
+        // `addr` shadows the parameter: the address that really faulted.
         MemFault::PageFault {
+            addr,
             iss,
             target_el,
             ipa,
-            ..
         } => HartException::DataAbort {
             addr,
             iss: iss | (1 << 6),
