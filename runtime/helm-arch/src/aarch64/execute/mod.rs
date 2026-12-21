@@ -57,8 +57,9 @@ pub fn execute(
         Fadd | Fsub | Fmul | Fdiv | Fsqrt | Fabs | Fneg | Fmax | Fmin | Fmaxnm | Fminnm | Fmadd
         | Fmsub | Fnmadd | Fnmsub | Fcmp | Fcmpe | Fcvt | FcvtzsGpr | FcvtzuGpr | ScvtfGpr
         | UcvtfGpr | FcvtnsGpr | FcvtnuGpr | FcvtmsGpr | FcvtmuGpr | FcvtpsGpr | FcvtpuGpr
-        | FcvtasGpr | FcvtauGpr | FcvtzsVec | FcvtzuVec | Fsel | FmovImm | FmovReg | FmovGpr
-        | Crc32 | Crc32c | Fccmp | Fccmpe | Fnmul | Fjcvtzs => fp::exec_fp(insn, a, mem),
+        | FcvtasGpr | FcvtauGpr | ScalarScvtf | ScalarUcvtf | ScalarFcvtzs | ScalarFcvtzu
+        | FcvtzsVec | FcvtzuVec | Fsel | FmovImm | FmovReg | FmovGpr | Crc32 | Crc32c | Fccmp
+        | Fccmpe | Fnmul | Fjcvtzs => fp::exec_fp(insn, a, mem),
         SimdDup | SimdDupElem | SimdDupScalar | SimdInsElem | SimdUmov | SimdSmov | SimdIns
         | SimdMovi | SimdAdd | SimdSub | SimdMul | SimdCmgt0 | SimdCmeq0 | SimdCmlt0
         | SimdCmge0 | SimdCmle0 | SimdCmeq | SimdUmaxv | SimdUminv | SimdCmgt | SimdCmge

@@ -69,6 +69,9 @@ pub fn exec_fp(
         Fmadd | Fmsub | Fnmadd | Fnmsub => {
             exec_fp_fused(a, insn);
         }
+        ScalarScvtf | ScalarUcvtf | ScalarFcvtzs | ScalarFcvtzu => {
+            exec_scalar_fp_int_convert(a, insn);
+        }
         Fsel => {
             let val = if a.eval_cond(insn.cond) {
                 a.v[insn.rn as usize]

@@ -42,6 +42,10 @@ fn is_scalar_integer_simd(op: Opcode) -> bool {
             | SimdAbs
             | SimdNeg
             | ScalarAddp
+            | ScalarScvtf
+            | ScalarUcvtf
+            | ScalarFcvtzs
+            | ScalarFcvtzu
             | SimdDupScalar
             | SimdOther
     )
@@ -107,17 +111,32 @@ fn sha256su0_raises_illegal_instruction_instead_of_running_as_fadd() {
     assert_illegal_and_v_unchanged(0x5e28_2820);
 }
 
-/// Scalar SCVTF (vector form, D) ran as the FP-to-FP Fcvt fallback. Issue #42.
+/// Scalar SCVTF (vector form, D) ran as the FP-to-FP Fcvt fallback (#42),
+/// then raised IllegalInstruction until it was implemented. It must convert
+/// the integer, not be a no-op Fcvt. Issues #42, #53.
 #[test]
-fn scalar_simd_scvtf_raises_illegal_instruction_instead_of_running_as_fcvt() {
-    assert_illegal_and_v_unchanged(0x5e61_d820);
+fn scalar_simd_scvtf_converts_instead_of_running_as_fcvt() {
+    let mut a = Aarch64ArchState::new();
+    a.pc = 0x1000;
+    a.v[1] = 6u128;
+    let insn = decode(0x5e61_d820, a.pc).expect("decode");
+    assert_eq!(insn.opcode, Opcode::ScalarScvtf);
+    helm_arch::aarch64::execute::execute(&insn, &mut a, &mut NoMem, None).expect("execute");
+    assert_eq!(a.v[0], 6.0f64.to_bits() as u128);
 }
 
 /// Scalar FCVTZS (vector form, D) matched the ScalarAddp bits[15:10] test
-/// and summed the two lanes. Issue #42.
+/// and summed the two lanes (#42). It must convert lane 0 only. Issues #42,
+/// #53.
 #[test]
-fn scalar_simd_fcvtzs_raises_illegal_instruction_instead_of_running_as_addp() {
-    assert_illegal_and_v_unchanged(0x5ee1_b820);
+fn scalar_simd_fcvtzs_converts_instead_of_running_as_addp() {
+    let mut a = Aarch64ArchState::new();
+    a.pc = 0x1000;
+    a.v[1] = (100u128 << 64) | 2.5f64.to_bits() as u128;
+    let insn = decode(0x5ee1_b820, a.pc).expect("decode");
+    assert_eq!(insn.opcode, Opcode::ScalarFcvtzs);
+    helm_arch::aarch64::execute::execute(&insn, &mut a, &mut NoMem, None).expect("execute");
+    assert_eq!(a.v[0], 2);
 }
 
 /// ADDP must match only its exact encoding; neighbours with other
