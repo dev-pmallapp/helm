@@ -682,8 +682,14 @@ fn translate_inner(
         let tag = tlb_tag(stage1_ttbr, current_el, tcr_el1, ttbr0_el1, ttbr1_el1);
         if let Some(tlb_ref) = tlb.as_deref_mut() {
             if let Some(result) = tlb_ref.lookup_vmid(va, tag, vmid as u32) {
-                check_permissions(va, 3, result.ap, result.pxn, result.uxn, access, current_el)?;
-                return Ok(result);
+                // A denied hit falls through to the full walk: only it knows
+                // whether stage 1 or stage 2 denied, and reports the right
+                // target EL, level and IPA.
+                if check_permissions(va, 3, result.ap, result.pxn, result.uxn, access, current_el)
+                    .is_ok()
+                {
+                    return Ok(result);
+                }
             }
         }
         let (ipa, stage1_perms) = if sctlr_el1 & 1 == 0 || tge_el0 {
@@ -2127,6 +2133,78 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{access:?}: TLB-hit access faulted: {e:?}"));
             assert_eq!(second.pa, 0x1234_5123);
         }
+    }
+
+    /// #58: the combined stage 1 + stage 2 TLB hit path re-checked the cached
+    /// permissions with `check_permissions(..)?`, which always reports a
+    /// stage-1 fault (no target EL, no IPA) even when stage 2 denied the access.
+    /// The hypervisor then never saw the fault. A denied hit must fall through
+    /// to the full walk so the miss path's stage/level/IPA reporting applies.
+    #[test]
+    fn stage2_write_to_read_only_page_on_tlb_hit_faults_to_el2() {
+        let mut a = Aarch64ArchState::new();
+        a.current_el = 1;
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        map_stage2_l3_page(
+            &mut mem,
+            a.vttbr_el2,
+            0x9_0000,
+            0x4000,
+            0x1234_5000,
+            // AF | S2AP=read-only
+            (1 << 10) | (0b01 << 6),
+        );
+
+        let expected = translate(&a, 0x4123, MmuAccess::Write, &mut mem, None).unwrap_err();
+        assert_eq!(expected.target_el, Some(2));
+
+        let mut tlb = Tlb::new();
+        translate(&a, 0x4123, MmuAccess::Read, &mut mem, Some(&mut tlb)).unwrap();
+        let fault = translate(&a, 0x4123, MmuAccess::Write, &mut mem, Some(&mut tlb))
+            .expect_err("write to a stage-2 read-only page must fault");
+
+        assert_eq!(fault.kind, FaultKind::Permission);
+        assert_eq!(fault.level, 3);
+        assert_eq!(fault.target_el, Some(2));
+        assert_eq!(fault.ipa, expected.ipa);
+        assert!(fault.ipa.is_some());
+        assert_eq!(fault.far, expected.far);
+        assert_eq!(fault.level, expected.level);
+        assert_eq!(fault.kind, expected.kind);
+    }
+
+    /// Neighbouring case for #58: a stage-1 denial on a TLB hit is still a
+    /// stage-1 fault, taken at EL1 (`target_el == None`), not routed to EL2.
+    #[test]
+    fn stage1_write_to_read_only_page_on_tlb_hit_stays_a_stage1_fault() {
+        let mut a = make_state_mmu_on();
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        let ipa_page: u64 = 0x6000_0000;
+        // AF | AP[2]=1 (read-only at EL1)
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, ipa_page, (1 << 10) | (1 << 7));
+        map_stage2_l3_page(
+            &mut mem,
+            a.vttbr_el2,
+            0x9_0000,
+            ipa_page,
+            0x7000_0000,
+            (1 << 10) | (0b11 << 6),
+        );
+
+        let mut tlb = Tlb::new();
+        translate(&a, 0x4123, MmuAccess::Read, &mut mem, Some(&mut tlb)).unwrap();
+        let fault = translate(&a, 0x4123, MmuAccess::Write, &mut mem, Some(&mut tlb))
+            .expect_err("write to a stage-1 read-only page must fault");
+
+        assert_eq!(fault.kind, FaultKind::Permission);
+        assert_eq!(fault.target_el, None);
+        assert_eq!(fault.ipa, None);
     }
 
     /// Stage-2 `XN[1:0]` is one two-bit field, not two independent per-EL
