@@ -473,6 +473,8 @@ pub struct MmuFault {
     pub target_el: Option<u8>,
     /// Intermediate physical address to report via HPFAR_EL2 when present.
     pub ipa: Option<u64>,
+    /// Stage-2 fault on a stage-1 table walk access (ISS.S1PTW, bit 7).
+    pub s1ptw: bool,
 }
 
 /// Classification of MMU faults.
@@ -497,6 +499,7 @@ fn stage1_fault(va: u64, level: u8, kind: FaultKind) -> MmuFault {
         kind,
         target_el: None,
         ipa: None,
+        s1ptw: false,
     }
 }
 
@@ -511,6 +514,7 @@ fn stage2_fault(va: u64, ipa: u64, level: u8, kind: FaultKind) -> MmuFault {
         kind,
         target_el: Some(2),
         ipa: Some(ipa),
+        s1ptw: false,
     }
 }
 
@@ -531,14 +535,14 @@ impl MmuFault {
     pub fn iss_data(&self, is_write: bool) -> u32 {
         let dfsc = self.fault_status_code();
         let wnr = if is_write { 1 << 6 } else { 0 };
-        dfsc | wnr
+        dfsc | wnr | self.s1ptw_bit()
     }
 
     /// Encode as ISS for ESR_EL1 Instruction Abort syndrome.
     ///
     /// ISS[5:0] = IFSC (same encoding as DFSC).
     pub fn iss_insn(&self) -> u32 {
-        self.fault_status_code()
+        self.fault_status_code() | self.s1ptw_bit()
     }
 
     /// Common DFSC/IFSC encoding: fault-class bits [5:2] | level [1:0].
@@ -556,6 +560,11 @@ impl MmuFault {
             FaultKind::Permission => 0b001100,
         };
         class | (self.level as u32 & 3)
+    }
+
+    /// ISS.S1PTW (bit 7), at the same place in data and instruction aborts.
+    fn s1ptw_bit(&self) -> u32 {
+        u32::from(self.s1ptw) << 7
     }
 }
 
@@ -698,8 +707,12 @@ fn translate_inner(
             if let Some(tlb_mut) = tlb.as_deref_mut() {
                 tlb_mut.note_stage1_walk();
             }
+            let stage2 = Some(Stage2Regime {
+                vtcr_el2,
+                vttbr_el2,
+            });
             let s1 = translate_stage1_el1_no_tlb(
-                va, tcr_el1, ttbr0_el1, ttbr1_el1, current_el, access, mem,
+                va, tcr_el1, ttbr0_el1, ttbr1_el1, current_el, access, stage2, mem,
             )?;
             (
                 s1.pa,
@@ -788,7 +801,16 @@ fn translate_inner(
     if let Some(tlb_mut) = tlb.as_deref_mut() {
         tlb_mut.note_stage1_walk();
     }
-    let result = walk(va, table_base, start_level, access, mem, current_el, ha)?;
+    let result = walk(
+        va,
+        table_base,
+        start_level,
+        access,
+        mem,
+        current_el,
+        ha,
+        None,
+    )?;
 
     // TLB fill on success.
     if let Some(tlb_mut) = tlb {
@@ -805,6 +827,7 @@ fn translate_stage1_el1_no_tlb(
     ttbr1_el1: u64,
     current_el: u8,
     access: MmuAccess,
+    stage2: Option<Stage2Regime>,
     mem: &mut impl MemInterface,
 ) -> Result<TranslateResult, MmuFault> {
     let (ttbr, tsz, ha) = select_ttbr(va, tcr_el1, ttbr0_el1, ttbr1_el1)?;
@@ -819,7 +842,81 @@ fn translate_stage1_el1_no_tlb(
     } else {
         3
     };
-    walk(va, table_base, start_level, access, mem, current_el, ha)
+    walk(
+        va,
+        table_base,
+        start_level,
+        access,
+        mem,
+        current_el,
+        ha,
+        stage2,
+    )
+}
+
+/// Stage-1-only translation of an EL1&0 address (`AT S1E1R`/`S1E1W`): returns
+/// the IPA. The stage-1 tables are still read through stage 2 when it is on.
+pub fn translate_stage1_cfg(
+    cfg: &MmuConfig,
+    va: u64,
+    access: MmuAccess,
+    mem: &mut impl MemInterface,
+) -> Result<u64, MmuFault> {
+    if cfg.sctlr_el1 & 1 == 0 {
+        return Ok(va);
+    }
+    let stage2 = (cfg.hcr_el2 & HCR_VM != 0).then_some(Stage2Regime {
+        vtcr_el2: cfg.vtcr_el2,
+        vttbr_el2: cfg.vttbr_el2,
+    });
+    translate_stage1_el1_no_tlb(
+        va,
+        cfg.tcr_el1,
+        cfg.ttbr0_el1,
+        cfg.ttbr1_el1,
+        cfg.current_el,
+        access,
+        stage2,
+        mem,
+    )
+    .map(|r| r.pa)
+}
+
+/// Stage-2 context a stage-1 table walk runs under.
+#[derive(Debug, Clone, Copy)]
+struct Stage2Regime {
+    vtcr_el2: u64,
+    vttbr_el2: u64,
+}
+
+/// Translate the address of a stage-1 descriptor.
+///
+/// Under stage 2, TTBRn_EL1 and the stage-1 table descriptors hold IPAs, so each
+/// descriptor access is itself translated by stage 2 (ARM DDI0487, D8.2). A
+/// fault there is a stage-2 fault to EL2 with `S1PTW` set: FAR holds the
+/// original VA, HPFAR the IPA of the descriptor.
+fn stage1_desc_pa(
+    va: u64,
+    desc_ipa: u64,
+    write: bool,
+    stage2: Option<Stage2Regime>,
+    mem: &mut impl MemInterface,
+) -> Result<u64, MmuFault> {
+    let Some(s2) = stage2 else {
+        return Ok(desc_ipa);
+    };
+    let s1ptw_fault = |level, kind| MmuFault {
+        s1ptw: true,
+        ..stage2_fault(va, desc_ipa, level, kind)
+    };
+    let cfg = Stage2Config::parse(s2.vtcr_el2);
+    let walk = walk_stage2(desc_ipa, s2.vttbr_el2, &cfg, mem)
+        .map_err(|fault| s1ptw_fault(fault.level, fault.kind))?;
+    let allowed = walk.perms.readable && (!write || walk.perms.writable);
+    if !allowed {
+        return Err(s1ptw_fault(walk.level, FaultKind::Permission));
+    }
+    Ok(walk.pa)
 }
 
 /// Stage-1 permissions as seen by a combined stage-1 + stage-2 translation.
@@ -1262,6 +1359,7 @@ fn walk(
     mem: &mut impl MemInterface,
     current_el: u8,
     ha: bool,
+    stage2: Option<Stage2Regime>,
 ) -> Result<TranslateResult, MmuFault> {
     let mut table_addr = table_base;
 
@@ -1276,8 +1374,9 @@ fn walk(
 
         // Read the 8-byte descriptor at physical address.
         let desc_addr = table_addr + index * 8;
+        let desc_pa = stage1_desc_pa(va, desc_addr, false, stage2, mem)?;
         let desc = mem
-            .read(desc_addr, 8, AccessType::Load)
+            .read(desc_pa, 8, AccessType::Load)
             .map_err(|_| stage1_fault(va, level, FaultKind::Translation))?;
 
         // Bit 0 = valid.
@@ -1290,15 +1389,21 @@ fn walk(
             if desc & 0x3 != 0x3 {
                 return Err(stage1_fault(va, level, FaultKind::Translation));
             }
-            return finish_page(va, desc, desc_addr, level, access, mem, current_el, ha, 12);
+            return finish_page(
+                va, desc, desc_addr, level, access, mem, current_el, ha, 12, stage2,
+            );
         }
 
         // Levels 0-2: bit 1 distinguishes table (1) vs block (0).
         if desc & 0x2 == 0 {
             // Block descriptor (valid at level 1 and level 2 only).
             return match level {
-                1 => finish_page(va, desc, desc_addr, level, access, mem, current_el, ha, 30),
-                2 => finish_page(va, desc, desc_addr, level, access, mem, current_el, ha, 21),
+                1 => finish_page(
+                    va, desc, desc_addr, level, access, mem, current_el, ha, 30, stage2,
+                ),
+                2 => finish_page(
+                    va, desc, desc_addr, level, access, mem, current_el, ha, 21, stage2,
+                ),
                 _ => Err(stage1_fault(va, level, FaultKind::Translation)),
             };
         }
@@ -1330,6 +1435,7 @@ fn finish_page(
     current_el: u8,
     ha: bool,
     page_shift: u32,
+    stage2: Option<Stage2Regime>,
 ) -> Result<TranslateResult, MmuFault> {
     // Physical base address from descriptor bits [47:page_shift].
     let pa_mask = 0x0000_FFFF_FFFF_F000u64 & !((1u64 << page_shift) - 1);
@@ -1351,7 +1457,8 @@ fn finish_page(
             // Hardware Access Flag management (TCR.HA=1): set AF in the
             // page table entry in memory, avoiding a software AF fault.
             let updated = desc | (1u64 << 10);
-            let _ = mem.write(desc_addr, 8, updated, AccessType::Store);
+            let desc_pa = stage1_desc_pa(va, desc_addr, true, stage2, mem)?;
+            let _ = mem.write(desc_pa, 8, updated, AccessType::Store);
         } else {
             return Err(stage1_fault(va, level, FaultKind::AccessFlag));
         }
@@ -1539,6 +1646,21 @@ mod tests {
         let l3_index = ((ipa >> 12) & 0x1FF) * 8;
         mem.store_u64(vttbr + l2_index, l3_table | 0x3);
         mem.store_u64(l3_table + l3_index, (pa & !0xFFF) | leaf_extra | 0x3);
+    }
+
+    /// Map the stage-1 tables of `map_lower_l3_page` (IPA `0x1_0000`, `0x2_0000`,
+    /// `0x3_0000`) at stage 2, `offset` bytes away from their IPA.
+    fn map_stage1_tables_at_stage2(mem: &mut TestMem, vttbr: u64, l3_table: u64, offset: u64) {
+        for ipa in [0x1_0000u64, 0x2_0000, 0x3_0000] {
+            map_stage2_l3_page(
+                mem,
+                vttbr,
+                l3_table,
+                ipa,
+                ipa + offset,
+                (1 << 10) | (0b11 << 6),
+            );
+        }
     }
 
     #[test]
@@ -2188,6 +2310,7 @@ mod tests {
         let ipa_page: u64 = 0x6000_0000;
         // AF | AP[2]=1 (read-only at EL1)
         map_lower_l3_page(&mut a, &mut mem, 0x4000, ipa_page, (1 << 10) | (1 << 7));
+        map_stage1_tables_at_stage2(&mut mem, a.vttbr_el2, 0x9_0000, 0);
         map_stage2_l3_page(
             &mut mem,
             a.vttbr_el2,
@@ -2267,6 +2390,7 @@ mod tests {
         let ipa_page: u64 = 0x6000_0000;
         let pa_page: u64 = 0x7000_0000;
         map_lower_l3_page(&mut a, &mut mem, 0x4000, ipa_page, 1 << 10);
+        map_stage1_tables_at_stage2(&mut mem, a.vttbr_el2, 0x9_0000, 0);
         map_stage2_l3_page(
             &mut mem,
             a.vttbr_el2,
@@ -2278,6 +2402,72 @@ mod tests {
 
         let result = translate(&a, 0x4123, MmuAccess::Read, &mut mem, None).unwrap();
         assert_eq!(result.pa, pa_page | 0x123);
+    }
+
+    /// #66: the stage-1 walk read its tables at the IPA in TTBR0_EL1 as if it
+    /// were a PA. Under stage 2 every table address is an IPA, so a guest whose
+    /// RAM is not identity-mapped lost its first fetch after enabling the MMU.
+    #[test]
+    fn stage1_tables_are_read_through_stage2() {
+        let mut a = make_state_mmu_on();
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x6000_0000, 1 << 10);
+        // Move the tables: they live at IPA + 0x5000_0000 only.
+        for (addr, val) in std::mem::take(&mut mem.data) {
+            mem.store_u64(addr + 0x5000_0000, val);
+        }
+        map_stage1_tables_at_stage2(&mut mem, a.vttbr_el2, 0x9_0000, 0x5000_0000);
+        map_stage2_l3_page(
+            &mut mem,
+            a.vttbr_el2,
+            0x9_0000,
+            0x6000_0000,
+            0x7000_0000,
+            (1 << 10) | (0b11 << 6),
+        );
+
+        let r = translate(&a, 0x4123, MmuAccess::Read, &mut mem, None).unwrap();
+        assert_eq!(r.pa, 0x7000_0123);
+    }
+
+    /// #66: a stage-1 table that stage 2 does not map is a stage-2 fault on the
+    /// walk: EL2, S1PTW set, HPFAR = the IPA of the descriptor, FAR = the VA.
+    #[test]
+    fn unmapped_stage1_table_faults_to_el2_with_s1ptw() {
+        let mut a = make_state_mmu_on();
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x6000_0000, 1 << 10);
+
+        let f = translate(&a, 0x4123, MmuAccess::Read, &mut mem, None).unwrap_err();
+        assert_eq!(f.target_el, Some(2));
+        assert_eq!(f.ipa, Some(0x1_0000));
+        assert_eq!(f.far, 0x4123);
+        assert_eq!(f.iss_data(false), 0x86); // S1PTW | translation fault, level 2
+        assert_eq!(f.iss_insn(), 0x86);
+    }
+
+    /// Neighbouring case for #66: when stage 2 fails on the output address, not
+    /// on a table, S1PTW stays clear and the IPA is the page's.
+    #[test]
+    fn unmapped_output_page_faults_to_el2_without_s1ptw() {
+        let mut a = make_state_mmu_on();
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x6000_0000, 1 << 10);
+        map_stage1_tables_at_stage2(&mut mem, a.vttbr_el2, 0x9_0000, 0);
+
+        let f = translate(&a, 0x4123, MmuAccess::Read, &mut mem, None).unwrap_err();
+        assert_eq!(f.target_el, Some(2));
+        assert_eq!(f.ipa, Some(0x6000_0123));
+        assert_eq!(f.iss_data(false), 0x06);
     }
 
     #[test]
