@@ -682,8 +682,14 @@ fn translate_inner(
         let tag = tlb_tag(stage1_ttbr, current_el, tcr_el1, ttbr0_el1, ttbr1_el1);
         if let Some(tlb_ref) = tlb.as_deref_mut() {
             if let Some(result) = tlb_ref.lookup_vmid(va, tag, vmid as u32) {
-                check_permissions(va, 3, result.ap, result.pxn, result.uxn, access, current_el)?;
-                return Ok(result);
+                // A denied hit falls through to the full walk: only it knows
+                // whether stage 1 or stage 2 denied, and reports the right
+                // target EL, level and IPA.
+                if check_permissions(va, 3, result.ap, result.pxn, result.uxn, access, current_el)
+                    .is_ok()
+                {
+                    return Ok(result);
+                }
             }
         }
         let (ipa, stage1_perms) = if sctlr_el1 & 1 == 0 || tge_el0 {
