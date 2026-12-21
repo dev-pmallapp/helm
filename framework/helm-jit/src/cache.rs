@@ -434,7 +434,6 @@ impl JitCache {
     /// `jmp rel32` pointing at the new block's entry.
     ///
     /// Called immediately after `insert` / `insert_with_tier` in `run_jit`.
-    #[allow(unsafe_code)]
     pub fn link_waiters(&mut self, new_block: impl Into<BlockKey>) {
         use crate::arena::CodeArena;
 
@@ -478,13 +477,14 @@ impl JitCache {
                     Some(b) => b,
                     None => continue, // block is shared — skip
                 };
+                // The entry is at offset 0 of the buffer.
+                let site_rx = (block_mut.entry as *const u8).wrapping_add(byte_offset);
+                // Out of reach: leave the exit returning to the dispatcher.
+                let Some(rel) = CodeArena::jmp_rel32(site_rx, target_rx) else {
+                    continue;
+                };
                 if let Some((buf, entry_offset)) = block_mut.take_buffer() {
-                    // Compute site_rx = buf_base + byte_offset.
-                    // buf_base is the RX ptr of the first byte of the buffer.
-                    // We use target_rx as a reference; site_rx is reconstructed
-                    // from the entry pointer (which points to offset 0) + byte_offset.
-                    let site_rx = unsafe { (block_mut.entry as *const u8).add(byte_offset) };
-                    let patched = CodeArena::write_jmp_rel32(buf, byte_offset, site_rx, target_rx);
+                    let patched = CodeArena::write_jmp_rel32(buf, byte_offset, rel);
                     block_mut.restore_buffer(patched, entry_offset);
                     block_mut.patch_sites[site_idx].linked = true;
                 }
@@ -728,6 +728,43 @@ mod tests {
             "target block should execute through chained edge"
         );
         assert_eq!(regs[crate::regs::REG_PC], 0x1014);
+    }
+
+    /// Issue #77: every block has its own mapping, and guest RAM can lie
+    /// between two of them, so a target may be more than 2 GiB from the exit.
+    /// The `jmp rel32` offset used to be truncated to 32 bits, and the guest
+    /// jumped 4 GiB away from the target. Such an exit must stay unlinked and
+    /// return to the dispatcher. (The neighbouring case, a target in reach, is
+    /// `conditional_taken_patch_site_links_to_compiled_target`.)
+    #[test]
+    #[allow(unsafe_code)]
+    fn exit_to_a_block_beyond_jmp_reach_returns_to_the_dispatcher() {
+        for distance in [3i64 << 30, -(3i64 << 30)] {
+            let source_insns = [make_cbnz(0x1000, 0, 0x10), make_add_imm(0x1004, 1, 1, 1)];
+            let target_insns = [make_add_imm(0x1010, 2, 2, 1)];
+            let source = compile_dynasm_block(0x1000, &source_insns).unwrap();
+            let mut target = compile_dynasm_block(0x1010, &target_insns).unwrap();
+            // Only the address matters: the entry is never called.
+            let far = (source.entry as usize as i64 + distance) as usize;
+            target.entry = unsafe { std::mem::transmute::<usize, JitBlockFn>(far) };
+
+            let mut cache = JitCache::new();
+            cache.insert(source);
+            cache.insert(target);
+            cache.link_waiters(0x1010);
+
+            let source = cache.lookup(0x1000).unwrap();
+            assert!(
+                source.patch_sites.iter().all(|site| !site.linked),
+                "an exit {distance} bytes from its target must not be linked"
+            );
+
+            let mut regs = [0u64; crate::regs::REG_COUNT];
+            regs[0] = 1;
+            let exit = unsafe { (source.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
+            assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK);
+            assert_eq!(regs[crate::regs::REG_PC], 0x1010);
+        }
     }
 
     #[test]
