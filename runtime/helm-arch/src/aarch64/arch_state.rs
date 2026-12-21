@@ -159,6 +159,9 @@ pub struct Aarch64ArchState {
     /// the flush to all other vCPUs. Separate flag so step_aarch64_fs can
     /// clear tlb_flush_pending without losing the broadcast signal.
     pub tlb_flush_broadcast: bool,
+    /// Set when an instruction writes a generic-timer `CTL`, `CVAL` or `TVAL`
+    /// register. The engine clears it and updates the timer interrupts.
+    pub timer_written: bool,
     /// When set, the pending TLB flush targets only this VA (page-aligned).
     /// `None` means full flush; `Some(va)` means per-VA invalidation.
     pub tlb_flush_va: Option<u64>,
@@ -315,6 +318,7 @@ impl Default for Aarch64ArchState {
             id_aa64pfr1_el1: 0,
             tlb_flush_pending: false,
             tlb_flush_broadcast: false,
+            timer_written: false,
             tlb_flush_va: None,
             tlb_flush_asid: None,
             tlb_flush_vmid: None,

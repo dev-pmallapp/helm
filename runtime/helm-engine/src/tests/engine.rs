@@ -1,7 +1,7 @@
 use crate::address_space::{drain_pci_bus_remaps, HelmAddressSpace};
 use crate::fs::FsState;
 use crate::platform::arm_virt::ArmVirtDevices;
-use crate::session::{HelmBoard, HelmCore, HelmMachine, HelmVcpu};
+use crate::session::{HelmBoard, HelmCore, HelmGic, HelmMachine, HelmVcpu};
 use crate::{
     build_simulator_from_request, classify_aarch64_opcode, Aarch64Core, ExecMode, FlatMem,
     HelmEngine, HelmSim, Isa, SimulatorBuildRequest, TimingChoice, VirtualTiming,
@@ -3327,7 +3327,6 @@ const ENCODE_RET: u32 = 0xD65F_03C0;
 #[cfg(feature = "jit")]
 const ENCODE_STR_W3_X1: u32 = 0xB900_0023;
 
-#[cfg(feature = "jit")]
 fn fs_load_words(m: &mut HelmAddressSpace, pa: u64, words: &[u32]) {
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     m.ram.load_bytes(pa, &bytes);
@@ -3643,7 +3642,6 @@ fn jit_se_munmap_drops_compiled_blocks() {
 
 // -- JIT FS dispatch: scheduling, interrupts and timed events between blocks ----
 
-#[cfg(feature = "jit")]
 fn fs_board(engine: &mut HelmEngine<VirtualTiming>) -> &mut HelmBoard {
     engine
         .session
@@ -4059,4 +4057,101 @@ fn idle_vcpu_with_nothing_pending_is_not_scheduled() {
         None
     );
     assert!(machine.vcpus[0].fs.wfi_idle);
+}
+
+/// One EL2 vCPU on a GICv3 board with every PPI enabled. Its virtual timer
+/// (PPI 27) and hypervisor timer (PPI 26) have expired and are pending, and the
+/// periodic timer check is not due. `x1` is 0 and `x2` enables a timer.
+fn expired_timers_engine(insn: u32) -> HelmEngine<VirtualTiming> {
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::System,
+        VirtualTiming::new(1.0),
+        0x4000_0000,
+        2 * 1024 * 1024,
+    );
+    engine
+        .install_arm_virt_board(
+            2,
+            1,
+            crate::platform::arm_virt::ArmVirtGicVersion::V3,
+            Box::new(helm_devices::NullCharBackend),
+        )
+        .expect("install board");
+    engine
+        .with_system_memory_mut(|sys| fs_load_words(sys, 0x1000, &[insn, 0xD503_201F]))
+        .expect("system memory");
+    engine.timer_countdown = crate::TIMER_CHECK_MAX;
+    let board = fs_board(&mut engine);
+    let vcpu = &mut board.vcpus[0];
+    vcpu.powered_on = true;
+    vcpu.fs.tick = 1_000;
+    vcpu.arch.cntvct_el0 = 1_000;
+    vcpu.arch.current_el = 2;
+    vcpu.arch.spsel = true;
+    vcpu.arch.daif = 0xF;
+    vcpu.arch.pc = 0x1000;
+    vcpu.arch.write_x(1, 0);
+    vcpu.arch.write_x(2, 1);
+    vcpu.arch.cntv_ctl_el0 = 1;
+    vcpu.arch.cntv_cval_el0 = 500;
+    vcpu.arch.cnthp_ctl_el2 = 1;
+    vcpu.arch.cnthp_cval_el2 = 500;
+    let Some(HelmGic::V3(gic)) = &board.gic else {
+        panic!("the board must have a GICv3");
+    };
+    gic.lock().unwrap().redists[0].sgi_ppi_enabled = !0;
+    crate::platform::arm_virt::inject_timers_gicv3(&mut vcpu.arch, &mut vcpu.fs, gic, 0);
+    assert_eq!(pending_timer_ppis(&mut engine), (1 << 27) | (1 << 26));
+    engine
+}
+
+/// The pending hypervisor (26), virtual (27) and physical (30) timer PPIs of vCPU 0.
+fn pending_timer_ppis(engine: &mut HelmEngine<VirtualTiming>) -> u32 {
+    let Some(HelmGic::V3(gic)) = &fs_board(engine).gic else {
+        panic!("the board must have a GICv3");
+    };
+    let pending = gic.lock().unwrap().redists[0].sgi_ppi_pending;
+    pending & ((1 << 26) | (1 << 27) | (1 << 30))
+}
+
+/// #79: the engine updated the timer PPIs only in its periodic check, so the
+/// interrupt of a timer that software had just disabled stayed pending for up
+/// to 4,096 instructions. Fiasco took it with no guest running, returned without
+/// an EOI and never got another scheduler tick. The hypervisor timer has
+/// expired too and was not written: its interrupt must stay.
+#[test]
+fn disabling_an_expired_timer_drops_its_interrupt_before_the_next_instruction() {
+    for (name, insn) in [
+        ("MSR CNTV_CTL_EL0, X1", 0xD51B_E321),
+        // A compare value in the future clears the condition as well.
+        ("MSR CNTV_TVAL_EL0, X3", 0xD51B_E303),
+        ("MSR CNTV_CVAL_EL0, X3", 0xD51B_E343),
+    ] {
+        let mut engine = expired_timers_engine(insn);
+        fs_board(&mut engine).vcpus[0].arch.write_x(3, 1 << 20);
+        assert_eq!(engine.run(1), crate::StopReason::Quantum);
+        assert_eq!(pending_timer_ppis(&mut engine), 1 << 26, "{name}");
+
+        #[cfg(feature = "jit")]
+        {
+            let mut engine = expired_timers_engine(insn);
+            fs_board(&mut engine).vcpus[0].arch.write_x(3, 1 << 20);
+            engine.set_jit(true);
+            assert_eq!(engine.run_jit(1), crate::StopReason::Quantum);
+            assert_eq!(pending_timer_ppis(&mut engine), 1 << 26, "{name}, JIT");
+        }
+    }
+}
+
+/// Neighbouring case for #79: enabling a timer whose deadline has passed raises
+/// its interrupt at once, and leaves the other pending ones alone.
+#[test]
+fn enabling_an_expired_timer_raises_its_interrupt_before_the_next_instruction() {
+    let mut engine = expired_timers_engine(0xD51B_E222); // MSR CNTP_CTL_EL0, X2
+    assert_eq!(engine.run(1), crate::StopReason::Quantum);
+    assert_eq!(
+        pending_timer_ppis(&mut engine),
+        (1 << 30) | (1 << 27) | (1 << 26)
+    );
 }
