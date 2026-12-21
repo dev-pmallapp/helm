@@ -356,11 +356,11 @@ impl<T: TimingModel> HelmEngine<T> {
             .and_then(Aarch64Core::machine_mut)
         {
             let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
-            let vcpu = &mut board.vcpus[vcpu_idx];
-            let a64 = &mut vcpu.arch;
-            let fs = &mut vcpu.fs;
+            let vcpu = &board.vcpus[vcpu_idx];
+            let a64 = &vcpu.arch;
 
-            // Advance tick counter by retired instructions.
+            // Advance the board's counter by the retired instructions, scaled
+            // only while no vCPU has a live timer (#84).
             let tick_scale = {
                 let phys_live = (a64.cntp_ctl_el0 & 1 != 0) && (a64.cntp_ctl_el0 & 2 == 0);
                 let virt_live = (a64.cntv_ctl_el0 & 1 != 0) && (a64.cntv_ctl_el0 & 2 == 0);
@@ -368,25 +368,17 @@ impl<T: TimingModel> HelmEngine<T> {
                 if phys_live || virt_live || hyp_live {
                     1u64
                 } else {
-                    fs.tick_scale
+                    vcpu.fs.tick_scale
                 }
             };
-            fs.tick += block_retired.saturating_mul(tick_scale);
-            a64.cntvct_el0 = fs.tick;
+            Self::advance_shared_clock(board, vcpu_idx, block_retired.saturating_mul(tick_scale));
 
-            // Timer check: inject timer IRQs periodically.
+            // Timer check: inject the timers of every vCPU periodically.
             self.timer_countdown = self
                 .timer_countdown
                 .saturating_sub(block_retired.min(u64::from(u32::MAX)) as u32);
             if self.timer_countdown == 0 {
-                self.timer_countdown = crate::next_timer_countdown(a64, fs);
-                crate::platform::arm_virt::inject_timers_for_vcpu(
-                    a64,
-                    fs,
-                    board.gic.as_ref(),
-                    &mut board.sys_mem,
-                    vcpu_idx,
-                );
+                self.timer_countdown = Self::inject_all_timers(board);
             }
         }
 

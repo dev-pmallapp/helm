@@ -340,6 +340,9 @@ fn psci_cpu_on_powers_secondary_vcpu() {
         irq_lines: Vec::new(),
         gic: None,
         pci_msi: None,
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     };
 
     HelmEngine::<VirtualTiming>::handle_fs_psci_call(
@@ -401,6 +404,9 @@ fn psci_cpu_on_preserves_el2_for_secondary_vcpu() {
         irq_lines: Vec::new(),
         gic: None,
         pci_msi: None,
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     };
 
     HelmEngine::<VirtualTiming>::handle_fs_psci_call(
@@ -449,6 +455,9 @@ fn psci_system_off_exits_machine() {
         irq_lines: Vec::new(),
         gic: None,
         pci_msi: None,
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     };
 
     let err = HelmEngine::<VirtualTiming>::handle_fs_psci_call(
@@ -493,6 +502,9 @@ fn psci_system_reset_exits_machine() {
         irq_lines: Vec::new(),
         gic: None,
         pci_msi: None,
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     };
 
     let err = HelmEngine::<VirtualTiming>::handle_fs_psci_call(
@@ -554,6 +566,9 @@ fn fs_irq_polling_uses_selected_vcpu_irq_line() {
         ],
         gic: None,
         pci_msi: None,
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     };
 
     let mut engine = HelmEngine::new(
@@ -629,6 +644,9 @@ fn system_mode_accessors_follow_last_selected_vcpu() {
         ],
         gic: None,
         pci_msi: None,
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     };
 
     let mut engine = HelmEngine::new(
@@ -728,6 +746,9 @@ fn multi_vcpu_irq_and_state_path_combined() {
         irq_lines: vec![irq0.clone(), irq1.clone()],
         gic: None,
         pci_msi: None,
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     };
 
     let mut engine = HelmEngine::new(
@@ -4020,6 +4041,9 @@ fn wfi_idle_board(arch: Aarch64ArchState) -> HelmBoard {
         irq_lines: vec![Arc::new(AtomicBool::new(false))],
         gic: None,
         pci_msi: None,
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     }
 }
 
@@ -4083,6 +4107,7 @@ fn expired_timers_engine(insn: u32) -> HelmEngine<VirtualTiming> {
         .expect("system memory");
     engine.timer_countdown = crate::TIMER_CHECK_MAX;
     let board = fs_board(&mut engine);
+    board.clock = 1_000;
     let vcpu = &mut board.vcpus[0];
     vcpu.powered_on = true;
     vcpu.fs.tick = 1_000;
@@ -4179,6 +4204,7 @@ fn idle_gicv2_pair(last: usize) -> HelmEngine<VirtualTiming> {
         .expect("system memory");
     engine.timer_countdown = crate::TIMER_CHECK_MAX;
     let board = fs_board(&mut engine);
+    board.clock = 1_000;
     for vcpu in &mut board.vcpus {
         vcpu.powered_on = true;
         vcpu.fs.wfi_idle = true;

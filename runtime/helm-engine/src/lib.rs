@@ -135,6 +135,9 @@ fn build_single_vcpu_aarch64_system_board(
         irq_lines,
         gic,
         pci_msi,
+        clock: 0,
+        clock_rem: 0,
+        running: 1,
     }
 }
 
@@ -868,6 +871,7 @@ impl<T: TimingModel> HelmEngine<T> {
         // SGIs/IPIs are visible within one scheduling round (1 instruction
         // per vCPU) rather than waiting up to IRQ_POLL_INTERVAL instructions.
         // AtomicBool::load is cheap and SMP correctness requires prompt delivery.
+        let mut runnable = 0;
         for i in 0..machine.vcpus.len() {
             machine.vcpus[i].fs.irq_pending = machine
                 .irq_lines
@@ -878,7 +882,10 @@ impl<T: TimingModel> HelmEngine<T> {
             if machine.vcpus[i].fs.wfi_idle && Self::wfi_wake_pending(&machine.vcpus[i]) {
                 machine.vcpus[i].fs.wfi_idle = false;
             }
+            runnable += u64::from(machine.vcpus[i].powered_on && !machine.vcpus[i].fs.wfi_idle);
         }
+        // The shared counter moves at the pace of the vCPUs that can run (#84).
+        machine.running = runnable.max(1);
         let start = machine.next_vcpu % machine.vcpus.len();
         // First pass: skip CPUs that are powered off or idle in WFI
         // (no interrupt pending). This prevents idle secondaries from
@@ -955,7 +962,6 @@ impl<T: TimingModel> HelmEngine<T> {
                         -4
                     } else {
                         let target_mpidr;
-                        let caller_tick = machine.vcpus[vcpu_idx].fs.tick;
                         let psci_via_engine =
                             machine.has_quirk(QuirkKey::Board(BoardQuirk::PsciViaEngine));
                         {
@@ -986,11 +992,8 @@ impl<T: TimingModel> HelmEngine<T> {
                             target.arch.psci_via_engine = psci_via_engine;
                             target.powered_on = true;
                             target_mpidr = target.arch.mpidr_el1;
-                            // Sync tick counter so all CPUs share a consistent
-                            // time base. Without this, tick_scale > 1 causes
-                            // massive CNTVCT divergence between CPUs.
-                            target.fs.tick = caller_tick;
-                            target.arch.cntvct_el0 = caller_tick;
+                            // Its counter view is refreshed when it is scheduled;
+                            // all vCPUs share the board's counter (#84).
                         }
                         let online = Self::online_fs_cpus(machine);
                         sim_info!(
@@ -2504,6 +2507,69 @@ impl<T: TimingModel> HelmEngine<T> {
         }
         // This CPU was selected to run -- clear WFI idle state.
         machine.vcpus[vcpu_idx].fs.wfi_idle = false;
+        machine.refresh_view(vcpu_idx);
+    }
+
+    /// Whether every powered-on vCPU except `idx` is asleep in WFI with no
+    /// interrupt pending, so that nothing but a timer can make progress.
+    fn others_all_idle(machine: &HelmBoard, idx: usize) -> bool {
+        machine.vcpus.iter().enumerate().all(|(i, v)| {
+            i == idx
+                || !v.powered_on
+                || (v.fs.wfi_idle
+                    && !machine
+                        .irq_lines
+                        .get(i)
+                        .is_some_and(|l| l.load(std::sync::atomic::Ordering::Relaxed))
+                    && !helm_arch::aarch64::vgic::virtual_irq_pending(&v.arch))
+        })
+    }
+
+    /// Inject the timers of every powered-on vCPU, idle ones included, against
+    /// the shared counter. Returns the instructions until the nearest deadline.
+    fn inject_all_timers(machine: &mut HelmBoard) -> u32 {
+        let mut countdown = TIMER_CHECK_MAX;
+        for i in 0..machine.vcpus.len() {
+            if !machine.vcpus[i].powered_on {
+                continue;
+            }
+            machine.refresh_view(i);
+            let vcpu = &mut machine.vcpus[i];
+            arm_virt::inject_timers_for_vcpu(
+                &mut vcpu.arch,
+                &mut vcpu.fs,
+                machine.gic.as_ref(),
+                &mut machine.sys_mem,
+                i,
+            );
+            countdown = countdown.min(next_timer_countdown(&vcpu.arch, &vcpu.fs));
+        }
+        countdown
+    }
+
+    /// Nobody can run: move the counter to the earliest enabled deadline of any
+    /// vCPU and fire what is due. Returns the new counter for the timing model,
+    /// or `None` when no deadline lies ahead.
+    fn jump_to_next_deadline(machine: &mut HelmBoard, timer_countdown: &mut u32) -> Option<u64> {
+        let target = machine.next_deadline();
+        if let Some(target) = target {
+            machine.clock = target;
+            machine.clock_rem = 0;
+        }
+        *timer_countdown = (*timer_countdown).min(Self::inject_all_timers(machine));
+        target
+    }
+
+    /// Account the ticks one vCPU's step or block advanced its own view by.
+    /// Scaled time (`tick_scale` > 1) only holds while no vCPU has a live
+    /// timer; the others are scanned only when the scale is in use.
+    fn advance_shared_clock(machine: &mut HelmBoard, idx: usize, own_ticks: u64) {
+        let mut ticks = own_ticks;
+        if ticks > 1 && machine.vcpus[idx].fs.tick_scale != 1 && machine.live_timer_elsewhere(idx) {
+            ticks = 1;
+        }
+        machine.advance_clock(ticks);
+        machine.refresh_view(idx);
     }
 
     fn step_aarch64_system(&mut self) -> Result<(), HartException> {
@@ -2523,66 +2589,39 @@ impl<T: TimingModel> HelmEngine<T> {
         let vcpu_idx = match Self::pick_next_fs_vcpu(machine) {
             Some(idx) => idx,
             None => {
-                // All vCPUs are WFI-idle with no IRQs pending.
-                // Fast-forward all timers to fire any pending deadlines,
-                // then re-check if any CPU became schedulable.
-                for i in 0..machine.vcpus.len() {
-                    if !machine.vcpus[i].powered_on {
-                        continue;
+                // Every vCPU is WFI-idle with no IRQ pending: the only thing
+                // that can happen next is a timer. Move time to the earliest
+                // deadline of any vCPU, then re-check if any became runnable.
+                let target = Self::jump_to_next_deadline(machine, &mut self.timer_countdown);
+                match Self::pick_next_fs_vcpu(machine) {
+                    Some(idx) => {
+                        idle_fast_forward_to = target;
+                        idx
                     }
-                    let vcpu = &mut machine.vcpus[i];
-                    let mut nearest = u64::MAX;
-                    if vcpu.arch.cntp_ctl_el0 & 1 != 0 {
-                        nearest = nearest.min(vcpu.arch.cntp_cval_el0);
+                    None => {
+                        if let Some(target) = target {
+                            timing.advance_to(target);
+                        }
+                        return Err(HartException::WaitForInterrupt);
                     }
-                    if vcpu.arch.cntv_ctl_el0 & 1 != 0 {
-                        nearest = nearest.min(vcpu.arch.cntv_cval_el0);
-                    }
-                    if vcpu.arch.cnthp_ctl_el2 & 1 != 0 {
-                        nearest = nearest.min(vcpu.arch.cnthp_cval_el2);
-                    }
-                    if nearest != u64::MAX && nearest > vcpu.fs.tick {
-                        vcpu.fs.tick = nearest;
-                        vcpu.arch.cntvct_el0 = nearest;
-                        idle_fast_forward_to = Some(
-                            idle_fast_forward_to
-                                .map_or(nearest, |current: u64| current.max(nearest)),
-                        );
-                    }
-                    arm_virt::inject_timers_for_vcpu(
-                        &mut vcpu.arch,
-                        &mut vcpu.fs,
-                        machine.gic.as_ref(),
-                        &mut machine.sys_mem,
-                        i,
-                    );
                 }
-                // Re-try after timer injection may have set IRQ lines.
-                Self::pick_next_fs_vcpu(machine).ok_or(HartException::WaitForInterrupt)?
             }
         };
         Self::activate_fs_vcpu(machine, active_fs_vcpu, vcpu_idx);
+
+        // Physical timer (PPI 30, INTID 30) — level-triggered signal.
+        // Dynamic countdown: recomputed from the nearest deadline of any vCPU
+        // after each check. The idle vCPUs are checked too: they no longer
+        // move the counter themselves, so only this check wakes them (#84).
+        self.timer_countdown -= 1;
+        if self.timer_countdown == 0 {
+            self.timer_countdown = Self::inject_all_timers(machine);
+        }
         let (a64, fs_state) = {
             let vcpu = &mut machine.vcpus[vcpu_idx];
             (&mut vcpu.arch, &mut vcpu.fs)
         };
-
-        // Record PC before step so we can detect and log branches afterwards.
-        // pc_before is retained for future branch probe wiring (Phase 2).
-        let _pc_before = a64.pc;
-        // Physical timer (PPI 30, INTID 30) — level-triggered signal.
-        // Dynamic countdown: recomputed from next timer deadline after each check.
-        self.timer_countdown -= 1;
-        if self.timer_countdown == 0 {
-            self.timer_countdown = next_timer_countdown(a64, fs_state);
-            arm_virt::inject_timers_for_vcpu(
-                a64,
-                fs_state,
-                machine.gic.as_ref(),
-                &mut machine.sys_mem,
-                vcpu_idx,
-            );
-        }
+        let tick_before = fs_state.tick;
 
         // Sync irq_pending from the GIC IRQ line (level-triggered, not edge).
         // Polled every IRQ_POLL_INTERVAL instructions instead of every instruction to avoid
@@ -2616,6 +2655,15 @@ impl<T: TimingModel> HelmEngine<T> {
             },
             machine.pci_msi.as_ref(),
         );
+
+        // The step advanced this vCPU's own view; fold that into the board's
+        // counter and take the shared value back (#84).
+        let own_ticks = fs_state.tick.saturating_sub(tick_before);
+        Self::advance_shared_clock(machine, vcpu_idx, own_ticks);
+        let (a64, fs_state) = {
+            let vcpu = &mut machine.vcpus[vcpu_idx];
+            (&mut vcpu.arch, &mut vcpu.fs)
+        };
 
         // Timer interrupts are level-sensitive: a write that disables an
         // expired timer drops its interrupt at once. Left to the periodic check
@@ -2689,40 +2737,29 @@ impl<T: TimingModel> HelmEngine<T> {
         #[cfg(not(feature = "jit"))]
         let _ = icache_flush;
 
-        // WFI fast-forward: when the kernel executes WFI, fs.tick stops advancing
-        // (step returned early before tick += 1). Jump tick forward to the nearest
-        // armed timer deadline so the next timer-check interval fires immediately
-        // rather than waiting for real instruction-count progress to catch up.
-        // WFI fast-forward: advance the virtual tick to the nearest timer deadline
-        // so the next inject_timers() call fires immediately.
+        // WFI: mark this vCPU idle so pick_next_fs_vcpu skips it until an
+        // interrupt is pending. If it was the last one that could run, nothing
+        // can happen before the next timer deadline: move time there now so the
+        // wake-up does not wait for instructions that will never come. With
+        // other vCPUs running, time stays with them (#84).
         if matches!(result, Err(helm_core::HartException::WaitForInterrupt)) {
-            // Mark this vCPU as idle so pick_next_fs_vcpu skips it
-            // until an interrupt is pending.
-            fs_state.wfi_idle = true;
-
-            let mut nearest = u64::MAX;
-            if a64.cntp_ctl_el0 & 1 != 0 {
-                nearest = nearest.min(a64.cntp_cval_el0);
+            machine.vcpus[vcpu_idx].fs.wfi_idle = true;
+            if Self::others_all_idle(machine, vcpu_idx) {
+                if let Some(target) =
+                    Self::jump_to_next_deadline(machine, &mut self.timer_countdown)
+                {
+                    idle_fast_forward_to = Some(target);
+                }
+            } else {
+                let vcpu = &mut machine.vcpus[vcpu_idx];
+                arm_virt::inject_timers_for_vcpu(
+                    &mut vcpu.arch,
+                    &mut vcpu.fs,
+                    machine.gic.as_ref(),
+                    &mut machine.sys_mem,
+                    vcpu_idx,
+                );
             }
-            if a64.cntv_ctl_el0 & 1 != 0 {
-                nearest = nearest.min(a64.cntv_cval_el0);
-            }
-            if a64.cnthp_ctl_el2 & 1 != 0 {
-                nearest = nearest.min(a64.cnthp_cval_el2);
-            }
-            if nearest != u64::MAX && nearest > fs_state.tick {
-                fs_state.tick = nearest;
-                a64.cntvct_el0 = nearest;
-                idle_fast_forward_to =
-                    Some(idle_fast_forward_to.map_or(nearest, |current| current.max(nearest)));
-            }
-            arm_virt::inject_timers_for_vcpu(
-                a64,
-                fs_state,
-                machine.gic.as_ref(),
-                &mut machine.sys_mem,
-                vcpu_idx,
-            );
         }
         if let Some(target_tick) = idle_fast_forward_to {
             timing.advance_to(target_tick);
