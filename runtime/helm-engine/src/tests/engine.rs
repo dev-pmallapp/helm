@@ -3996,3 +3996,67 @@ fn jit_fs_matches_interpreter_on_the_guest_workload() {
         "guest RAM differs (index of the first differing 8 bytes)"
     );
 }
+
+/// One powered-on EL1 vCPU, idle in WFI, with no physical IRQ line asserted.
+fn wfi_idle_board(arch: Aarch64ArchState) -> HelmBoard {
+    let mut fs = FsState::new();
+    fs.wfi_idle = true;
+    HelmBoard {
+        sys_mem: Box::new(HelmAddressSpace::new(FlatMem::new(0, 0x1000))),
+        vcpus: vec![HelmVcpu {
+            arch,
+            fs,
+            powered_on: true,
+        }],
+        next_vcpu: 0,
+        devs: ArmVirtDevices {
+            gicd_idx: 0,
+            gicc_idx: 0,
+            uart_idx: 0,
+            fw_cfg_idx: 0,
+            rtc_idx: None,
+            secure_uart_idx: None,
+            smmu_idx: None,
+        },
+        quirks: QuirkSet::default(),
+        irq_lines: vec![Arc::new(AtomicBool::new(false))],
+        gic: None,
+        pci_msi: None,
+    }
+}
+
+/// #69: only a physical IRQ woke a vCPU idle in WFI, so a guest that its
+/// hypervisor signalled with a virtual IRQ stayed asleep. A pending interrupt
+/// ends WFI even when PSTATE.I masks it.
+#[test]
+fn idle_vcpu_with_a_masked_pending_virtual_irq_is_scheduled() {
+    let mut arch = Aarch64ArchState::new();
+    arch.current_el = 1;
+    arch.daif = 0x2; // PSTATE.I: masked
+    arch.hcr_el2 = 1 << 4; // IMO
+    arch.ich_hcr_el2 = 1; // EN
+    arch.ich_vmcr_el2 = (1 << 1) | (0xF0 << 24); // VENG1, VPMR
+    arch.ich_lr_el2[0] = (1 << 62) | (1 << 60) | (0xA0 << 48) | 27;
+    let mut machine = wfi_idle_board(arch);
+
+    assert_eq!(
+        HelmEngine::<VirtualTiming>::pick_next_fs_vcpu(&mut machine),
+        Some(0)
+    );
+    assert!(!machine.vcpus[0].fs.wfi_idle);
+}
+
+/// Neighbouring case: with nothing pending the idle vCPU stays asleep.
+#[test]
+fn idle_vcpu_with_nothing_pending_is_not_scheduled() {
+    let mut arch = Aarch64ArchState::new();
+    arch.current_el = 1;
+    arch.hcr_el2 = 1 << 4; // IMO
+    let mut machine = wfi_idle_board(arch);
+
+    assert_eq!(
+        HelmEngine::<VirtualTiming>::pick_next_fs_vcpu(&mut machine),
+        None
+    );
+    assert!(machine.vcpus[0].fs.wfi_idle);
+}

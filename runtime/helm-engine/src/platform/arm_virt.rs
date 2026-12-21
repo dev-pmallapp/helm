@@ -1579,6 +1579,31 @@ mod tests {
         assert_eq!(gic.lock().unwrap().dist.num_irqs, ARM_VIRT_GIC_IRQ_CAPACITY);
     }
 
+    // #69: the maintenance interrupt never reached the GIC, so a hypervisor
+    // waiting on an underflow or EOI count never ran.
+    #[test]
+    fn maintenance_condition_sets_and_clears_ppi_25_in_the_redistributor() {
+        const MAINTENANCE_BIT: u32 = 1 << 25;
+        let (_sys_mem, _devs, _irqs, gic) = build_arm_virt_gicv3(256, 1, Box::new(NullCharBackend));
+        let mut a64 = helm_arch::Aarch64ArchState::new();
+        let mut fs = FsState::new();
+
+        // ICH_HCR_EL2.{En, UIE} with no valid list register: underflow.
+        a64.ich_hcr_el2 = 0b11;
+        inject_timers_gicv3(&mut a64, &mut fs, &gic, 0);
+        assert_ne!(
+            gic.lock().unwrap().redists[0].sgi_ppi_pending & MAINTENANCE_BIT,
+            0
+        );
+
+        a64.ich_hcr_el2 = 0;
+        inject_timers_gicv3(&mut a64, &mut fs, &gic, 0);
+        assert_eq!(
+            gic.lock().unwrap().redists[0].sgi_ppi_pending & MAINTENANCE_BIT,
+            0
+        );
+    }
+
     #[test]
     fn build_arm_virt_gicv3_uses_qemu_irq_capacity() {
         let (_sys_mem, _devs, _irqs, gic) = build_arm_virt_gicv3(256, 2, Box::new(NullCharBackend));

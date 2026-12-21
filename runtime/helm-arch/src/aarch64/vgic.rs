@@ -223,6 +223,40 @@ pub fn ich_hcr_eoicount(a: &Aarch64ArchState) -> u8 {
     ((a.ich_hcr_el2 & ICH_HCR_EOICOUNT_MASK) >> ICH_HCR_EOICOUNT_SHIFT) as u8
 }
 
+// ---------------------------------------------------------------------------
+// Virtual CPU interface (ICV_*)
+// ---------------------------------------------------------------------------
+
+/// What a guest's access to an `ICC_*_EL1` register did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IcvAccess {
+    /// Not virtualised: use the physical CPU interface.
+    Physical,
+    /// EL2 takes the access (EC 0x18).
+    TrapToEl2,
+    /// Handled by the virtual CPU interface. A read returns `value`. When the
+    /// guest retired a hardware-backed interrupt, `deactivate` is the physical
+    /// INTID to deactivate.
+    Virtual { value: u64, deactivate: Option<u32> },
+}
+
+/// Whether a virtual IRQ is signalled to EL1 or EL0, whatever PSTATE.I says.
+#[inline]
+pub fn virtual_irq_pending(_a: &Aarch64ArchState) -> bool {
+    false
+}
+
+/// Whether a virtual IRQ is to be taken now: pending and not masked by PSTATE.I.
+#[inline]
+pub fn virtual_irq_taken(a: &Aarch64ArchState) -> bool {
+    virtual_irq_pending(a) && a.daif & 0x2 == 0
+}
+
+/// Route a guest's `ICC_*_EL1` access.
+pub fn icv_access(_a: &mut Aarch64ArchState, _encoded: u32, _write: Option<u64>) -> IcvAccess {
+    IcvAccess::Physical
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +461,128 @@ mod tests {
         // The arm-virt board fixes the EL2 maintenance interrupt at PPI25.
         // Pin the constant so future board-side wiring stays in sync.
         assert_eq!(MAINTENANCE_IRQ_PPI, 25);
+    }
+
+    const ICH_HCR_EN: u64 = 1 << 0;
+    const HCR_IMO: u64 = 1 << 4;
+    const HCR_VI: u64 = 1 << 7;
+    const HCR_TGE: u64 = 1 << 27;
+
+    const fn enc(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
+        (op0 << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2
+    }
+
+    const ICC_RPR_EL1: u32 = enc(3, 0, 12, 11, 3);
+    const ICC_SGI1R_EL1: u32 = enc(3, 0, 12, 11, 5);
+    const ICC_IAR1_EL1: u32 = enc(3, 0, 12, 12, 0);
+    const ICC_EOIR1_EL1: u32 = enc(3, 0, 12, 12, 1);
+
+    /// EL1 guest under a hypervisor: IMO, interface and Group 1 on, PMR open.
+    fn guest_with_lr0(lr0: u64) -> Aarch64ArchState {
+        let mut a = Aarch64ArchState::new();
+        a.current_el = 1;
+        a.daif = 0;
+        a.hcr_el2 = HCR_IMO;
+        a.ich_hcr_el2 = ICH_HCR_EN;
+        a.ich_vmcr_el2 = ICH_VMCR_VENG1 | (0xF0 << 24);
+        a.ich_lr_el2[0] = lr0;
+        a
+    }
+
+    // Pending, Group 1, priority 0xA0, HW with pINTID 27, vINTID 27.
+    const LR_HW_27: u64 =
+        (LR_STATE_PENDING << 62) | (1 << 61) | (1 << 60) | (0xA0 << 48) | (27 << 32) | 27;
+
+    // #69: list registers were stored but never signalled, so a guest waiting
+    // for its timer slept forever.
+    #[test]
+    fn pending_list_register_raises_a_virtual_irq_at_el1() {
+        let mut a = guest_with_lr0(LR_HW_27);
+        assert!(virtual_irq_taken(&a));
+        a.daif = 0x2;
+        assert!(!virtual_irq_taken(&a), "masked by PSTATE.I");
+        a.daif = 0;
+        a.current_el = 2;
+        assert!(!virtual_irq_taken(&a), "never taken at EL2");
+        assert!(!virtual_irq_pending(&a), "never signalled at EL2");
+        a.current_el = 1;
+        a.ich_vmcr_el2 = ICH_VMCR_VENG1 | (0xA0 << 24);
+        assert!(!virtual_irq_taken(&a), "priority not above VPMR");
+    }
+
+    // #69: PSTATE.I masks a virtual IRQ at EL0 as well as at EL1.
+    #[test]
+    fn virtual_irq_is_masked_by_pstate_i_at_el0() {
+        let mut a = guest_with_lr0(LR_HW_27);
+        a.current_el = 0;
+        assert!(virtual_irq_taken(&a));
+        a.daif = 0x2;
+        assert!(!virtual_irq_taken(&a));
+    }
+
+    // #69: a masked virtual IRQ is still pending: it must end a WFI.
+    #[test]
+    fn virtual_irq_pending_ignores_pstate_i() {
+        for el in [0, 1] {
+            let mut a = guest_with_lr0(LR_HW_27);
+            a.current_el = el;
+            a.daif = 0x2;
+            assert!(virtual_irq_pending(&a), "EL{el}");
+            assert!(!virtual_irq_taken(&a), "EL{el}");
+        }
+    }
+
+    // #69: HCR_EL2.VI raises a virtual IRQ with no list register at all, and
+    // only for a guest, not under TGE.
+    #[test]
+    fn hcr_vi_alone_raises_a_virtual_irq() {
+        let mut a = guest_with_lr0(0);
+        a.hcr_el2 = HCR_IMO | HCR_VI;
+        assert!(virtual_irq_pending(&a));
+        assert!(virtual_irq_taken(&a));
+        a.hcr_el2 = HCR_VI;
+        assert!(!virtual_irq_pending(&a), "VI is ignored without IMO");
+        a.hcr_el2 = HCR_IMO | HCR_TGE | HCR_VI;
+        assert!(!virtual_irq_pending(&a), "VI is ignored under TGE");
+    }
+
+    #[test]
+    fn guest_acknowledge_and_eoi_retire_the_list_register() {
+        let mut a = guest_with_lr0(LR_HW_27);
+        let read = |value| IcvAccess::Virtual {
+            value,
+            deactivate: None,
+        };
+        assert_eq!(icv_access(&mut a, ICC_IAR1_EL1, None), read(27));
+        assert_eq!(lr_state(a.ich_lr_el2[0]), LR_STATE_ACTIVE);
+        assert_eq!(icv_access(&mut a, ICC_RPR_EL1, None), read(0xA0));
+        assert!(!virtual_irq_taken(&a));
+        assert_eq!(icv_access(&mut a, ICC_IAR1_EL1, None), read(1023));
+        assert_eq!(
+            icv_access(&mut a, ICC_EOIR1_EL1, Some(27)),
+            IcvAccess::Virtual {
+                value: 0,
+                deactivate: Some(27)
+            }
+        );
+        assert_eq!(lr_state(a.ich_lr_el2[0]), LR_STATE_INVALID);
+        assert_eq!(icv_access(&mut a, ICC_RPR_EL1, None), read(0xFF));
+    }
+
+    // #69: a guest's SGI went out through the physical GIC.
+    #[test]
+    fn guest_sgi_traps_to_el2_only_under_imo() {
+        let mut a = guest_with_lr0(0);
+        assert_eq!(
+            icv_access(&mut a, ICC_SGI1R_EL1, Some(1)),
+            IcvAccess::TrapToEl2
+        );
+        a.hcr_el2 = 0;
+        assert_eq!(
+            icv_access(&mut a, ICC_SGI1R_EL1, Some(1)),
+            IcvAccess::Physical
+        );
+        assert_eq!(icv_access(&mut a, ICC_IAR1_EL1, None), IcvAccess::Physical);
     }
 }
 /// Architectural ID of the GICv3 EL2 maintenance interrupt PPI on

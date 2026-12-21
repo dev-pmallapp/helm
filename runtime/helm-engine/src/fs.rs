@@ -2085,6 +2085,109 @@ mod tests {
         assert_ne!(a64.pc, 0x1000 + 0x280);
     }
 
+    /// An EL1 guest under a hypervisor with one pending Group 1 list register.
+    fn guest_with_pending_virtual_irq(a64: &mut Aarch64ArchState) {
+        a64.current_el = 1;
+        a64.hcr_el2 = 1 << 4; // IMO
+        a64.ich_hcr_el2 = 1; // EN
+        a64.ich_vmcr_el2 = (1 << 1) | (0xF0 << 24); // VENG1, VPMR
+        a64.ich_lr_el2[0] = (1 << 62) | (1 << 60) | (0xA0 << 48) | 27;
+        a64.vbar_el1 = 0x1000;
+        a64.vbar_el2 = 0x3000;
+        a64.pc = 0x2000;
+    }
+
+    // #69: a pending list register never raised an IRQ, so a guest waiting for
+    // its timer slept forever.
+    #[test]
+    fn pending_list_register_enters_el1_at_the_irq_vector() {
+        let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
+        guest_with_pending_virtual_irq(&mut a64);
+        a64.daif = 0;
+
+        let result = step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins);
+        assert!(result.is_ok());
+        assert_eq!(a64.current_el, 1);
+        assert_eq!(a64.pc, 0x1000 + 0x280);
+        assert_eq!(a64.elr_el1, 0x2000);
+    }
+
+    // Neighbouring case: PSTATE.I holds the virtual IRQ back.
+    #[test]
+    fn masked_list_register_does_not_enter_the_irq_vector() {
+        let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
+        guest_with_pending_virtual_irq(&mut a64);
+        a64.daif = 0x2;
+        sys_mem
+            .ram
+            .load_bytes(0x2000, &0xd503_201fu32.to_le_bytes()); // NOP
+
+        let result = step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins);
+        assert!(result.is_ok());
+        assert_eq!(a64.pc, 0x2004);
+    }
+
+    // #69: a guest's ICC_SGI1R_EL1 write went to the physical GIC. Under IMO it
+    // traps to EL2, which emulates the SGI for the guest's other vCPUs.
+    #[test]
+    fn guest_sgi_write_traps_to_el2_at_the_msr() {
+        let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
+        a64.current_el = 1;
+        a64.hcr_el2 = 1 << 4; // IMO
+        a64.vbar_el2 = 0x3000;
+        a64.pc = 0x2000;
+        a64.x[0] = 0x1_0001;
+        sys_mem
+            .ram
+            .load_bytes(0x2000, &0xd518_cba0u32.to_le_bytes()); // MSR ICC_SGI1R_EL1, X0
+
+        let result = step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins);
+        assert!(result.is_ok());
+        assert_eq!(a64.current_el, 2);
+        assert_eq!(a64.pc, 0x3000 + 0x400);
+        assert_eq!(a64.elr_el2, 0x2000);
+        // EC 0x18, IL, Op0 = 3, Op2 = 5, Op1 = 0, CRn = 12, Rt = 0, CRm = 11, write.
+        assert_eq!(a64.esr_el2, 0x623A_3016);
+    }
+
+    // #69: WFI ignored HCR_EL2.TWI, so a guest's idle loop stalled its vCPU
+    // instead of letting the hypervisor schedule another.
+    #[test]
+    fn wfi_under_twi_traps_to_el2_at_the_wfi() {
+        let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
+        a64.current_el = 1;
+        a64.hcr_el2 = 1 << 13; // TWI
+        a64.vbar_el2 = 0x3000;
+        a64.pc = 0x2000;
+        sys_mem
+            .ram
+            .load_bytes(0x2000, &0xd503_207fu32.to_le_bytes()); // WFI
+
+        let result = step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins);
+        assert!(result.is_ok());
+        assert_eq!(a64.current_el, 2);
+        assert_eq!(a64.elr_el2, 0x2000);
+        assert_eq!(a64.esr_el2 >> 26, 0x01);
+        // EC 0x01, IL, CV, COND = 0b1110 (always), TI = 0 (WFI).
+        assert_eq!(a64.esr_el2, 0x07E0_0000);
+    }
+
+    // Neighbouring case: without TWI a WFI still idles the vCPU.
+    #[test]
+    fn wfi_without_twi_still_waits_for_an_interrupt() {
+        let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
+        a64.current_el = 1;
+        a64.vbar_el2 = 0x3000;
+        a64.pc = 0x2000;
+        sys_mem
+            .ram
+            .load_bytes(0x2000, &0xd503_207fu32.to_le_bytes()); // WFI
+
+        let result = step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins);
+        assert!(matches!(result, Err(HartException::WaitForInterrupt)));
+        assert_eq!(a64.current_el, 1);
+    }
+
     #[test]
     fn on_exception_callback_fires_for_irq_entry() {
         use helm_plugin::runtime::{ExceptionCause as PCause, ExceptionInfo};
