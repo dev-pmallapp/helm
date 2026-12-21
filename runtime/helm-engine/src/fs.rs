@@ -1071,8 +1071,7 @@ pub fn step_aarch64_fs<T: TimingModel>(
     pci_msi: Option<&MessageInterruptEmitter>,
 ) -> Result<(), HartException> {
     // 1. Check for pending IRQ: deliver if unmasked
-    if fs.irq_pending && (a64.daif & 0x2) == 0 {
-        // DAIF bit 1 = I (IRQ mask). 0 = unmasked.
+    if fs.irq_pending && !exception::physical_irq_masked(a64) {
         let target_el = exception::route_physical_irq(a64);
         let vector_offset = exception::irq_vector_offset(a64, target_el);
         exception::irq_entry_with_offset(a64, target_el, vector_offset);
@@ -2060,6 +2059,41 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(a64.pc, 0x1000 + 0x280);
         assert!(!fs.irq_pending);
+    }
+
+    // #68: step_aarch64_fs tested only PSTATE.I, so a guest that masked its IRQs
+    // never took the hypervisor's physical IRQ.
+    #[test]
+    fn guest_with_irqs_masked_still_takes_the_hypervisors_irq_at_el2() {
+        let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
+        a64.current_el = 1;
+        a64.hcr_el2 = 1 << 4; // IMO
+        a64.vbar_el1 = 0x1000;
+        a64.vbar_el2 = 0x3000;
+        a64.pc = 0x2000;
+        a64.daif = 0x2;
+        fs.irq_pending = true;
+
+        let result = step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins);
+        assert!(result.is_ok());
+        assert_eq!(a64.current_el, 2);
+        assert_eq!(a64.pc, 0x3000 + 0x480);
+        assert!(!fs.irq_pending);
+    }
+
+    // Neighbouring case: an IRQ that targets EL1 stays held back by PSTATE.I.
+    #[test]
+    fn guest_irq_for_el1_stays_masked_by_pstate_i() {
+        let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
+        a64.current_el = 1;
+        a64.vbar_el1 = 0x1000;
+        a64.pc = 0x2000;
+        a64.daif = 0x2;
+        fs.irq_pending = true;
+
+        let _ = step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins);
+        assert!(fs.irq_pending);
+        assert_ne!(a64.pc, 0x1000 + 0x280);
     }
 
     #[test]
