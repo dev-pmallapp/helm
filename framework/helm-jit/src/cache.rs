@@ -730,6 +730,43 @@ mod tests {
         assert_eq!(regs[crate::regs::REG_PC], 0x1014);
     }
 
+    /// Issue #77: every block has its own mapping, and guest RAM can lie
+    /// between two of them, so a target may be more than 2 GiB from the exit.
+    /// The `jmp rel32` offset used to be truncated to 32 bits, and the guest
+    /// jumped 4 GiB away from the target. Such an exit must stay unlinked and
+    /// return to the dispatcher. (The neighbouring case, a target in reach, is
+    /// `conditional_taken_patch_site_links_to_compiled_target`.)
+    #[test]
+    #[allow(unsafe_code)]
+    fn exit_to_a_block_beyond_jmp_reach_returns_to_the_dispatcher() {
+        for distance in [3i64 << 30, -(3i64 << 30)] {
+            let source_insns = [make_cbnz(0x1000, 0, 0x10), make_add_imm(0x1004, 1, 1, 1)];
+            let target_insns = [make_add_imm(0x1010, 2, 2, 1)];
+            let source = compile_dynasm_block(0x1000, &source_insns).unwrap();
+            let mut target = compile_dynasm_block(0x1010, &target_insns).unwrap();
+            // Only the address matters: the entry is never called.
+            let far = (source.entry as usize as i64 + distance) as usize;
+            target.entry = unsafe { std::mem::transmute::<usize, JitBlockFn>(far) };
+
+            let mut cache = JitCache::new();
+            cache.insert(source);
+            cache.insert(target);
+            cache.link_waiters(0x1010);
+
+            let source = cache.lookup(0x1000).unwrap();
+            assert!(
+                source.patch_sites.iter().all(|site| !site.linked),
+                "an exit {distance} bytes from its target must not be linked"
+            );
+
+            let mut regs = [0u64; crate::regs::REG_COUNT];
+            regs[0] = 1;
+            let exit = unsafe { (source.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
+            assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK);
+            assert_eq!(regs[crate::regs::REG_PC], 0x1010);
+        }
+    }
+
     #[test]
     fn unlink_block_restores_conditional_taken_exit() {
         let source_insns = [make_cbnz(0x1000, 0, 0x10), make_add_imm(0x1004, 1, 1, 1)];

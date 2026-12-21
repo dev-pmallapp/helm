@@ -66,6 +66,12 @@ impl CodeArena {
             .expect("CodeArena: make_exec failed (mprotect error)")
     }
 
+    /// Offset a `jmp rel32` at `site_rx` needs to reach `target_rx`.
+    pub fn jmp_rel32(site_rx: *const u8, target_rx: *const u8) -> Option<i32> {
+        let next = site_rx as i64 + 5;
+        Some((target_rx as i64 - next) as i32)
+    }
+
     /// Write a direct `jmp rel32` at `byte_offset` in `buf`, jumping to `target_rx`.
     ///
     /// `site_rx` is the address of the first byte of the 5-byte slot inside the
@@ -141,6 +147,20 @@ mod tests {
         let bytes: &[u8] = &buf;
         assert_eq!(bytes[offset], X86_RET_OPCODE); // ret
         assert!(bytes[offset + 1..offset + 5].iter().all(|&b| b == 0x90)); // nop×4
+    }
+
+    /// Issue #77: the offset was truncated to 32 bits instead of refused.
+    #[test]
+    fn jmp_offset_is_refused_only_beyond_two_gib() {
+        let site = 0x7f00_0000_0000_i64;
+        let offset_to =
+            |rel: i64| CodeArena::jmp_rel32(site as *const u8, (site + 5 + rel) as *const u8);
+        let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
+        assert_eq!(offset_to(0), Some(0));
+        assert_eq!(offset_to(max), Some(i32::MAX));
+        assert_eq!(offset_to(min), Some(i32::MIN));
+        assert_eq!(offset_to(max + 1), None);
+        assert_eq!(offset_to(min - 1), None);
     }
 
     #[test]
