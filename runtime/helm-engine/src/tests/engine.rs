@@ -4529,3 +4529,39 @@ fn all_idle_time_jumps_when_the_overdue_timer_cannot_be_delivered() {
     engine.run(1);
     assert_eq!(vcpu_counter(&mut engine, 0), 50_000);
 }
+
+/// #84: scaled time is off while any vCPU has a live timer, and then each
+/// instruction is one tick. A compiled block retires several at once; counting
+/// it as a single tick made the other vCPU's timer fire late by the block size.
+#[test]
+fn scaled_time_counts_every_instruction_while_another_vcpu_has_a_live_timer() {
+    for jit in smp_modes() {
+        let mut engine = smp_engine(&[&[ADD_X0_X0_1, B_BACK_ONE], &[WFI, B_BACK_ONE]]);
+        for vcpu in &mut fs_board(&mut engine).vcpus {
+            vcpu.fs.tick_scale = 100;
+        }
+        fs_board(&mut engine).vcpus[1].fs.wfi_idle = true;
+        arm_virtual_timer(&mut engine, 1, 1_000_000);
+        smp_run(&mut engine, jit, 1_000);
+        let counter = vcpu_counter(&mut engine, 0);
+        assert!((990..=1_010).contains(&counter), "jit {jit}: {counter}");
+    }
+}
+
+/// Neighbouring case: with no live timer anywhere, scaled time still applies.
+#[test]
+fn scaled_time_applies_while_no_vcpu_has_a_live_timer() {
+    for jit in smp_modes() {
+        let mut engine = smp_engine(&[&[ADD_X0_X0_1, B_BACK_ONE], &[WFI, B_BACK_ONE]]);
+        for vcpu in &mut fs_board(&mut engine).vcpus {
+            vcpu.fs.tick_scale = 100;
+        }
+        fs_board(&mut engine).vcpus[1].fs.wfi_idle = true;
+        smp_run(&mut engine, jit, 1_000);
+        let counter = vcpu_counter(&mut engine, 0);
+        assert!(
+            (99_000..=101_000).contains(&counter),
+            "jit {jit}: {counter}"
+        );
+    }
+}
