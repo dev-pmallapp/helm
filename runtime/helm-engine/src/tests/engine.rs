@@ -4155,3 +4155,79 @@ fn enabling_an_expired_timer_raises_its_interrupt_before_the_next_instruction() 
         (1 << 30) | (1 << 27) | (1 << 26)
     );
 }
+
+/// Two EL1 vCPUs on a GICv2 board, both idle in WFI with no interrupt pending.
+/// The GIC's active CPU is `last`, the vCPU that ran last.
+fn idle_gicv2_pair(last: usize) -> HelmEngine<VirtualTiming> {
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::System,
+        VirtualTiming::new(1.0),
+        0x4000_0000,
+        2 * 1024 * 1024,
+    );
+    engine
+        .install_arm_virt_board(
+            2,
+            2,
+            crate::platform::arm_virt::ArmVirtGicVersion::V2,
+            Box::new(helm_devices::NullCharBackend),
+        )
+        .expect("install board");
+    engine
+        .with_system_memory_mut(|sys| fs_load_words(sys, 0x1000, &[0xD503_201F, 0xD503_201F]))
+        .expect("system memory");
+    engine.timer_countdown = crate::TIMER_CHECK_MAX;
+    let board = fs_board(&mut engine);
+    for vcpu in &mut board.vcpus {
+        vcpu.powered_on = true;
+        vcpu.fs.wfi_idle = true;
+        vcpu.fs.tick = 1_000;
+        vcpu.arch.cntvct_el0 = 1_000;
+        vcpu.arch.current_el = 1;
+        vcpu.arch.pc = 0x1000;
+    }
+    let Some(HelmGic::V2(gic)) = &board.gic else {
+        panic!("the board must have a GICv2");
+    };
+    gic.lock().unwrap().set_active_cpu(last);
+    engine
+}
+
+/// The virtual timer PPI (27) pending on `cpu`, and nothing else of the timers.
+fn gicv2_pending_timer_ppis(engine: &mut HelmEngine<VirtualTiming>, cpu: usize) -> u32 {
+    let Some(HelmGic::V2(gic)) = &fs_board(engine).gic else {
+        panic!("the board must have a GICv2");
+    };
+    let pending = gic.lock().unwrap().private_pending_for_cpu(cpu);
+    pending & ((1 << 26) | (1 << 27) | (1 << 30))
+}
+
+/// #83: with every vCPU idle the engine injected each vCPU's timers through
+/// the GICD pending registers, which are banked by the GIC's active CPU. That
+/// was whichever vCPU ran last, so the expired timer's PPI went to (or was
+/// cleared on) the wrong CPU and the vCPU that owned it stayed asleep. The
+/// mirrored case checks that the fix does not favour one CPU.
+#[test]
+fn idle_gicv2_vcpu_timer_interrupt_goes_to_its_own_cpu() {
+    for (armed, last) in [(1, 0), (0, 1)] {
+        let other = 1 - armed;
+        let mut engine = idle_gicv2_pair(last);
+        {
+            let vcpu = &mut fs_board(&mut engine).vcpus[armed];
+            vcpu.arch.cntv_ctl_el0 = 1;
+            vcpu.arch.cntv_cval_el0 = 500;
+        }
+        assert_eq!(engine.run(1), crate::StopReason::Quantum);
+        assert_eq!(
+            gicv2_pending_timer_ppis(&mut engine, armed),
+            1 << 27,
+            "armed {armed}, last {last}"
+        );
+        assert_eq!(
+            gicv2_pending_timer_ppis(&mut engine, other),
+            0,
+            "armed {armed}, last {last}"
+        );
+    }
+}
