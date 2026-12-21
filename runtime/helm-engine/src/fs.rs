@@ -11,6 +11,7 @@ use helm_arch::aarch64::exception::{self, *};
 use helm_arch::aarch64::insn::Opcode;
 use helm_arch::aarch64::mmu::MmuFault;
 use helm_arch::aarch64::mmu::{self, MmuAccess, MmuConfig, Tlb, TlbStats};
+use helm_arch::aarch64::vgic::{self, IcvAccess};
 use helm_arch::aarch64_execute;
 use helm_core::{AccessType, HartException, MemFault, MemInterface};
 use helm_devices::MessageInterruptEmitter;
@@ -1079,6 +1080,12 @@ pub fn step_aarch64_fs<T: TimingModel>(
         drain_pending_exception_event(a64, plugins, vcpu_idx);
         return Ok(());
     }
+    if vgic::virtual_irq_taken(a64) {
+        let vector_offset = exception::irq_vector_offset(a64, 1);
+        exception::irq_entry_with_offset(a64, 1, vector_offset);
+        drain_pending_exception_event(a64, plugins, vcpu_idx);
+        return Ok(());
+    }
 
     let pc = a64.pc;
 
@@ -1557,12 +1564,57 @@ pub fn step_aarch64_fs<T: TimingModel>(
     Ok(())
 }
 
+/// ESR for a trapped MSR/MRS (EC 0x18).
+fn sysreg_trap_syndrome(insn: &helm_arch::aarch64::insn::Instruction) -> u32 {
+    let encoded = insn.imm as u32;
+    let op0 = (encoded >> 14) & 0x3;
+    let op1 = (encoded >> 11) & 0x7;
+    let crn = (encoded >> 7) & 0xF;
+    let crm = (encoded >> 3) & 0xF;
+    let op2 = encoded & 0x7;
+    let rt = insn.raw & 0x1F;
+    let read = u32::from(insn.opcode == Opcode::Mrs);
+    (0x18 << 26)
+        | (1 << 25)
+        | (op0 << 20)
+        | (op2 << 17)
+        | (op1 << 14)
+        | (crn << 10)
+        | (rt << 5)
+        | (crm << 1)
+        | read
+}
+
 fn try_exec_gicv3_sysreg(
     insn: &helm_arch::aarch64::insn::Instruction,
     a64: &mut Aarch64ArchState,
     vcpu_idx: usize,
     gicv3: Option<&Arc<Mutex<GicV3SharedState>>>,
 ) -> Option<bool> {
+    if a64.current_el == 1
+        && matches!(insn.opcode, Opcode::Mrs | Opcode::Msr)
+        && helm_hw_intc::gicv3::sysregs::is_icc_reg(insn.imm as u32)
+    {
+        let encoded = insn.imm as u32;
+        let is_read = insn.opcode == Opcode::Mrs;
+        let write = (!is_read).then(|| a64.read_x(insn.rd));
+        match vgic::icv_access(a64, encoded, write) {
+            IcvAccess::Physical => {}
+            IcvAccess::TrapToEl2 => {
+                exception::exception_entry(a64, 2, sysreg_trap_syndrome(insn), 0);
+                return Some(true);
+            }
+            IcvAccess::Virtual { value, deactivate } => {
+                if is_read {
+                    a64.write_x(insn.rd, value);
+                }
+                if let Some(intid) = deactivate {
+                    gicv3?.lock().unwrap().cpu_deactivate(vcpu_idx, intid);
+                }
+                return Some(false);
+            }
+        }
+    }
     match insn.opcode {
         Opcode::Mrs => {
             let shared = gicv3?;

@@ -10,6 +10,7 @@ use helm_diag::{sim_stub, sim_warn};
 use helm_probe::{probe, BranchEvent, BranchKind, CpuProbes};
 
 const HCR_HCD: u64 = 1 << 29;
+const HCR_TWI: u64 = 1 << 13;
 const HCR_TSC: u64 = 1 << 19;
 const HCR_TGE: u64 = 1 << 27;
 const SCR_SMD: u64 = 1 << 7; // SCR_EL3.SMD (bit[7]): disable SMC at EL1/EL2
@@ -164,6 +165,13 @@ pub fn exec_branch(
             if (a.scr_el3 & SCR_TWI) != 0 && a.current_el < 3 && a.vbar_el3 != 0 {
                 // EC = 0x01 (WFx trap), ISS bit[0] = 0 → WFI
                 exception::exception_entry(a, 3, EC_WFX_TRAP | (1 << 25) | 0, 0);
+                return Ok(true);
+            }
+            // HCR_EL2.TWI (bit[13]): trap WFI at EL1/EL0 to EL2.
+            if (a.hcr_el2 & HCR_TWI) != 0 && a.current_el < 2 && a.vbar_el2 != 0 {
+                // CV=1, COND=0b1110 (always), TI=0 (WFI)
+                let iss = (1 << 24) | (0b1110 << 20);
+                exception::exception_entry(a, 2, EC_WFX_TRAP | (1 << 25) | iss, 0);
                 return Ok(true);
             }
             if a.current_el >= 1 {

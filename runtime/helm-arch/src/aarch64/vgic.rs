@@ -227,6 +227,35 @@ pub fn ich_hcr_eoicount(a: &Aarch64ArchState) -> u8 {
 // Virtual CPU interface (ICV_*)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
+const ICH_HCR_EN: u64 = 1 << 0;
+const ICH_VMCR_VEOIM: u64 = 1 << 9;
+const HCR_FMO: u64 = 1 << 3;
+const HCR_IMO: u64 = 1 << 4;
+const HCR_VI: u64 = 1 << 7;
+const HCR_TGE: u64 = 1 << 27;
+const SPURIOUS_INTID: u64 = 1023;
+/// Priority of an idle virtual CPU interface (`ICV_RPR_EL1`).
+const IDLE_PRIORITY: u8 = 0xFF;
+
+const fn enc(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
+    (op0 << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2
+}
+
+const ICC_PMR_EL1: u32 = enc(3, 0, 4, 6, 0);
+const ICC_DIR_EL1: u32 = enc(3, 0, 12, 11, 1);
+const ICC_RPR_EL1: u32 = enc(3, 0, 12, 11, 3);
+const ICC_SGI1R_EL1: u32 = enc(3, 0, 12, 11, 5);
+const ICC_ASGI1R_EL1: u32 = enc(3, 0, 12, 11, 6);
+const ICC_SGI0R_EL1: u32 = enc(3, 0, 12, 11, 7);
+const ICC_IAR1_EL1: u32 = enc(3, 0, 12, 12, 0);
+const ICC_EOIR1_EL1: u32 = enc(3, 0, 12, 12, 1);
+const ICC_HPPIR1_EL1: u32 = enc(3, 0, 12, 12, 2);
+const ICC_BPR1_EL1: u32 = enc(3, 0, 12, 12, 3);
+const ICC_CTLR_EL1: u32 = enc(3, 0, 12, 12, 4);
+const ICC_IGRPEN1_EL1: u32 = enc(3, 0, 12, 12, 7);
+const ICC_AP1R0_EL1: u32 = enc(3, 0, 12, 9, 0);
+
 /// What a guest's access to an `ICC_*_EL1` register did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IcvAccess {
@@ -240,21 +269,136 @@ pub enum IcvAccess {
     Virtual { value: u64, deactivate: Option<u32> },
 }
 
-/// Whether a virtual IRQ is signalled to EL1 or EL0, whatever PSTATE.I says.
-#[inline]
-pub fn virtual_irq_pending(_a: &Aarch64ArchState) -> bool {
-    false
+fn lr_with_state(lr: u64, state: u64) -> u64 {
+    (lr & !(0b11 << 62)) | (state << 62)
 }
 
-/// Whether a virtual IRQ is to be taken now: pending and not masked by PSTATE.I.
+/// `ICV_RPR_EL1`: the group priority of the highest active virtual interrupt.
+fn virtual_running_priority(a: &Aarch64ArchState) -> u8 {
+    let active = a.ich_ap0r_el2[0] | a.ich_ap1r_el2[0];
+    if active == 0 {
+        IDLE_PRIORITY
+    } else {
+        (active.trailing_zeros() as u8) << 3
+    }
+}
+
+/// The list register whose Group 1 interrupt the virtual CPU interface signals
+/// now: pending, enabled, above `VPMR` and above the running priority.
+fn signalled_virtual_irq(a: &Aarch64ArchState) -> Option<usize> {
+    let (index, _) = next_pending_virtual_irq(a)?;
+    let lr = a.ich_lr_el2[index];
+    ((lr >> 60) & 1 != 0 && lr_priority(lr) & !0x7 < virtual_running_priority(a)).then_some(index)
+}
+
+/// Whether a virtual IRQ is signalled to EL1 or EL0 now, whatever PSTATE.I says.
+///
+/// A pending interrupt ends a WFI even when PSTATE.I masks it, so the scheduler
+/// asks this and not [`virtual_irq_taken`].
+#[inline]
+pub fn virtual_irq_pending(a: &Aarch64ArchState) -> bool {
+    if a.hcr_el2 & (HCR_IMO | HCR_TGE) != HCR_IMO || a.current_el > 1 {
+        return false;
+    }
+    a.hcr_el2 & HCR_VI != 0 || signalled_virtual_irq(a).is_some()
+}
+
+/// Whether a virtual IRQ is to be taken now: pending and not masked by
+/// PSTATE.I, at EL0 as at EL1.
 #[inline]
 pub fn virtual_irq_taken(a: &Aarch64ArchState) -> bool {
     virtual_irq_pending(a) && a.daif & 0x2 == 0
 }
 
-/// Route a guest's `ICC_*_EL1` access.
-pub fn icv_access(_a: &mut Aarch64ArchState, _encoded: u32, _write: Option<u64>) -> IcvAccess {
-    IcvAccess::Physical
+/// Deactivate `intid` in the list registers; returns the physical INTID when
+/// the entry is hardware-backed.
+fn virtual_deactivate(a: &mut Aarch64ArchState, intid: u32) -> Option<u32> {
+    for lr in &mut a.ich_lr_el2 {
+        let state = lr_state(*lr);
+        if lr_vintid(*lr) == intid && matches!(state, LR_STATE_ACTIVE | LR_STATE_PEND_ACTIVE) {
+            let next = if state == LR_STATE_ACTIVE {
+                LR_STATE_INVALID
+            } else {
+                LR_STATE_PENDING
+            };
+            *lr = lr_with_state(*lr, next);
+            return lr_hw(*lr).then_some(((*lr >> 32) & 0x3FF) as u32);
+        }
+    }
+    // No matching list register: count it for the hypervisor.
+    let count = (a.ich_hcr_el2 & ICH_HCR_EOICOUNT_MASK) >> ICH_HCR_EOICOUNT_SHIFT;
+    a.ich_hcr_el2 =
+        (a.ich_hcr_el2 & !ICH_HCR_EOICOUNT_MASK) | (((count + 1) & 0x1F) << ICH_HCR_EOICOUNT_SHIFT);
+    None
+}
+
+/// Route a guest's `ICC_*_EL1` access. With `HCR_EL2.IMO` set, EL1 sees the
+/// virtual CPU interface (`ICV_*`) and its SGI registers trap to EL2.
+/// `write` is the value of an MSR, or `None` for an MRS.
+pub fn icv_access(a: &mut Aarch64ArchState, encoded: u32, write: Option<u64>) -> IcvAccess {
+    if a.current_el != 1 {
+        return IcvAccess::Physical;
+    }
+    if matches!(encoded, ICC_SGI1R_EL1 | ICC_ASGI1R_EL1 | ICC_SGI0R_EL1)
+        && a.hcr_el2 & (HCR_IMO | HCR_FMO) != 0
+    {
+        return IcvAccess::TrapToEl2;
+    }
+    if a.hcr_el2 & HCR_IMO == 0 {
+        return IcvAccess::Physical;
+    }
+    let vmcr = a.ich_vmcr_el2;
+    let mut deactivate = None;
+    let mut value = 0;
+    let mut set_vmcr = |mask: u64, bits: u64| a.ich_vmcr_el2 = (vmcr & !mask) | (bits & mask);
+    match (encoded, write) {
+        (ICC_PMR_EL1, Some(v)) => set_vmcr(0xF8 << 24, v << 24),
+        (ICC_PMR_EL1, None) => value = (vmcr >> 24) & 0xFF,
+        (ICC_BPR1_EL1, Some(v)) => set_vmcr(0x7 << 18, v << 18),
+        (ICC_BPR1_EL1, None) => value = (vmcr >> 18) & 0x7,
+        (ICC_IGRPEN1_EL1, Some(v)) => set_vmcr(ICH_VMCR_VENG1, v << 1),
+        (ICC_IGRPEN1_EL1, None) => value = (vmcr >> 1) & 1,
+        // EOImode[1] is VEOIM[9], CBPR[0] is VCBPR[4].
+        (ICC_CTLR_EL1, Some(v)) => set_vmcr(
+            ICH_VMCR_VEOIM | (1 << 4),
+            (((v >> 1) & 1) << 9) | ((v & 1) << 4),
+        ),
+        // PRIbits[10:8] = 4 (5 bits), as ICH_VTR_EL2 reports.
+        (ICC_CTLR_EL1, None) => value = (4 << 8) | (((vmcr >> 9) & 1) << 1) | ((vmcr >> 4) & 1),
+        (ICC_RPR_EL1, None) => value = u64::from(virtual_running_priority(a)),
+        (ICC_HPPIR1_EL1, None) => {
+            value = signalled_virtual_irq(a)
+                .map_or(SPURIOUS_INTID, |i| u64::from(lr_vintid(a.ich_lr_el2[i])));
+        }
+        (ICC_IAR1_EL1, None) => match signalled_virtual_irq(a) {
+            Some(i) => {
+                let lr = a.ich_lr_el2[i];
+                a.ich_lr_el2[i] = lr_with_state(lr, LR_STATE_ACTIVE);
+                a.ich_ap1r_el2[0] |= 1 << (lr_priority(lr) >> 3);
+                value = u64::from(lr_vintid(lr));
+            }
+            None => value = SPURIOUS_INTID,
+        },
+        (ICC_EOIR1_EL1, Some(v)) => {
+            let intid = v as u32 & 0xFF_FFFF;
+            if intid < 1020 {
+                a.ich_ap1r_el2[0] &= a.ich_ap1r_el2[0].wrapping_sub(1);
+                if vmcr & ICH_VMCR_VEOIM == 0 {
+                    deactivate = virtual_deactivate(a, intid);
+                }
+            }
+        }
+        (ICC_DIR_EL1, Some(v)) => {
+            if vmcr & ICH_VMCR_VEOIM != 0 {
+                deactivate = virtual_deactivate(a, v as u32 & 0xFF_FFFF);
+            }
+        }
+        (ICC_AP1R0_EL1, Some(v)) => a.ich_ap1r_el2[0] = v as u32,
+        (ICC_AP1R0_EL1, None) => value = u64::from(a.ich_ap1r_el2[0]),
+        // ICC_SRE_EL1 and Group 0 stay with the physical interface.
+        _ => return IcvAccess::Physical,
+    }
+    IcvAccess::Virtual { value, deactivate }
 }
 
 #[cfg(test)]
@@ -462,20 +606,6 @@ mod tests {
         // Pin the constant so future board-side wiring stays in sync.
         assert_eq!(MAINTENANCE_IRQ_PPI, 25);
     }
-
-    const ICH_HCR_EN: u64 = 1 << 0;
-    const HCR_IMO: u64 = 1 << 4;
-    const HCR_VI: u64 = 1 << 7;
-    const HCR_TGE: u64 = 1 << 27;
-
-    const fn enc(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
-        (op0 << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2
-    }
-
-    const ICC_RPR_EL1: u32 = enc(3, 0, 12, 11, 3);
-    const ICC_SGI1R_EL1: u32 = enc(3, 0, 12, 11, 5);
-    const ICC_IAR1_EL1: u32 = enc(3, 0, 12, 12, 0);
-    const ICC_EOIR1_EL1: u32 = enc(3, 0, 12, 12, 1);
 
     /// EL1 guest under a hypervisor: IMO, interface and Group 1 on, PMR open.
     fn guest_with_lr0(lr0: u64) -> Aarch64ArchState {

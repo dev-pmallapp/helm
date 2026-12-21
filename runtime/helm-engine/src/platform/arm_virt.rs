@@ -194,6 +194,7 @@ pub fn inject_timers_gicv3(
     const PTIMER_BIT: u32 = 1 << 30;
     const VTIMER_BIT: u32 = 1 << 27;
     const HTIMER_BIT: u32 = 1 << 26;
+    const MAINTENANCE_BIT: u32 = 1 << helm_arch::aarch64::vgic::MAINTENANCE_IRQ_PPI;
 
     let (p_fire, v_fire, h_fire) = fs::check_timers(a64, fs);
     let mut shared = gicv3.lock().unwrap();
@@ -215,6 +216,12 @@ pub fn inject_timers_gicv3(
         redist.sgi_ppi_pending |= HTIMER_BIT;
     } else {
         redist.sgi_ppi_pending &= !HTIMER_BIT;
+    }
+
+    if helm_arch::aarch64::vgic::maintenance_pending(a64) {
+        redist.sgi_ppi_pending |= MAINTENANCE_BIT;
+    } else {
+        redist.sgi_ppi_pending &= !MAINTENANCE_BIT;
     }
 
     let _ = redist;

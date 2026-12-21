@@ -854,6 +854,12 @@ impl<T: TimingModel> HelmEngine<T> {
             .collect()
     }
 
+    /// Whether an interrupt is pending for a vCPU idle in WFI: physical or
+    /// virtual, masked or not.
+    fn wfi_wake_pending(vcpu: &session::HelmVcpu) -> bool {
+        vcpu.fs.irq_pending || helm_arch::aarch64::vgic::virtual_irq_pending(&vcpu.arch)
+    }
+
     fn pick_next_fs_vcpu(machine: &mut HelmBoard) -> Option<usize> {
         if machine.vcpus.is_empty() {
             return None;
@@ -867,8 +873,9 @@ impl<T: TimingModel> HelmEngine<T> {
                 .irq_lines
                 .get(i)
                 .map_or(false, |l| l.load(std::sync::atomic::Ordering::Relaxed));
-            // Auto-wake WFI-idle vCPUs when an IRQ arrives.
-            if machine.vcpus[i].fs.wfi_idle && machine.vcpus[i].fs.irq_pending {
+            // Auto-wake WFI-idle vCPUs when an IRQ arrives. A pending
+            // interrupt ends WFI even when PSTATE.I masks it.
+            if machine.vcpus[i].fs.wfi_idle && Self::wfi_wake_pending(&machine.vcpus[i]) {
                 machine.vcpus[i].fs.wfi_idle = false;
             }
         }
@@ -879,7 +886,7 @@ impl<T: TimingModel> HelmEngine<T> {
         for off in 0..machine.vcpus.len() {
             let idx = (start + off) % machine.vcpus.len();
             let vcpu = &machine.vcpus[idx];
-            if vcpu.powered_on && !(vcpu.fs.wfi_idle && !vcpu.fs.irq_pending) {
+            if vcpu.powered_on && !(vcpu.fs.wfi_idle && !Self::wfi_wake_pending(vcpu)) {
                 machine.next_vcpu = (idx + 1) % machine.vcpus.len();
                 return Some(idx);
             }
