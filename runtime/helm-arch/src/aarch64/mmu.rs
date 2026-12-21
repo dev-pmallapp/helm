@@ -1541,6 +1541,21 @@ mod tests {
         mem.store_u64(l3_table + l3_index, (pa & !0xFFF) | leaf_extra | 0x3);
     }
 
+    /// Map the stage-1 tables of `map_lower_l3_page` (IPA `0x1_0000`, `0x2_0000`,
+    /// `0x3_0000`) at stage 2, `offset` bytes away from their IPA.
+    fn map_stage1_tables_at_stage2(mem: &mut TestMem, vttbr: u64, l3_table: u64, offset: u64) {
+        for ipa in [0x1_0000u64, 0x2_0000, 0x3_0000] {
+            map_stage2_l3_page(
+                mem,
+                vttbr,
+                l3_table,
+                ipa,
+                ipa + offset,
+                (1 << 10) | (0b11 << 6),
+            );
+        }
+    }
+
     #[test]
     fn tlb_flush_asid_only_removes_matching_entries() {
         let mut tlb = Tlb::new();
@@ -2188,6 +2203,7 @@ mod tests {
         let ipa_page: u64 = 0x6000_0000;
         // AF | AP[2]=1 (read-only at EL1)
         map_lower_l3_page(&mut a, &mut mem, 0x4000, ipa_page, (1 << 10) | (1 << 7));
+        map_stage1_tables_at_stage2(&mut mem, a.vttbr_el2, 0x9_0000, 0);
         map_stage2_l3_page(
             &mut mem,
             a.vttbr_el2,
@@ -2267,6 +2283,7 @@ mod tests {
         let ipa_page: u64 = 0x6000_0000;
         let pa_page: u64 = 0x7000_0000;
         map_lower_l3_page(&mut a, &mut mem, 0x4000, ipa_page, 1 << 10);
+        map_stage1_tables_at_stage2(&mut mem, a.vttbr_el2, 0x9_0000, 0);
         map_stage2_l3_page(
             &mut mem,
             a.vttbr_el2,
@@ -2278,6 +2295,72 @@ mod tests {
 
         let result = translate(&a, 0x4123, MmuAccess::Read, &mut mem, None).unwrap();
         assert_eq!(result.pa, pa_page | 0x123);
+    }
+
+    /// #66: the stage-1 walk read its tables at the IPA in TTBR0_EL1 as if it
+    /// were a PA. Under stage 2 every table address is an IPA, so a guest whose
+    /// RAM is not identity-mapped lost its first fetch after enabling the MMU.
+    #[test]
+    fn stage1_tables_are_read_through_stage2() {
+        let mut a = make_state_mmu_on();
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x6000_0000, 1 << 10);
+        // Move the tables: they live at IPA + 0x5000_0000 only.
+        for (addr, val) in std::mem::take(&mut mem.data) {
+            mem.store_u64(addr + 0x5000_0000, val);
+        }
+        map_stage1_tables_at_stage2(&mut mem, a.vttbr_el2, 0x9_0000, 0x5000_0000);
+        map_stage2_l3_page(
+            &mut mem,
+            a.vttbr_el2,
+            0x9_0000,
+            0x6000_0000,
+            0x7000_0000,
+            (1 << 10) | (0b11 << 6),
+        );
+
+        let r = translate(&a, 0x4123, MmuAccess::Read, &mut mem, None).unwrap();
+        assert_eq!(r.pa, 0x7000_0123);
+    }
+
+    /// #66: a stage-1 table that stage 2 does not map is a stage-2 fault on the
+    /// walk: EL2, S1PTW set, HPFAR = the IPA of the descriptor, FAR = the VA.
+    #[test]
+    fn unmapped_stage1_table_faults_to_el2_with_s1ptw() {
+        let mut a = make_state_mmu_on();
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x6000_0000, 1 << 10);
+
+        let f = translate(&a, 0x4123, MmuAccess::Read, &mut mem, None).unwrap_err();
+        assert_eq!(f.target_el, Some(2));
+        assert_eq!(f.ipa, Some(0x1_0000));
+        assert_eq!(f.far, 0x4123);
+        assert_eq!(f.iss_data(false), 0x86); // S1PTW | translation fault, level 2
+        assert_eq!(f.iss_insn(), 0x86);
+    }
+
+    /// Neighbouring case for #66: when stage 2 fails on the output address, not
+    /// on a table, S1PTW stays clear and the IPA is the page's.
+    #[test]
+    fn unmapped_output_page_faults_to_el2_without_s1ptw() {
+        let mut a = make_state_mmu_on();
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        a.vtcr_el2 = 0;
+        let mut mem = TestMem::new();
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x6000_0000, 1 << 10);
+        map_stage1_tables_at_stage2(&mut mem, a.vttbr_el2, 0x9_0000, 0);
+
+        let f = translate(&a, 0x4123, MmuAccess::Read, &mut mem, None).unwrap_err();
+        assert_eq!(f.target_el, Some(2));
+        assert_eq!(f.ipa, Some(0x6000_0123));
+        assert_eq!(f.iss_data(false), 0x06);
     }
 
     #[test]

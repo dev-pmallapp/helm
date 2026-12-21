@@ -2637,6 +2637,17 @@ mod tests {
         a64.hcr_el2 = 1;
         a64.vttbr_el2 = 0x40_000;
         a64.vtcr_el2 = 0;
+        // The stage-1 tables themselves are read through stage 2 (#66).
+        for table in [0x10_000u64, 0x11_000, 0x12_000] {
+            map_stage2_l3_page(
+                &mut sys_mem,
+                a64.vttbr_el2,
+                0x41_000,
+                table,
+                table,
+                (1 << 10) | (0b11 << 6),
+            );
+        }
 
         map_l3_page(
             &mut sys_mem,
@@ -2704,6 +2715,17 @@ mod tests {
         a64.hcr_el2 = 1;
         a64.vttbr_el2 = 0x40_000;
         a64.vtcr_el2 = 0;
+        // The stage-1 tables themselves are read through stage 2 (#66).
+        for table in [0x10_000u64, 0x11_000, 0x12_000] {
+            map_stage2_l3_page(
+                &mut sys_mem,
+                a64.vttbr_el2,
+                0x41_000,
+                table,
+                table,
+                (1 << 10) | (0b11 << 6),
+            );
+        }
         a64.x[1] = data_va;
 
         map_l3_page(
@@ -2763,6 +2785,17 @@ mod tests {
         a64.hcr_el2 = 1;
         a64.vttbr_el2 = 0x40_000;
         a64.vtcr_el2 = 0;
+        // The stage-1 tables themselves are read through stage 2 (#66).
+        for table in [0x10_000u64, 0x11_000, 0x12_000] {
+            map_stage2_l3_page(
+                &mut sys_mem,
+                a64.vttbr_el2,
+                0x41_000,
+                table,
+                table,
+                (1 << 10) | (0b11 << 6),
+            );
+        }
         a64.x[0] = target_va;
 
         map_l3_page(
@@ -2826,6 +2859,17 @@ mod tests {
         a64.hcr_el2 = 1;
         a64.vttbr_el2 = 0x40_000;
         a64.vtcr_el2 = 0;
+        // The stage-1 tables themselves are read through stage 2 (#66).
+        for table in [0x10_000u64, 0x11_000, 0x12_000] {
+            map_stage2_l3_page(
+                &mut sys_mem,
+                a64.vttbr_el2,
+                0x41_000,
+                table,
+                table,
+                (1 << 10) | (0b11 << 6),
+            );
+        }
         a64.x[0] = target_va;
 
         map_l3_page(
