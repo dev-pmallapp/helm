@@ -327,6 +327,61 @@ pub fn exception_return(a: &mut Aarch64ArchState) {
     a.pc = pc;
 }
 
+/// Instruction-specific syndrome (`ISS[24:14]`) of a stage-2 data abort.
+///
+/// Returns the ISV, SAS, SSE, SRT, SF and AR bits for a load or store of one
+/// general-purpose register without writeback, and 0 (`ISV = 0`) for everything
+/// else: pairs, exclusives, atomics, SIMD&FP and writeback forms
+/// (ARM DDI0487, ISS encoding for an exception from a Data Abort).
+/// A hypervisor needs these bits to emulate MMIO without decoding guest code.
+pub fn stage2_data_abort_isv(raw: u32) -> u32 {
+    const ISV: u32 = 1 << 24;
+    const SSE: u32 = 1 << 21;
+    const SF: u32 = 1 << 15;
+    const AR: u32 = 1 << 14;
+
+    let size = raw >> 30;
+    let opc = (raw >> 22) & 0b11;
+    // (access size, sign-extended, 64-bit register, acquire/release)
+    let by_opc = |ar: bool| match (size, opc) {
+        (3, 0b10 | 0b11) | (2, 0b11) => None, // PRFM and unallocated
+        (_, 0b10) => Some((size, true, true, ar)),
+        (_, 0b11) => Some((size, true, false, ar)),
+        _ => Some((size, false, size == 3, ar)),
+    };
+    let access = if raw & 0x3F00_0000 == 0x3900_0000 // LDR/STR (unsigned offset)
+        || raw & 0x3F20_0C00 == 0x3800_0000 // LDUR/STUR
+        || raw & 0x3F20_0C00 == 0x3800_0800 // LDTR/STTR
+        || raw & 0x3F20_0C00 == 0x3820_0800
+    // LDR/STR (register offset)
+    {
+        by_opc(false)
+    } else if raw & 0x3F20_0C00 == 0x1900_0000 {
+        by_opc(true) // LDAPUR/STLUR
+    } else if raw & 0x3FA0_0000 == 0x0880_0000 {
+        Some((size, false, size == 3, raw & (1 << 15) != 0)) // LDAR/STLR, LDLAR/STLLR
+    } else if raw & 0x3FFF_FC00 == 0x38BF_C000 {
+        Some((size, false, size == 3, true)) // LDAPR
+    } else if raw & 0x3F00_0000 == 0x1800_0000 {
+        match size {
+            0b00 => Some((2, false, false, false)), // LDR Wt, label
+            0b01 => Some((3, false, true, false)),  // LDR Xt, label
+            0b10 => Some((2, true, true, false)),   // LDRSW Xt, label
+            _ => None,                              // PRFM
+        }
+    } else {
+        None
+    };
+
+    access.map_or(0, |(sas, signed, sf, ar)| {
+        ISV | (sas << 22)
+            | if signed { SSE } else { 0 }
+            | ((raw & 0x1F) << 16)
+            | if sf { SF } else { 0 }
+            | if ar { AR } else { 0 }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
