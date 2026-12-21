@@ -1636,8 +1636,12 @@ fn try_exec_at_instruction(
             mmu::translate(a64, va, access, sys_mem, None).map(|r| r.pa)
         } else {
             let mut cfg = MmuConfig::from_arch(a64);
-            cfg.hcr_el2 = 0;
-            mmu::translate_cfg(&cfg, va, access, sys_mem, None)
+            if cfg.current_el == 1 && cfg.hcr_el2 & 1 != 0 {
+                mmu::translate_stage1_cfg(&cfg, va, access, sys_mem)
+            } else {
+                cfg.hcr_el2 = 0;
+                mmu::translate_cfg(&cfg, va, access, sys_mem, None)
+            }
         };
         match result {
             Ok(result) => {
