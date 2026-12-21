@@ -1438,7 +1438,14 @@ pub fn step_aarch64_fs<T: TimingModel>(
             let target_el = target_el
                 .unwrap_or_else(|| exception::route_sync_exception(a64, EC_DATA_ABORT_EL1));
             let ec = data_abort_ec(a64.current_el, target_el);
-            let syndrome = ec | (1 << 25) | iss;
+            // Only a stage-2 abort carries the access syndrome, and not one on a
+            // stage-1 table walk (S1PTW, bit 7).
+            let isv = if target_el == 2 && ipa.is_some() && iss & (1 << 7) == 0 {
+                stage2_data_abort_isv(raw)
+            } else {
+                0
+            };
+            let syndrome = ec | (1 << 25) | isv | iss;
             if let Some(ipa) = ipa {
                 a64.hpfar_el2 = hpfar_from_ipa(ipa);
             }
