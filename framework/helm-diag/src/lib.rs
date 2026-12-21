@@ -39,19 +39,25 @@ thread_local! {
         const { RefCell::new(DiagContext { sim_ns: 0, sim_insns: 0 }) };
 }
 
-/// Register a [`DiagMonitor`] on the calling thread.
+/// Register a [`DiagMonitor`] on the calling thread, and process-wide.
 ///
-/// After this call, [`emit`] will route entries through the monitor rather than
-/// falling back to `eprintln!`. Replaces any previously installed monitor.
+/// The monitor is set on the calling thread and also stored in a process-wide
+/// slot. [`emit`] uses the thread's own monitor first and falls back to the
+/// process-wide one on threads that have none. The last install wins: it
+/// replaces the calling thread's monitor and the process-wide one, whichever
+/// thread installed the old one.
 pub fn install_monitor(m: DiagMonitor) {
     DIAG_MONITOR.with(|cell| *cell.borrow_mut() = Some(m.clone()));
     *GLOBAL_MONITOR.lock().unwrap() = Some(m);
     GLOBAL_MONITOR_ACTIVE.store(true, Ordering::Release);
 }
 
-/// Unregister the current thread's monitor.
+/// Unregister the calling thread's monitor and the process-wide one.
 ///
-/// After this call, [`emit`] falls back to `eprintln!` for non-Info levels.
+/// The process-wide monitor is removed even if another thread installed it,
+/// so threads that relied on the fallback lose it too. After this call,
+/// [`emit`] falls back to `eprintln!` on threads with no
+/// monitor of their own.
 pub fn uninstall_monitor() {
     DIAG_MONITOR.with(|cell| *cell.borrow_mut() = None);
     *GLOBAL_MONITOR.lock().unwrap() = None;
@@ -207,14 +213,35 @@ pub fn is_monitor_discarding() -> bool {
 // Tests
 // ============================================================================
 
+/// Serialises every test that installs or uninstalls a monitor.
+///
+/// `install_monitor` and `uninstall_monitor` also set and clear the
+/// process-wide `GLOBAL_MONITOR`, so a test that relies on it (such as
+/// `emit_uses_global_monitor_when_thread_local_is_missing`) could lose it to
+/// another test uninstalling on a parallel thread. Issue #65.
+#[cfg(test)]
+static MONITOR_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Take the monitor test lock, ignoring poisoning from a failed test.
+#[cfg(test)]
+fn monitor_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    MONITOR_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod threadlocal_tests {
-    use super::{install_monitor, uninstall_monitor, update_sim_ctx, DIAG_MONITOR, SIM_CTX};
+    use super::{
+        install_monitor, monitor_test_guard, uninstall_monitor, update_sim_ctx, DIAG_MONITOR,
+        SIM_CTX,
+    };
     use crate::sink::DiagSink;
 
     // T-TL-01
     #[test]
     fn install_sets_monitor() {
+        let _guard = monitor_test_guard();
         let (_sink, monitor) = DiagSink::open("null:").unwrap();
         install_monitor(monitor);
         let is_some = DIAG_MONITOR.with(|c| c.borrow().is_some());
@@ -225,6 +252,7 @@ mod threadlocal_tests {
     // T-TL-02
     #[test]
     fn uninstall_clears_monitor() {
+        let _guard = monitor_test_guard();
         let (_sink, monitor) = DiagSink::open("null:").unwrap();
         install_monitor(monitor);
         uninstall_monitor();
@@ -255,6 +283,7 @@ mod threadlocal_tests {
     // T-TL-05
     #[test]
     fn install_monitor_replaces_previous() {
+        let _guard = monitor_test_guard();
         let (_s1, m1) = DiagSink::open("null:").unwrap();
         let (_s2, m2) = DiagSink::open("null:").unwrap();
         install_monitor(m1);
@@ -276,8 +305,8 @@ mod threadlocal_tests {
 #[cfg(test)]
 mod emit_tests {
     use super::{
-        current_monitor_kind, emit, install_monitor, uninstall_monitor, DiagMonitorKind,
-        DIAG_MONITOR,
+        current_monitor_kind, emit, install_monitor, monitor_test_guard, uninstall_monitor,
+        DiagMonitorKind, DIAG_MONITOR,
     };
     use crate::sink::DiagSink;
     use crate::DiagLevel;
@@ -285,6 +314,7 @@ mod emit_tests {
     // T-EMIT-01
     #[test]
     fn emit_without_monitor_does_not_panic() {
+        let _guard = monitor_test_guard();
         uninstall_monitor();
         emit(DiagLevel::Stub, "test", None, "no monitor".to_string());
     }
@@ -292,6 +322,7 @@ mod emit_tests {
     // T-EMIT-02
     #[test]
     fn emit_with_null_monitor_is_nonblocking() {
+        let _guard = monitor_test_guard();
         let (sink, monitor) = DiagSink::open("null:").unwrap();
         install_monitor(monitor);
         assert_eq!(current_monitor_kind(), Some(DiagMonitorKind::Null));
@@ -303,6 +334,7 @@ mod emit_tests {
     // T-EMIT-03
     #[test]
     fn emit_with_file_monitor_writes_to_file() {
+        let _guard = monitor_test_guard();
         use std::io::BufRead;
         let path = std::env::temp_dir().join("helm-diag-emit-test.log");
         std::fs::remove_file(&path).ok();
@@ -351,6 +383,7 @@ mod emit_tests {
     // T-EMIT-04
     #[test]
     fn emit_all_levels_no_panic() {
+        let _guard = monitor_test_guard();
         let (sink, monitor) = DiagSink::open("null:").unwrap();
         install_monitor(monitor);
         for &level in &[
@@ -367,6 +400,7 @@ mod emit_tests {
 
     #[test]
     fn emit_uses_global_monitor_when_thread_local_is_missing() {
+        let _guard = monitor_test_guard();
         use std::io::BufRead;
 
         let path = std::env::temp_dir().join("helm-diag-global-fallback-test.log");
