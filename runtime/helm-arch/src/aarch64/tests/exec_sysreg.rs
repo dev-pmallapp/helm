@@ -700,3 +700,44 @@ fn mrs_ich_eisr_el2_reflects_live_lr_state() {
     step(&mut c, &mut m).unwrap();
     assert_eq!(c.x[0], (1 << 2) | (1 << 5));
 }
+
+// #70: VPIDR_EL2 and VMPIDR_EL2 writes were dropped, so a guest at EL1 read the
+// physical IDs instead of the ones its hypervisor gave it.
+#[test]
+fn el1_reads_the_virtual_ids_that_el2_wrote() {
+    let (mut c, mut m) = cpu_with_code(&[
+        0xd51c_0002, // MSR VPIDR_EL2, X2
+        0xd51c_00a3, // MSR VMPIDR_EL2, X3
+        0xd538_0000, // MRS X0, MIDR_EL1
+        0xd538_00a1, // MRS X1, MPIDR_EL1
+    ]);
+    c.current_el = 2;
+    c.x[2] = 0x411f_d070;
+    c.x[3] = 0x8000_0003;
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    c.current_el = 1;
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[0], 0x411f_d070);
+    assert_eq!(c.x[1], 0x8000_0003);
+}
+
+// Neighbouring cases: EL2 itself reads the physical IDs even after it wrote
+// the virtual ones, and EL1 before any EL2 write reads them too.
+#[test]
+fn physical_ids_are_read_at_el2_and_at_el1_without_a_hypervisor() {
+    for (el, virt) in [(2, Some((0x411f_d070, 0x8000_0003))), (1, None)] {
+        let (mut c, mut m) = cpu_with_code(&[
+            0xd538_0000, // MRS X0, MIDR_EL1
+            0xd538_00a1, // MRS X1, MPIDR_EL1
+        ]);
+        c.current_el = el;
+        c.vpidr_el2 = virt.map(|v| v.0);
+        c.vmpidr_el2 = virt.map(|v| v.1);
+        step(&mut c, &mut m).unwrap();
+        step(&mut c, &mut m).unwrap();
+        assert_eq!(c.x[0], c.midr_el1, "MIDR_EL1 at EL{el}");
+        assert_eq!(c.x[1], c.mpidr_el1, "MPIDR_EL1 at EL{el}");
+    }
+}
