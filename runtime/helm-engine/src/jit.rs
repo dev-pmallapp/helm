@@ -17,9 +17,7 @@ use helm_jit::{block::EXIT_END_OF_BLOCK, regs};
 use helm_probe::probe;
 use helm_timing::TimingModel;
 
-use crate::{
-    session::Aarch64Core, ExecMode, FlatMem, HelmEngine, HelmGic, HelmSim, Isa, StopReason,
-};
+use crate::{session::Aarch64Core, ExecMode, FlatMem, HelmEngine, HelmSim, Isa, StopReason};
 use helm_core::HartException;
 
 impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
@@ -382,14 +380,13 @@ impl<T: TimingModel> HelmEngine<T> {
                 .saturating_sub(block_retired.min(u64::from(u32::MAX)) as u32);
             if self.timer_countdown == 0 {
                 self.timer_countdown = crate::next_timer_countdown(a64, fs);
-                match board.gic.as_ref() {
-                    Some(HelmGic::V3(shared)) => {
-                        crate::platform::arm_virt::inject_timers_gicv3(a64, fs, shared, vcpu_idx);
-                    }
-                    _ => {
-                        crate::platform::arm_virt::inject_timers_gicv2(a64, fs, &mut board.sys_mem);
-                    }
-                }
+                crate::platform::arm_virt::inject_timers_for_vcpu(
+                    a64,
+                    fs,
+                    board.gic.as_ref(),
+                    &mut board.sys_mem,
+                    vcpu_idx,
+                );
             }
         }
 

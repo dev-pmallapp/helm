@@ -2549,18 +2549,13 @@ impl<T: TimingModel> HelmEngine<T> {
                                 .map_or(nearest, |current: u64| current.max(nearest)),
                         );
                     }
-                    match machine.gic.as_ref() {
-                        Some(HelmGic::V3(shared)) => {
-                            arm_virt::inject_timers_gicv3(&mut vcpu.arch, &mut vcpu.fs, shared, i);
-                        }
-                        _ => {
-                            arm_virt::inject_timers_gicv2(
-                                &mut vcpu.arch,
-                                &mut vcpu.fs,
-                                &mut machine.sys_mem,
-                            );
-                        }
-                    }
+                    arm_virt::inject_timers_for_vcpu(
+                        &mut vcpu.arch,
+                        &mut vcpu.fs,
+                        machine.gic.as_ref(),
+                        &mut machine.sys_mem,
+                        i,
+                    );
                 }
                 // Re-try after timer injection may have set IRQ lines.
                 Self::pick_next_fs_vcpu(machine).ok_or(HartException::WaitForInterrupt)?
@@ -2580,14 +2575,13 @@ impl<T: TimingModel> HelmEngine<T> {
         self.timer_countdown -= 1;
         if self.timer_countdown == 0 {
             self.timer_countdown = next_timer_countdown(a64, fs_state);
-            match machine.gic.as_ref() {
-                Some(HelmGic::V3(shared)) => {
-                    arm_virt::inject_timers_gicv3(a64, fs_state, shared, vcpu_idx);
-                }
-                _ => {
-                    arm_virt::inject_timers_gicv2(a64, fs_state, &mut machine.sys_mem);
-                }
-            }
+            arm_virt::inject_timers_for_vcpu(
+                a64,
+                fs_state,
+                machine.gic.as_ref(),
+                &mut machine.sys_mem,
+                vcpu_idx,
+            );
         }
 
         // Sync irq_pending from the GIC IRQ line (level-triggered, not edge).
@@ -2630,14 +2624,13 @@ impl<T: TimingModel> HelmEngine<T> {
             self.timer_countdown = self
                 .timer_countdown
                 .min(next_timer_countdown(a64, fs_state));
-            match machine.gic.as_ref() {
-                Some(HelmGic::V3(shared)) => {
-                    arm_virt::inject_timers_gicv3(a64, fs_state, shared, vcpu_idx);
-                }
-                _ => {
-                    arm_virt::inject_timers_gicv2(a64, fs_state, &mut machine.sys_mem);
-                }
-            }
+            arm_virt::inject_timers_for_vcpu(
+                a64,
+                fs_state,
+                machine.gic.as_ref(),
+                &mut machine.sys_mem,
+                vcpu_idx,
+            );
         }
 
         // TLBI broadcast: if this vCPU issued a TLB invalidate, flush all
@@ -2723,14 +2716,13 @@ impl<T: TimingModel> HelmEngine<T> {
                 idle_fast_forward_to =
                     Some(idle_fast_forward_to.map_or(nearest, |current| current.max(nearest)));
             }
-            match machine.gic.as_ref() {
-                Some(HelmGic::V3(shared)) => {
-                    arm_virt::inject_timers_gicv3(a64, fs_state, shared, vcpu_idx);
-                }
-                _ => {
-                    arm_virt::inject_timers_gicv2(a64, fs_state, &mut machine.sys_mem);
-                }
-            }
+            arm_virt::inject_timers_for_vcpu(
+                a64,
+                fs_state,
+                machine.gic.as_ref(),
+                &mut machine.sys_mem,
+                vcpu_idx,
+            );
         }
         if let Some(target_tick) = idle_fast_forward_to {
             timing.advance_to(target_tick);
