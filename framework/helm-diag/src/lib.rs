@@ -56,7 +56,7 @@ pub fn install_monitor(m: DiagMonitor) {
 ///
 /// The process-wide monitor is removed even if another thread installed it,
 /// so threads that relied on the fallback lose it too. After this call,
-/// [`emit`] falls back to `eprintln!` for non-Info levels on threads with no
+/// [`emit`] falls back to `eprintln!` on threads with no
 /// monitor of their own.
 pub fn uninstall_monitor() {
     DIAG_MONITOR.with(|cell| *cell.borrow_mut() = None);
