@@ -596,6 +596,58 @@ mod tests {
         assert_eq!(a64.pc, 0x4004);
     }
 
+    // #57: with `psci_via_engine` set, every HVC/SMC used to exit as PSCI before
+    // any EL2 routing, so an EL1 guest could never reach its hypervisor.
+    #[test]
+    fn hvc_entry_psci_via_engine_reaches_el2_when_el2_has_vectors() {
+        let mut a64 = Aarch64ArchState::new();
+        a64.current_el = 1;
+        a64.pc = 0x3000;
+        a64.psci_via_engine = true;
+        a64.vbar_el2 = 0x10_0000;
+        let code = jit_hvc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        assert_eq!(code, EXIT_EL_CHANGE);
+        assert_eq!(a64.current_el, 2);
+        assert_eq!(a64.elr_el2, 0x3004);
+        assert_eq!(a64.pc, 0x10_0000 + 0x400);
+    }
+
+    #[test]
+    fn smc_entry_psci_via_engine_reaches_el2_when_tsc() {
+        let mut a64 = Aarch64ArchState::new();
+        a64.current_el = 1;
+        a64.pc = 0x3000;
+        a64.psci_via_engine = true;
+        a64.hcr_el2 = HCR_TSC;
+        a64.vbar_el2 = 0x10_0000;
+        let code = jit_smc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        assert_eq!(code, EXIT_EL_CHANGE);
+        assert_eq!(a64.current_el, 2);
+        assert_eq!(a64.pc, 0x10_0000 + 0x400);
+    }
+
+    // Neighbouring cases: no EL2 to take the call, so PSCI still gets it.
+    #[test]
+    fn hvc_entry_psci_via_engine_without_el2_vectors_is_still_psci() {
+        let mut a64 = Aarch64ArchState::new();
+        a64.current_el = 1;
+        a64.pc = 0x3000;
+        a64.psci_via_engine = true;
+        let code = jit_hvc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        assert_eq!(code, EXIT_PSCI);
+    }
+
+    #[test]
+    fn smc_entry_psci_via_engine_without_tsc_is_still_psci() {
+        let mut a64 = Aarch64ArchState::new();
+        a64.current_el = 1;
+        a64.pc = 0x3000;
+        a64.psci_via_engine = true;
+        a64.vbar_el2 = 0x10_0000;
+        let code = jit_smc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        assert_eq!(code, EXIT_PSCI);
+    }
+
     #[test]
     fn hvc_inline_psci_version() {
         let mut a64 = Aarch64ArchState::new();

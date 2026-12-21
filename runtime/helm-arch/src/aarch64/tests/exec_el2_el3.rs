@@ -255,3 +255,61 @@ fn vhe_redirects_cpacr_el1_write_to_cptr_el2() {
     // cpacr_el1 should remain untouched
     assert_eq!(c.cpacr_el1, 0);
 }
+
+// #57: with `psci_via_engine` set, every HVC/SMC used to be returned as a PSCI
+// firmware call before any EL2 routing, so a hypervisor's EL1 guest could never
+// reach EL2. A call that EL2 traps belongs to the hypervisor, not the firmware.
+#[test]
+fn hvc_from_el1_reaches_el2_when_psci_via_engine() {
+    let (mut c, mut m) = cpu_with_code(&[0xd400_0002]);
+    c.current_el = 1;
+    c.psci_via_engine = true;
+    c.vbar_el2 = 0x8_0000;
+
+    step(&mut c, &mut m).unwrap();
+
+    assert_eq!(c.current_el, 2);
+    assert_eq!(c.pc, 0x8_0000 + 0x400);
+    assert_eq!(c.elr_el2, BASE + 4);
+    assert_eq!(c.esr_el2, 0x5a00_0000);
+}
+
+#[test]
+fn smc_from_el1_reaches_el2_when_psci_via_engine_and_tsc() {
+    let (mut c, mut m) = cpu_with_code(&[0xd400_0003]);
+    c.current_el = 1;
+    c.psci_via_engine = true;
+    c.hcr_el2 = 1 << 19;
+    c.vbar_el2 = 0x8_0000;
+
+    step(&mut c, &mut m).unwrap();
+
+    assert_eq!(c.current_el, 2);
+    assert_eq!(c.pc, 0x8_0000 + 0x400);
+    assert_eq!(c.esr_el2, 0x5e00_0000);
+}
+
+// Neighbouring cases: no EL2 to take the call, so PSCI still gets it.
+#[test]
+fn hvc_from_el1_without_el2_vectors_is_still_a_psci_call() {
+    let (mut c, mut m) = cpu_with_code(&[0xd400_0002]);
+    c.current_el = 1;
+    c.psci_via_engine = true;
+    c.vbar_el2 = 0;
+
+    let r = step(&mut c, &mut m);
+
+    assert!(matches!(r, Err(helm_core::HartException::PsciCall { .. })), "{r:?}");
+}
+
+#[test]
+fn smc_from_el1_without_tsc_is_still_a_psci_call() {
+    let (mut c, mut m) = cpu_with_code(&[0xd400_0003]);
+    c.current_el = 1;
+    c.psci_via_engine = true;
+    c.vbar_el2 = 0x8_0000;
+
+    let r = step(&mut c, &mut m);
+
+    assert!(matches!(r, Err(helm_core::HartException::PsciCall { .. })), "{r:?}");
+}
