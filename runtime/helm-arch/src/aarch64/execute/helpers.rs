@@ -425,9 +425,16 @@ pub fn read_sysreg(a: &mut Aarch64ArchState, encoded: u32) -> u64 {
         // causing an immediate re-fire storm once fs.tick > period.
         0b11_011_1110_0000_001 => a.cntvct_el0,
        // MIDR_EL1
+        // At EL1 it reads as VPIDR_EL2, which a hypervisor sets for its guest.
+        0b11_000_0000_0000_000 if a.current_el == 1 => a.vpidr_el2.unwrap_or(a.midr_el1),
         0b11_000_0000_0000_000 => a.midr_el1,
         // MPIDR_EL1
+        0b11_000_0000_0000_101 if a.current_el == 1 => a.vmpidr_el2.unwrap_or(a.mpidr_el1),
         0b11_000_0000_0000_101 => a.mpidr_el1,
+        // VPIDR_EL2 (3, 4, 0, 0, 0)
+        0b11_100_0000_0000_000 => a.vpidr_el2.unwrap_or(a.midr_el1),
+        // VMPIDR_EL2 (3, 4, 0, 0, 5)
+        0b11_100_0000_0000_101 => a.vmpidr_el2.unwrap_or(a.mpidr_el1),
         // ID_AA64PFR0_EL1
         0b11_000_0000_0100_000 => a.id_aa64pfr0_el1,
         // ID_AA64ISAR0_EL1
@@ -800,6 +807,9 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
         0b11_100_0010_0000_001 => { a.ttbr1_el2 = val; a.tlb_flush_pending = true; }
         // VTTBR_EL2
         0b11_100_0010_0001_000 => { a.vttbr_el2 = val; a.tlb_flush_pending = true; }
+        // VPIDR_EL2 / VMPIDR_EL2
+        0b11_100_0000_0000_000 => a.vpidr_el2 = Some(val),
+        0b11_100_0000_0000_101 => a.vmpidr_el2 = Some(val),
         // VTCR_EL2
         0b11_100_0010_0001_010 => { a.vtcr_el2 = val; a.tlb_flush_pending = true; }
         // MAIR_EL2
