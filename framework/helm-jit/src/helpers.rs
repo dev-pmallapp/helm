@@ -361,14 +361,16 @@ pub extern "C" fn jit_svc_entry(arch_state: *mut u8, imm16: u32) -> u64 {
 /// Execute HVC from JIT-compiled code.
 ///
 /// Routes the HVC through the same logic as the interpreter:
-/// - `psci_via_engine` -> `EXIT_PSCI`
+/// - `psci_via_engine`, unless EL2 takes the call (EL1 with VBAR_EL2 set) -> `EXIT_PSCI`
 /// - HCR_EL2.HCD trap -> undefined exception at current EL
 /// - VBAR_EL2 configured -> exception entry to EL2
 /// - Otherwise: inline PSCI firmware stub
 #[no_mangle]
 pub extern "C" fn jit_hvc_entry(arch_state: *mut u8, imm16: u32) -> u64 {
     let a = unsafe { &mut *(arch_state as *mut Aarch64ArchState) };
-    if a.psci_via_engine {
+    // A call that EL2 traps belongs to the hypervisor, not the PSCI firmware.
+    let el2_takes_call = a.current_el == 1 && a.vbar_el2 != 0;
+    if a.psci_via_engine && !el2_takes_call {
         a.pc = a.pc.wrapping_add(4);
         return EXIT_PSCI;
     }
@@ -391,7 +393,9 @@ pub extern "C" fn jit_hvc_entry(arch_state: *mut u8, imm16: u32) -> u64 {
 #[no_mangle]
 pub extern "C" fn jit_smc_entry(arch_state: *mut u8, imm16: u32) -> u64 {
     let a = unsafe { &mut *(arch_state as *mut Aarch64ArchState) };
-    if a.psci_via_engine {
+    // A call that EL2 traps belongs to the hypervisor, not the PSCI firmware.
+    let el2_takes_call = a.current_el == 1 && a.vbar_el2 != 0 && (a.hcr_el2 & HCR_TSC) != 0;
+    if a.psci_via_engine && !el2_takes_call {
         a.pc = a.pc.wrapping_add(4);
         return EXIT_PSCI;
     }

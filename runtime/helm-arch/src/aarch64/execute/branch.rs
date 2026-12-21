@@ -178,7 +178,11 @@ pub fn exec_branch(
             pc_written = true;
         }
         Hvc | Smc => {
-            if a.psci_via_engine {
+            // A call that EL2 traps belongs to the hypervisor, not the PSCI firmware.
+            let el2_takes_call = a.current_el == 1
+                && a.vbar_el2 != 0
+                && (insn.opcode == Hvc || (a.hcr_el2 & HCR_TSC) != 0);
+            if a.psci_via_engine && !el2_takes_call {
                 return Err(HartException::PsciCall {
                     conduit: if insn.opcode == Hvc { "hvc" } else { "smc" },
                     function: a.x[0] as u32,

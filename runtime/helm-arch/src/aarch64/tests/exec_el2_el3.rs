@@ -299,7 +299,10 @@ fn hvc_from_el1_without_el2_vectors_is_still_a_psci_call() {
 
     let r = step(&mut c, &mut m);
 
-    assert!(matches!(r, Err(helm_core::HartException::PsciCall { .. })), "{r:?}");
+    assert!(
+        matches!(r, Err(helm_core::HartException::PsciCall { .. })),
+        "{r:?}"
+    );
 }
 
 #[test]
@@ -311,5 +314,8 @@ fn smc_from_el1_without_tsc_is_still_a_psci_call() {
 
     let r = step(&mut c, &mut m);
 
-    assert!(matches!(r, Err(helm_core::HartException::PsciCall { .. })), "{r:?}");
+    assert!(
+        matches!(r, Err(helm_core::HartException::PsciCall { .. })),
+        "{r:?}"
+    );
 }
