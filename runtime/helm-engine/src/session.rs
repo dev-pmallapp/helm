@@ -70,6 +70,19 @@ impl HelmBoard {
         })
     }
 
+    /// Whether a powered-on vCPU has an expired, unmasked timer and its IRQ line
+    /// is up. Call it with the timer interrupts up to date.
+    pub(crate) fn overdue_timer_signalled(&self) -> bool {
+        self.vcpus.iter().zip(&self.irq_lines).any(|(v, line)| {
+            let due = |ctl: u32, cval: u64| ctl & 3 == 1 && cval <= self.clock;
+            v.powered_on
+                && line.load(std::sync::atomic::Ordering::Relaxed)
+                && (due(v.arch.cntp_ctl_el0, v.arch.cntp_cval_el0)
+                    || due(v.arch.cntv_ctl_el0, v.arch.cntv_cval_el0)
+                    || due(v.arch.cnthp_ctl_el2, v.arch.cnthp_cval_el2))
+        })
+    }
+
     /// The earliest enabled timer deadline of any powered-on vCPU that is
     /// later than the counter.
     pub(crate) fn next_deadline(&self) -> Option<u64> {

@@ -2549,15 +2549,21 @@ impl<T: TimingModel> HelmEngine<T> {
 
     /// Nobody can run: move the counter to the earliest enabled deadline of any
     /// vCPU and fire what is due. Returns the new counter for the timing model,
-    /// or `None` when no deadline lies ahead.
+    /// or `None` when time did not move.
+    ///
+    /// A timer that expired since the last periodic check goes first: jumping
+    /// ahead before raising its interrupt would deliver it late (#84). One that
+    /// the GIC does not signal wakes nobody, so it does not hold time back.
     fn jump_to_next_deadline(machine: &mut HelmBoard, timer_countdown: &mut u32) -> Option<u64> {
-        let target = machine.next_deadline();
-        if let Some(target) = target {
-            machine.clock = target;
-            machine.clock_rem = 0;
-        }
         *timer_countdown = (*timer_countdown).min(Self::inject_all_timers(machine));
-        target
+        if machine.overdue_timer_signalled() {
+            return None;
+        }
+        let target = machine.next_deadline()?;
+        machine.clock = target;
+        machine.clock_rem = 0;
+        *timer_countdown = (*timer_countdown).min(Self::inject_all_timers(machine));
+        Some(target)
     }
 
     /// Account the ticks one vCPU's step or block advanced its own view by.
