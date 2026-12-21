@@ -4483,3 +4483,49 @@ fn all_idle_time_jumps_to_the_earliest_deadline_of_any_vcpu() {
     assert_eq!(vcpu_timer_ppis(&mut engine, 1), 1 << 27);
     assert_eq!(vcpu_timer_ppis(&mut engine, 0), 0);
 }
+
+/// Two vCPUs idle in WFI at counter 3,000. vCPU 1's timer expired at 2,000,
+/// after the last periodic check, so its interrupt is not raised yet. vCPU 0's
+/// is due at 50,000. `deliverable`: whether vCPU 1's interrupt can reach it.
+fn idle_pair_with_an_overdue_timer(deliverable: bool) -> HelmEngine<VirtualTiming> {
+    let mut engine = smp_engine(&[&[WFI, B_BACK_ONE], &[WFI, B_BACK_ONE]]);
+    for (i, deadline) in [(0, 50_000), (1, 2_000)] {
+        fs_board(&mut engine).vcpus[i].fs.wfi_idle = true;
+        arm_virtual_timer(&mut engine, i, deadline);
+    }
+    let board = fs_board(&mut engine);
+    board.clock = 3_000;
+    let Some(HelmGic::V3(gic)) = &board.gic else {
+        panic!("the board must have a GICv3");
+    };
+    let mut gic = gic.lock().unwrap();
+    gic.dist.ctlr |= 0x3;
+    let redist = &mut gic.redists[1];
+    redist.waker = 0;
+    redist.sgi_ppi_group = !0;
+    redist.sgi_ppi_enabled = if deliverable { 1 << 27 } else { 0 };
+    redist.cpu_if.icc_igrpen1 = 1;
+    redist.cpu_if.icc_pmr = 0xFF;
+    drop(gic);
+    engine
+}
+
+/// #84: the timers are checked only every few thousand instructions, so one may
+/// have expired unnoticed when the last vCPU goes idle. Time must not jump to a
+/// later deadline first: the overdue interrupt would arrive that much late.
+#[test]
+fn all_idle_time_does_not_jump_past_an_overdue_timer() {
+    let mut engine = idle_pair_with_an_overdue_timer(true);
+    engine.run(1);
+    assert_eq!(vcpu_counter(&mut engine, 1), 3_000);
+    assert_eq!(vcpu_timer_ppis(&mut engine, 1), 1 << 27);
+}
+
+/// Neighbouring case: an overdue timer whose interrupt is disabled in the GIC
+/// wakes nobody, so it must not stop time from reaching the next deadline.
+#[test]
+fn all_idle_time_jumps_when_the_overdue_timer_cannot_be_delivered() {
+    let mut engine = idle_pair_with_an_overdue_timer(false);
+    engine.run(1);
+    assert_eq!(vcpu_counter(&mut engine, 0), 50_000);
+}
