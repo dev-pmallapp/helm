@@ -78,6 +78,11 @@ pub struct Aarch64ArchState {
     pub far_el2: u64,
     pub far_el3: u64,
     pub hpfar_el2: u64,
+    /// `VPIDR_EL2`: what EL1 reads as `MIDR_EL1`. `None` until EL2 writes it;
+    /// it then reads as the physical `MIDR_EL1`.
+    pub vpidr_el2: Option<u64>,
+    /// `VMPIDR_EL2`: what EL1 reads as `MPIDR_EL1`. `None` as for `vpidr_el2`.
+    pub vmpidr_el2: Option<u64>,
     pub mdcr_el2: u64,
     pub cptr_el2: u64,
     pub hstr_el2: u64,
@@ -248,6 +253,8 @@ impl Default for Aarch64ArchState {
             far_el2: 0,
             far_el3: 0,
             hpfar_el2: 0,
+            vpidr_el2: None,
+            vmpidr_el2: None,
             mdcr_el2: 0,
             cptr_el2: 0,
             hstr_el2: 0,
