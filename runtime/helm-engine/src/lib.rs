@@ -2554,15 +2554,18 @@ impl<T: TimingModel> HelmEngine<T> {
     /// A timer that expired since the last periodic check goes first: jumping
     /// ahead before raising its interrupt would deliver it late (#84). One that
     /// the GIC does not signal wakes nobody, so it does not hold time back.
-    fn jump_to_next_deadline(machine: &mut HelmBoard, timer_countdown: &mut u32) -> Option<u64> {
-        *timer_countdown = (*timer_countdown).min(Self::inject_all_timers(machine));
+    ///
+    /// The schedule of the periodic check stays as it is, so that a board with
+    /// one vCPU keeps the timing it had before the counter was shared.
+    fn jump_to_next_deadline(machine: &mut HelmBoard) -> Option<u64> {
+        let _ = Self::inject_all_timers(machine);
         if machine.overdue_timer_signalled() {
             return None;
         }
         let target = machine.next_deadline()?;
         machine.clock = target;
         machine.clock_rem = 0;
-        *timer_countdown = (*timer_countdown).min(Self::inject_all_timers(machine));
+        let _ = Self::inject_all_timers(machine);
         Some(target)
     }
 
@@ -2601,7 +2604,7 @@ impl<T: TimingModel> HelmEngine<T> {
                 // Every vCPU is WFI-idle with no IRQ pending: the only thing
                 // that can happen next is a timer. Move time to the earliest
                 // deadline of any vCPU, then re-check if any became runnable.
-                let target = Self::jump_to_next_deadline(machine, &mut self.timer_countdown);
+                let target = Self::jump_to_next_deadline(machine);
                 match Self::pick_next_fs_vcpu(machine) {
                     Some(idx) => {
                         idle_fast_forward_to = target;
@@ -2754,9 +2757,7 @@ impl<T: TimingModel> HelmEngine<T> {
         if matches!(result, Err(helm_core::HartException::WaitForInterrupt)) {
             machine.vcpus[vcpu_idx].fs.wfi_idle = true;
             if Self::others_all_idle(machine, vcpu_idx) {
-                if let Some(target) =
-                    Self::jump_to_next_deadline(machine, &mut self.timer_countdown)
-                {
+                if let Some(target) = Self::jump_to_next_deadline(machine) {
                     idle_fast_forward_to = Some(target);
                 }
             } else {
