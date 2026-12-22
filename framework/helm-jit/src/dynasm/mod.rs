@@ -606,6 +606,59 @@ mod tests {
         );
     }
 
+    /// FS write helper whose result is the `u64` its memory pointer points at
+    /// (0 = success, 1 = fault); on success it records the value stored.
+    extern "C" fn scripted_write(mem: *mut u8, _addr: u64, val: u64, _size: u32) -> u64 {
+        let slot = unsafe { &mut *mem.cast::<[u64; 2]>() };
+        if slot[0] == 0 {
+            slot[1] = val;
+        }
+        slot[0]
+    }
+
+    /// Run `STR X2, [X0]` as an FS block whose inline TLB misses, against a
+    /// write helper that returns `helper_result`. Returns the exit code, the
+    /// flat registers, and the value the helper saw.
+    fn run_fs_store_that_misses(helper_result: u64) -> (u64, [u64; crate::regs::REG_COUNT], u64) {
+        let insn = aarch64_decode(0xF900_0002, 0x1000).expect("decode STR X2, [X0]");
+        let mut backend = DynasmBackend::new();
+        backend.set_system_mode(true);
+        let block = backend.compile_block(0x1000, &[insn]).expect("compile");
+        let tlb = crate::helpers::JitFsTlb::new(); // every tag invalid: a miss
+        let mut regs = [0u64; crate::regs::REG_COUNT];
+        regs[0] = 0x5000;
+        regs[1] = 0x1111_2222_3333_4444;
+        regs[2] = 0xAABB_CCDD;
+        regs[crate::regs::REG_JIT_SE_TLB] = tlb.entries_ptr();
+        regs[crate::regs::REG_JIT_MEM_WRITE] = scripted_write as *const () as u64;
+        let mut slot = [helper_result, 0u64];
+        let exit = unsafe { (block.entry)(regs.as_mut_ptr(), slot.as_mut_ptr().cast()) };
+        (exit, regs, slot[1])
+    }
+
+    /// The FS store's inline check borrowed r9, which is guest X1, to hold the
+    /// masked address, and only restored it on the paths that finish inline.
+    /// A miss went to the helper with the masked address still in r9, so a
+    /// store that faulted (every COW or demand-paging fault) flushed that
+    /// address into X1 on the way out, and the interpreter re-ran the store
+    /// with a corrupt X1. Issue #33.
+    #[test]
+    fn faulting_fs_store_leaves_x1_untouched() {
+        let (exit, regs, _) = run_fs_store_that_misses(1);
+        assert_eq!(exit, crate::block::EXIT_EXCEPTION);
+        assert_eq!(regs[1], 0x1111_2222_3333_4444, "X1 after a faulting store");
+    }
+
+    /// Neighbouring case: a store the helper completes leaves X1 alone too,
+    /// and the helper gets the value.
+    #[test]
+    fn completed_fs_store_through_the_helper_leaves_x1_untouched() {
+        let (exit, regs, stored) = run_fs_store_that_misses(0);
+        assert_eq!(exit, EXIT_END_OF_BLOCK);
+        assert_eq!(regs[1], 0x1111_2222_3333_4444);
+        assert_eq!(stored, 0xAABB_CCDD);
+    }
+
     #[test]
     fn execute_ldrb_reg_offset_reads_guest_byte() {
         let insn = aarch64_decode(0x3862_6820, 0x1000).expect("decode LDRB W0, [X1, X2]");
