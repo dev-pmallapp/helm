@@ -159,6 +159,12 @@ pub struct Aarch64ArchState {
     /// the flush to all other vCPUs. Separate flag so step_aarch64_fs can
     /// clear tlb_flush_pending without losing the broadcast signal.
     pub tlb_flush_broadcast: bool,
+    /// Set when an `MSR` changes a TTBR, which no longer empties the TLB
+    /// (#116): the value replaced, and whether it was an EL1 TTBR. The engine
+    /// takes it after the step and empties the TLB unless its page-table
+    /// tracker watches the tree being switched away from, whose entries would
+    /// otherwise survive unwatched.
+    pub ttbr_switched_from: Option<(u64, bool)>,
     /// Set when an instruction writes a generic-timer `CTL`, `CVAL` or `TVAL`
     /// register. The engine clears it and updates the timer interrupts.
     pub timer_written: bool,
@@ -325,6 +331,7 @@ impl Default for Aarch64ArchState {
             id_aa64pfr1_el1: 0,
             tlb_flush_pending: false,
             tlb_flush_broadcast: false,
+            ttbr_switched_from: None,
             timer_written: false,
             vgic_written: false,
             tlb_flush_va: None,

@@ -770,6 +770,42 @@ pub fn read_sysreg(a: &mut Aarch64ArchState, encoded: u32) -> u64 {
     }
 }
 
+/// Write a translation-control register (SCTLR, TCR, VTCR) whose fields are
+/// not part of the software TLB's key: if the value changes, cached
+/// translations may be wrong, so the TLB is emptied. A write of the value the
+/// register already holds changes nothing; a hypervisor does that on every
+/// world switch (#116).
+#[inline]
+fn write_translation_control(reg: &mut u64, val: u64, tlb_flush_pending: &mut bool) {
+    if *reg != val {
+        *reg = val;
+        *tlb_flush_pending = true;
+    }
+}
+
+/// Write a TTBR. The TLB key holds the table base (and the ASID at EL0/EL1),
+/// so another tree's entries cannot answer for this one and nothing is
+/// flushed here; the replaced value is handed to the engine, which decides
+/// whether the old tree's entries may stay (#116).
+#[inline]
+fn write_ttbr(reg: &mut u64, val: u64, el1: bool, switched_from: &mut Option<(u64, bool)>) {
+    if *reg != val {
+        *switched_from = Some((*reg, el1));
+        *reg = val;
+    }
+}
+
+/// Write a system register.
+///
+/// Translation registers and the software TLB (#116): the TLB key is the
+/// table base of the TTBR a VA walks through, plus the ASID at EL0/EL1, plus
+/// the stage-2 VMID, so one tree's entries cannot answer a lookup through
+/// another. A TTBR write therefore empties nothing here; the engine only does
+/// so when the tree switched away from is not watched by its page-table
+/// tracker (see `ttbr_switched_from`). The architecture would allow keeping
+/// them regardless, until a TLBI. Registers whose fields the key does not
+/// hold (SCTLR, TCR, VTCR, VTTBR) empty the TLB when their value changes.
+/// TLBI handling is separate and unchanged.
 pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
     // ICH_HCR_EL2 and ICH_VMCR_EL2 (CRm 11), ICH_LR<n>_EL2 (CRm 12 and 13).
     if matches!(encoded >> 3, 0b11_100_1100_1011..=0b11_100_1100_1101) {
@@ -796,14 +832,13 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
         0b11_011_0100_0100_000 => a.fpcr = val as u32,
         // FPSR
         0b11_011_0100_0100_001 => a.fpsr = val as u32,
-        // SCTLR_EL1 — MMU enable/disable; flush TLB to avoid stale entries.
-        0b11_000_0001_0000_000 => { a.sctlr_el1 = val; a.tlb_flush_pending = true; }
-        // TCR_EL1 — address-space sizes / granule change; invalidates all entries.
-        0b11_000_0010_0000_010 => { a.tcr_el1 = val; a.tlb_flush_pending = true; }
-        // TTBR0_EL1 — new user page tables (context switch or early boot setup).
-        0b11_000_0010_0000_000 => { a.ttbr0_el1 = val; a.tlb_flush_pending = true; }
-        // TTBR1_EL1 — new kernel page tables; must flush to avoid stale mappings.
-        0b11_000_0010_0000_001 => { a.ttbr1_el1 = val; a.tlb_flush_pending = true; }
+        // SCTLR_EL1 / TCR_EL1: not in the TLB key, so a change empties it (#116).
+        0b11_000_0001_0000_000 => write_translation_control(&mut a.sctlr_el1, val, &mut a.tlb_flush_pending),
+        0b11_000_0010_0000_010 => write_translation_control(&mut a.tcr_el1, val, &mut a.tlb_flush_pending),
+        // TTBR0_EL1 / TTBR1_EL1: the TLB key holds the table base and ASID, so
+        // switching trees needs no flush (#116; see `write_sysreg` docs).
+        0b11_000_0010_0000_000 => write_ttbr(&mut a.ttbr0_el1, val, true, &mut a.ttbr_switched_from),
+        0b11_000_0010_0000_001 => write_ttbr(&mut a.ttbr1_el1, val, true, &mut a.ttbr_switched_from),
         // VBAR_EL1
         0b11_000_1100_0000_000 => a.vbar_el1 = val,
         // MAIR_EL1
@@ -817,20 +852,22 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
         // HSTR_EL2
         0b11_100_0001_0001_011 => a.hstr_el2 = val,
         // SCTLR_EL2
-        0b11_100_0001_0000_000 => { a.sctlr_el2 = val; a.tlb_flush_pending = true; }
+        0b11_100_0001_0000_000 => write_translation_control(&mut a.sctlr_el2, val, &mut a.tlb_flush_pending),
         // TCR_EL2
-        0b11_100_0010_0000_010 => { a.tcr_el2 = val; a.tlb_flush_pending = true; }
+        0b11_100_0010_0000_010 => write_translation_control(&mut a.tcr_el2, val, &mut a.tlb_flush_pending),
         // TTBR0_EL2
-        0b11_100_0010_0000_000 => { a.ttbr0_el2 = val; a.tlb_flush_pending = true; }
+        0b11_100_0010_0000_000 => write_ttbr(&mut a.ttbr0_el2, val, false, &mut a.ttbr_switched_from),
         // TTBR1_EL2
-        0b11_100_0010_0000_001 => { a.ttbr1_el2 = val; a.tlb_flush_pending = true; }
+        0b11_100_0010_0000_001 => write_ttbr(&mut a.ttbr1_el2, val, false, &mut a.ttbr_switched_from),
         // VTTBR_EL2
-        0b11_100_0010_0001_000 => { a.vttbr_el2 = val; a.tlb_flush_pending = true; }
+        // VTTBR_EL2: the page-table tracker does not watch stage-2 tables, so a
+        // changed value still empties the TLB (#116).
+        0b11_100_0010_0001_000 => write_translation_control(&mut a.vttbr_el2, val, &mut a.tlb_flush_pending),
         // VPIDR_EL2 / VMPIDR_EL2
         0b11_100_0000_0000_000 => a.vpidr_el2 = Some(val),
         0b11_100_0000_0000_101 => a.vmpidr_el2 = Some(val),
         // VTCR_EL2
-        0b11_100_0010_0001_010 => { a.vtcr_el2 = val; a.tlb_flush_pending = true; }
+        0b11_100_0010_0001_010 => write_translation_control(&mut a.vtcr_el2, val, &mut a.tlb_flush_pending),
         // MAIR_EL2
         0b11_100_1010_0010_000 => a.mair_el2 = val,
         // VBAR_EL2
@@ -854,11 +891,11 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
         // SCR_EL3
         0b11_110_0001_0001_000 => a.scr_el3 = val,
         // SCTLR_EL3
-        0b11_110_0001_0000_000 => { a.sctlr_el3 = val; a.tlb_flush_pending = true; }
+        0b11_110_0001_0000_000 => write_translation_control(&mut a.sctlr_el3, val, &mut a.tlb_flush_pending),
         // TCR_EL3
-        0b11_110_0010_0000_010 => { a.tcr_el3 = val; a.tlb_flush_pending = true; }
+        0b11_110_0010_0000_010 => write_translation_control(&mut a.tcr_el3, val, &mut a.tlb_flush_pending),
         // TTBR0_EL3
-        0b11_110_0010_0000_000 => { a.ttbr0_el3 = val; a.tlb_flush_pending = true; }
+        0b11_110_0010_0000_000 => write_ttbr(&mut a.ttbr0_el3, val, false, &mut a.ttbr_switched_from),
         // MAIR_EL3
         0b11_110_1010_0010_000 => a.mair_el3 = val,
         // VBAR_EL3

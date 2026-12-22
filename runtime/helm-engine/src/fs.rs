@@ -405,6 +405,8 @@ const TRACKED_REGIMES: usize = 4;
 /// The page-table pages one translation regime reached at its last walk.
 struct TrackedRegime {
     signature: u64,
+    /// The table bases its walks start from.
+    roots: Vec<u64>,
     table_pages: Vec<u64>,
     /// [`PageTableTracker::table_writes`] when the walk was done.
     walked_at: u64,
@@ -508,17 +510,24 @@ impl PageTableTracker {
         if !mmu_cfg.mmu_enabled() {
             return false;
         }
-        self.enter(sys_mem, mmu_cfg);
+        let evicted = self.enter(sys_mem, mmu_cfg);
         let hit = self.is_table(addr, size);
         if hit {
             self.table_writes = self.table_writes.wrapping_add(1);
         }
-        hit
+        hit || evicted
     }
 
     /// Make `mmu_cfg`'s regime the running one, walking its tables if they are
     /// unknown or may have changed since they were walked.
-    fn enter(&mut self, sys_mem: &mut HelmAddressSpace, mmu_cfg: &MmuConfig) {
+    ///
+    /// Returns whether a kept regime had to be dropped to make room. The TLB
+    /// must then be emptied: a TTBR switch no longer does that (#116), so the
+    /// dropped regime's entries could otherwise outlive the watch on its
+    /// tables, and a store into them would go unnoticed. This keeps the rule
+    /// that every cached translation belongs to a regime whose tables are
+    /// watched.
+    fn enter(&mut self, sys_mem: &mut HelmAddressSpace, mmu_cfg: &MmuConfig) -> bool {
         if !self.valid {
             self.regimes.clear();
             self.valid = true;
@@ -531,26 +540,36 @@ impl PageTableTracker {
         {
             // Still the same regime: its own table writes are tracked as they
             // happen, exactly as with one regime.
-            return;
+            return false;
         }
+        let mut evicted = false;
         let regime = match self.regimes.iter().position(|r| r.signature == signature) {
             Some(idx) => {
                 let regime = self.regimes.remove(idx);
                 if regime.walked_at == self.table_writes {
                     self.regimes.push(regime);
-                    return;
+                    return false;
                 }
                 self.walk(sys_mem, mmu_cfg, signature)
             }
             None => {
                 if self.regimes.len() == TRACKED_REGIMES {
                     self.regimes.remove(0);
+                    evicted = true;
                 }
                 self.walk(sys_mem, mmu_cfg, signature)
             }
         };
         self.regimes.push(regime);
         self.rebuild_union();
+        evicted
+    }
+
+    /// Whether a kept regime walks a tree from the table at `root`, so that
+    /// stores into that tree are seen. A tree switched away from may keep its
+    /// TLB entries only then (#116).
+    fn watches_root(&self, root: u64) -> bool {
+        self.valid && self.regimes.iter().any(|r| r.roots.contains(&root))
     }
 
     fn walk(
@@ -561,7 +580,8 @@ impl PageTableTracker {
     ) -> TrackedRegime {
         let mut spans = Vec::new();
         let mut seen = HashSet::new();
-        for root in active_translation_roots(mmu_cfg) {
+        let roots = active_translation_roots(mmu_cfg);
+        for &root in &roots {
             collect_table_spans(sys_mem, root, &mut seen, &mut spans);
         }
         #[cfg(test)]
@@ -570,6 +590,7 @@ impl PageTableTracker {
         }
         TrackedRegime {
             signature,
+            roots: roots.iter().map(|r| r.table_base).collect(),
             table_pages: spans.into_iter().map(|span| span.base).collect(),
             walked_at: self.table_writes,
         }
@@ -1850,16 +1871,26 @@ pub fn step_aarch64_fs<T: TimingModel>(
             fs.tlb.flush();
             // A TLBI of everything says the guest changed its tables in ways
             // it may not have stored through the tracker: start over. The
-            // other source of a full flush is an MSR to a translation register
-            // (SCTLR/TCR/TTBR/VTTBR), which a hypervisor does on every switch;
-            // that only selects another regime, which the tracker keys its
-            // kept regimes by, so they stay (#112). Only a TLBI sets
-            // `tlb_flush_broadcast`, and the engine clears it after the step.
+            // other source of a full flush is an MSR that changes SCTLR, TCR,
+            // VTCR, or VTTBR's table base (#116); that only selects another
+            // regime, which the tracker keys its kept regimes by, so they stay
+            // (#112). Only a TLBI sets `tlb_flush_broadcast`, and the engine
+            // clears it after the step.
             if a64.tlb_flush_broadcast {
                 fs.page_table_tracker.clear();
             }
         }
         a64.tlb_flush_pending = false;
+    }
+    // A TTBR write switched table trees without a flush (#116). The old
+    // tree's entries may stay only if the tracker watches that tree, so a
+    // store into it would still empty the TLB. A stage-2 guest's TTBR holds
+    // an IPA, which the tracker cannot watch.
+    if let Some((old, el1)) = a64.ttbr_switched_from.take() {
+        let guest_ipa = el1 && a64.hcr_el2 & 1 != 0;
+        if guest_ipa || !fs.page_table_tracker.watches_root(old & table_addr_mask()) {
+            fs.tlb.flush();
+        }
     }
 
     // 7. Advance tick counter.
@@ -2813,6 +2844,37 @@ mod tests {
         ]);
         remap_tree_a_through_tree_b(&mut a64, &mut sys_mem);
         step_n(&mut a64, &mut sys_mem, &mut fs, 5);
+        assert_eq!(a64.x[2], A_VALUE);
+        assert_eq!(
+            a64.x[4], B_ONLY_VALUE,
+            "tree A kept a translation its tables no longer hold"
+        );
+    }
+
+    /// Guard for #116: a regime pushed out of the tracker by newer ones is no
+    /// longer watched, so its entries must go with it. Tree A stores (watched),
+    /// three more trees and tree B follow, B's arrival drops A from the
+    /// tracker, and B then remaps a page of A's.
+    #[test]
+    fn a_tree_dropped_from_the_tracker_takes_its_translations_with_it() {
+        let (mut a64, mut sys_mem, mut fs) = two_tree_el1_env(&[
+            0xF940_0022, // LDR X2, [X1]   tree A
+            0xF900_0140, // STR X0, [X10]  tree A watched
+            0xD518_200C, // MSR TTBR0_EL1, X12
+            0xF900_0140, // STR X0, [X10]
+            0xD518_200D, // MSR TTBR0_EL1, X13
+            0xF900_0140, // STR X0, [X10]
+            0xD518_200E, // MSR TTBR0_EL1, X14
+            0xF900_0140, // STR X0, [X10]  tracker full: A, C, D, E
+            0xD518_2005, // MSR TTBR0_EL1, X5
+            0xF900_0168, // STR X8, [X11]  B pushes A out, then remaps A's page
+            0xD518_2006, // MSR TTBR0_EL1, X6
+            0xF940_0024, // LDR X4, [X1]   tree A: must see the remap
+        ]);
+        // Three more user trees with nothing mapped.
+        (a64.x[12], a64.x[13], a64.x[14]) = (0x70_000, 0x71_000, 0x72_000);
+        remap_tree_a_through_tree_b(&mut a64, &mut sys_mem);
+        step_n(&mut a64, &mut sys_mem, &mut fs, 12);
         assert_eq!(a64.x[2], A_VALUE);
         assert_eq!(
             a64.x[4], B_ONLY_VALUE,
