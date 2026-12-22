@@ -398,8 +398,44 @@ impl PageTableSpan {
 /// Bits in [`PageTableTracker::pages`], one per 4 KiB page, modulo the size.
 const PAGE_FILTER_BITS: u64 = 1 << 16;
 
+/// Translation regimes whose tables the tracker keeps at once (#112). A
+/// hypervisor and its guest need two; Linux processes each add one.
+const TRACKED_REGIMES: usize = 4;
+
+/// The page-table pages one translation regime reached at its last walk.
+struct TrackedRegime {
+    signature: u64,
+    table_pages: Vec<u64>,
+    /// [`PageTableTracker::table_writes`] when the walk was done.
+    walked_at: u64,
+}
+
+/// Which physical pages hold page tables of the translation regimes in use,
+/// so that a store to one flushes the TLB (#32).
+///
+/// It keeps the tables of the last [`TRACKED_REGIMES`] regimes, not only the
+/// running one (#112). Before, each switch between a hypervisor at EL2 and its
+/// guest at EL1 threw the other regime's tables away and walked them all again
+/// on the next store, and a store at EL2 into the guest's tables was not seen
+/// at all. Now:
+///
+/// - a store to a table page of *any* kept regime counts as a page-table
+///   write, whichever regime is running, so writes to an inactive regime's
+///   tables flush the TLB too;
+/// - a regime is walked when first entered, and walked again on entry if any
+///   page-table write was seen since its last walk (a write can link in a new
+///   table). With no such write its tables are exactly as last walked: a
+///   table can only change through a store to a page that is already one.
+///   Re-entering a regime with no table writes in between costs nothing.
+///
+/// Limits, all shared with the single-regime tracker before #112: stores the
+/// tracker does not see (another vCPU's tracker, devices) are not counted, and
+/// a regime pushed out by [`TRACKED_REGIMES`] newer ones is forgotten until
+/// it is entered again, at which point it is walked afresh. `TLBI` of
+/// everything ([`Self::clear`]) forgets every regime.
 #[derive(Default)]
 struct PageTableTracker {
+    /// The table pages of every kept regime, deduplicated.
     spans: Vec<PageTableSpan>,
     /// Which pages hold a table, so that an ordinary store is dismissed with
     /// one bit test. Linux has hundreds of tables, and scanning `spans` on
@@ -407,7 +443,10 @@ struct PageTableTracker {
     /// bit; `spans` decides.
     pages: Vec<u64>,
     valid: bool,
-    signature: u64,
+    /// Kept regimes, least recently entered first; the running one is last.
+    regimes: Vec<TrackedRegime>,
+    /// Page-table writes seen so far.
+    table_writes: u64,
     /// Page-table walks done to (re)learn a regime's tables (#112).
     #[cfg(test)]
     walks: usize,
@@ -416,8 +455,8 @@ struct PageTableTracker {
 impl PageTableTracker {
     fn clear(&mut self) {
         self.spans.clear();
+        self.regimes.clear();
         self.valid = false;
-        self.signature = 0;
     }
 
     /// Whether a write touches a page-table span.
@@ -442,17 +481,20 @@ impl PageTableTracker {
     }
 
     /// Whether a store to the page containing `pa` may skip the helper, as far
-    /// as page tables go: the page must not hold one that is reachable. With
-    /// the MMU off there are no reachable tables to protect. Only meaningful
-    /// right after a write through [`Self::note_write`], which brings the
-    /// tracker up to date with `mmu_cfg`.
+    /// as page tables go: the page must not hold a table of any kept regime.
+    /// With the MMU off there are no reachable tables to protect. Only
+    /// meaningful right after a write through [`Self::note_write`], which
+    /// brings the tracker up to date with `mmu_cfg`.
     #[cfg(feature = "jit")]
     fn may_inline_store(&self, mmu_cfg: &MmuConfig, pa: u64) -> bool {
         if !mmu_cfg.mmu_enabled() {
             return true;
         }
         self.valid
-            && self.signature == page_table_tracker_signature(mmu_cfg)
+            && self
+                .regimes
+                .last()
+                .is_some_and(|r| r.signature == page_table_tracker_signature(mmu_cfg))
             && !self.is_table(pa & !0xFFF, 0x1000)
     }
 
@@ -466,26 +508,82 @@ impl PageTableTracker {
         if !mmu_cfg.mmu_enabled() {
             return false;
         }
-        let signature = page_table_tracker_signature(mmu_cfg);
-        if !self.valid || self.signature != signature {
-            self.rebuild(sys_mem, mmu_cfg);
+        self.enter(sys_mem, mmu_cfg);
+        let hit = self.is_table(addr, size);
+        if hit {
+            self.table_writes = self.table_writes.wrapping_add(1);
         }
-        self.is_table(addr, size)
+        hit
     }
 
-    fn rebuild(&mut self, sys_mem: &mut HelmAddressSpace, mmu_cfg: &MmuConfig) {
-        self.spans.clear();
+    /// Make `mmu_cfg`'s regime the running one, walking its tables if they are
+    /// unknown or may have changed since they were walked.
+    fn enter(&mut self, sys_mem: &mut HelmAddressSpace, mmu_cfg: &MmuConfig) {
+        if !self.valid {
+            self.regimes.clear();
+            self.valid = true;
+        }
+        let signature = page_table_tracker_signature(mmu_cfg);
+        if self
+            .regimes
+            .last()
+            .is_some_and(|r| r.signature == signature)
+        {
+            // Still the same regime: its own table writes are tracked as they
+            // happen, exactly as with one regime.
+            return;
+        }
+        let regime = match self.regimes.iter().position(|r| r.signature == signature) {
+            Some(idx) => {
+                let regime = self.regimes.remove(idx);
+                if regime.walked_at == self.table_writes {
+                    self.regimes.push(regime);
+                    return;
+                }
+                self.walk(sys_mem, mmu_cfg, signature)
+            }
+            None => {
+                if self.regimes.len() == TRACKED_REGIMES {
+                    self.regimes.remove(0);
+                }
+                self.walk(sys_mem, mmu_cfg, signature)
+            }
+        };
+        self.regimes.push(regime);
+        self.rebuild_union();
+    }
+
+    fn walk(
+        &mut self,
+        sys_mem: &mut HelmAddressSpace,
+        mmu_cfg: &MmuConfig,
+        signature: u64,
+    ) -> TrackedRegime {
+        let mut spans = Vec::new();
         let mut seen = HashSet::new();
         for root in active_translation_roots(mmu_cfg) {
-            collect_table_spans(sys_mem, root, &mut seen, &mut self.spans);
+            collect_table_spans(sys_mem, root, &mut seen, &mut spans);
         }
         #[cfg(test)]
         {
             self.walks += 1;
         }
+        TrackedRegime {
+            signature,
+            table_pages: spans.into_iter().map(|span| span.base).collect(),
+            walked_at: self.table_writes,
+        }
+    }
+
+    fn rebuild_union(&mut self) {
+        let mut seen = HashSet::new();
+        self.spans.clear();
+        for &base in self.regimes.iter().flat_map(|r| &r.table_pages) {
+            if seen.insert(base) {
+                self.spans.push(PageTableSpan { base, size: 4096 });
+            }
+        }
         self.build_filter();
-        self.valid = true;
-        self.signature = page_table_tracker_signature(mmu_cfg);
     }
 }
 
@@ -2398,7 +2496,10 @@ mod tests {
         // The guest runs (it stores, which is when the tracker learns its
         // regime) and reads through the descriptor, caching it in the TLB.
         let data_va = EL1_VA + 8;
-        assert_eq!(access(el1, Some((data_va, 7)), EL1_VA), 0x1111_2222_3333_4444);
+        assert_eq!(
+            access(el1, Some((data_va, 7)), EL1_VA),
+            0x1111_2222_3333_4444
+        );
         // The hypervisor stores to the guest's table: EL1 data in the
         // descriptor for EL1_VA now points at EL1_NEW_PA.
         let desc_alias = EL2_ALIAS_VA + ((EL1_VA >> 12) & 0x1FF) * 8;
