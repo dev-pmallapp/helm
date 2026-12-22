@@ -1055,19 +1055,44 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
 
 // ── Helpers: FP ──────────────────────────────────────────────────────────────
 
+/// VFPExpandImm for a single: imm8 = a:b:c:d:e:f:g:h gives sign = a,
+/// exponent = NOT(b) : Replicate(b, 5) : c : d, fraction = e:f:g:h : zeros.
 pub(super) fn fp_imm8_to_f32(imm8: u32) -> f32 {
-    // ARM VFP 8-bit FP immediate: sign(1) exp(4) mantissa(3)
     let sign = (imm8 >> 7) & 1;
-    let exp4 = (imm8 >> 4) & 0xF;
-    let mant3 = imm8 & 0x7;
-    let exp = if exp4 & 0x8 != 0 {
-        (exp4 | 0xFFFF_FFF8) as i32
+    let b = (imm8 >> 6) & 1;
+    let cd = (imm8 >> 4) & 3;
+    let exp = ((b ^ 1) << 7) | ((if b == 1 { 0x1F } else { 0 }) << 2) | cd;
+    f32::from_bits((sign << 31) | (exp << 23) | ((imm8 & 0xF) << 19))
+}
+
+/// VFPExpandImm for a double: exponent = NOT(b) : Replicate(b, 8) : c : d.
+pub(super) fn fp_imm8_to_f64(imm8: u32) -> f64 {
+    let sign = ((imm8 >> 7) & 1) as u64;
+    let b = ((imm8 >> 6) & 1) as u64;
+    let cd = ((imm8 >> 4) & 3) as u64;
+    let exp = ((b ^ 1) << 10) | ((if b == 1 { 0xFF } else { 0 }) << 2) | cd;
+    f64::from_bits((sign << 63) | (exp << 52) | (((imm8 & 0xF) as u64) << 48))
+}
+
+/// Mask of the bits a scalar FP result of type `ftype` occupies in Vd.
+pub(super) fn fp_elem_mask(ftype: u32) -> u128 {
+    match ftype {
+        0 => u32::MAX as u128,
+        1 => u64::MAX as u128,
+        _ => u16::MAX as u128,
+    }
+}
+
+/// FCMP flags (N, Z, C, V) for two S or D operands given as raw bits.
+pub(super) fn fp_compare(ftype: u32, n_bits: u64, m_bits: u64) -> (bool, bool, bool, bool) {
+    let (lt, eq, unordered) = if ftype == 1 {
+        let (n, m) = (f64::from_bits(n_bits), f64::from_bits(m_bits));
+        (n < m, n == m, n.is_nan() || m.is_nan())
     } else {
-        exp4 as i32
+        let (n, m) = (f32::from_bits(n_bits as u32), f32::from_bits(m_bits as u32));
+        (n < m, n == m, n.is_nan() || m.is_nan())
     };
-    let exp_biased = (exp + 127) as u32;
-    let bits = (sign << 31) | ((exp_biased & 0xFF) << 23) | (mant3 << 20);
-    f32::from_bits(bits)
+    (lt, eq, !lt || unordered, unordered)
 }
 
 pub(super) fn exec_fp_binary(a: &mut Aarch64ArchState, i: &Instruction) {
@@ -1153,17 +1178,13 @@ pub(super) fn exec_fp_unary(a: &mut Aarch64ArchState, i: &Instruction) {
 }
 
 pub(super) fn exec_fcmp(a: &mut Aarch64ArchState, i: &Instruction) {
-    let (_rn_is_zero, z, n, c, v) = if i.ftype == 1 {
-        let rn = f64::from_bits(a.v[i.rn as usize] as u64);
-        let rm = f64::from_bits(a.v[i.rm as usize] as u64);
-        let unordered = rn.is_nan() || rm.is_nan();
-        (false, rn == rm, rn < rm, !(rn < rm) || unordered, unordered)
+    // The `#0.0` form (decode sets imm = 1) compares with +0.0, not Vm.
+    let m = if i.imm == 1 {
+        0
     } else {
-        let rn = f32::from_bits(a.v[i.rn as usize] as u32);
-        let rm = f32::from_bits(a.v[i.rm as usize] as u32);
-        let unordered = rn.is_nan() || rm.is_nan();
-        (false, rn == rm, rn < rm, !(rn < rm) || unordered, unordered)
+        a.v[i.rm as usize] as u64
     };
+    let (n, z, c, v) = fp_compare(i.ftype, a.v[i.rn as usize] as u64, m);
     a.set_nzcv(n, z, c, v);
 }
 
@@ -1189,14 +1210,14 @@ pub(super) fn exec_fp_gpr_convert(a: &mut Aarch64ArchState, i: &Instruction) {
                 if i.sf {
                     a.write_x(i.rd, rn as i64 as u64);
                 } else {
-                    a.write_x(i.rd, rn as i32 as i64 as u64);
+                    a.write_x(i.rd, rn as i32 as u32 as u64);
                 }
             } else {
                 let rn = f32::from_bits(a.v[i.rn as usize] as u32);
                 if i.sf {
                     a.write_x(i.rd, rn as i64 as u64);
                 } else {
-                    a.write_x(i.rd, rn as i32 as i64 as u64);
+                    a.write_x(i.rd, rn as i32 as u32 as u64);
                 }
             }
         }
@@ -1307,6 +1328,90 @@ pub(super) fn exec_scalar_fp_int_convert(a: &mut Aarch64ArchState, i: &Instructi
         }) as u64
     };
     a.v[i.rd as usize] = bits as u128;
+}
+
+/// Round `x` to an integer valued float. `mode`: 0 nearest-even, 1 +inf,
+/// 2 -inf, 3 zero, 4 nearest-away. Rust's rounding keeps the sign of zero.
+fn round_f64(x: f64, mode: u32) -> f64 {
+    match mode {
+        0 => x.round_ties_even(),
+        1 => x.ceil(),
+        2 => x.floor(),
+        3 => x.trunc(),
+        _ => x.round(),
+    }
+}
+
+/// FRINTN/P/M/Z/A/X/I on S or D. `insn.imm` is opcode bits 17:15; I and X
+/// use FPCR.RMode (bits 23:22). Exceptions and NaN details are issue #39.
+pub(super) fn exec_frint(a: &mut Aarch64ArchState, i: &Instruction) {
+    let mode = match i.imm {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 4,
+        _ => (a.fpcr >> 22) & 3,
+    };
+    let src = a.v[i.rn as usize];
+    a.v[i.rd as usize] = if i.ftype == 1 {
+        round_f64(f64::from_bits(src as u64), mode).to_bits() as u128
+    } else {
+        let x = f32::from_bits(src as u32);
+        // Every f32 is exact in f64 and so is its rounded integer.
+        (round_f64(f64::from(x), mode) as f32).to_bits() as u128
+    };
+}
+
+/// SCVTF/UCVTF/FCVTZS/FCVTZU with #fbits (`insn.imm`). The float-to-fixed
+/// forms scale by 2^fbits (exact), truncate, and saturate; NaN gives 0.
+pub(super) fn exec_fp_fixed_convert(a: &mut Aarch64ArchState, i: &Instruction) {
+    let fbits = i.imm as i32;
+    let double = i.ftype == 1;
+    match i.opcode {
+        Opcode::ScvtfFixed | Opcode::UcvtfFixed => {
+            let signed = i.opcode == Opcode::ScvtfFixed;
+            let raw = a.read_x(i.rn);
+            let bits = if double {
+                let f = match (signed, i.sf) {
+                    (true, true) => raw as i64 as f64,
+                    (true, false) => raw as u32 as i32 as f64,
+                    (false, true) => raw as f64,
+                    (false, false) => raw as u32 as f64,
+                };
+                (f * 2f64.powi(-fbits)).to_bits() as u128
+            } else {
+                let f = match (signed, i.sf) {
+                    (true, true) => raw as i64 as f32,
+                    (true, false) => raw as u32 as i32 as f32,
+                    (false, true) => raw as f32,
+                    (false, false) => raw as u32 as f32,
+                };
+                // Two scalings keep 2^-64 representable in f32.
+                (f * 2f32.powi(-(fbits / 2)) * 2f32.powi(-(fbits - fbits / 2))).to_bits() as u128
+            };
+            a.v[i.rd as usize] = bits;
+        }
+        _ => {
+            let src = a.v[i.rn as usize];
+            let x = if double {
+                f64::from_bits(src as u64)
+            } else {
+                f64::from(f32::from_bits(src as u32))
+            };
+            // Multiplying by 2^fbits only changes the exponent; overflow to
+            // infinity saturates below just as the true value would.
+            let scaled = x * 2f64.powi(fbits);
+            let signed = i.opcode == Opcode::FcvtzsFixed;
+            let val = match (signed, i.sf) {
+                (true, true) => scaled as i64 as u64,
+                (true, false) => scaled as i32 as u32 as u64,
+                (false, true) => scaled as u64,
+                (false, false) => scaled as u32 as u64,
+            };
+            a.write_x(i.rd, val);
+        }
+    }
 }
 
 // ── Memory fault conversion ───────────────────────────────────────────────────

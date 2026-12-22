@@ -223,6 +223,13 @@ pub enum Opcode {
     Fcmp,
     Fcmpe,
     Fcvt,
+    /// FRINTN/P/M/Z/A/X/I; `imm` = opcode bits 17:15 (000 N, 001 P, 010 M, 011 Z, 100 A, 110 X, 111 I).
+    Frint,
+    /// SCVTF/UCVTF/FCVTZS/FCVTZU with #fbits; `imm` = fbits.
+    ScvtfFixed,
+    UcvtfFixed,
+    FcvtzsFixed,
+    FcvtzuFixed,
     FcvtzsGpr,
     FcvtzuGpr,
     ScvtfGpr,

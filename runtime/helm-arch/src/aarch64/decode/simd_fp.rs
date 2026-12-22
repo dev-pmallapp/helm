@@ -360,9 +360,30 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
     // All subgroups below have bits[28:24]=11110 (already checked by caller).
     // bit[21] is always 1 for most scalar FP encodings in this group.
 
-    // FJCVTZS (v8.3 JSCVT): ptype=01, bits[21:16]=011110, bits[15:10]=000000
-    if ptype == 0b01 && bits(raw, 21, 16) == 0b011110 && bits(raw, 15, 10) == 0b000000 {
+    // FJCVTZS (v8.3 JSCVT): sf=0, ptype=01, rmode:opcode = 11:110,
+    // bits[21:16]=111110, bits[15:10]=000000. The pattern used to read
+    // 011110, which no FJCVTZS encoding has, so it never decoded (issue #48).
+    if !i.sf && ptype == 0b01 && bits(raw, 21, 16) == 0b111110 && bits(raw, 15, 10) == 0b000000 {
         i.opcode = Opcode::Fjcvtzs;
+        return;
+    }
+
+    // ── FP<->fixed-point conversions: bit[21]=0 ─────────────────────────
+    // SCVTF/UCVTF (rmode:opcode = 00:010/011), FCVTZS/FCVTZU (11:000/001).
+    // scale = bits[15:10]; fbits = 64 - scale. sf=0 needs scale >= 32.
+    if bit(raw, 21) == 0 {
+        i.imm = 64 - bits(raw, 15, 10) as i64;
+        i.opcode = if ptype > 1 || (!i.sf && bit(raw, 15) == 0) {
+            Opcode::Undefined
+        } else {
+            match bits(raw, 20, 16) {
+                0b00010 => Opcode::ScvtfFixed,
+                0b00011 => Opcode::UcvtfFixed,
+                0b11000 => Opcode::FcvtzsFixed,
+                0b11001 => Opcode::FcvtzuFixed,
+                _ => Opcode::Undefined,
+            }
+        };
         return;
     }
 
@@ -378,15 +399,16 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
             (0b00, 0b011) => Opcode::UcvtfGpr,
             (0b00, 0b100) => Opcode::FcvtasGpr,
             (0b00, 0b101) => Opcode::FcvtauGpr,
-            (0b00, 0b110) | (0b01, 0b110) => Opcode::FmovGpr,
-            (0b00, 0b111) | (0b01, 0b111) => Opcode::FmovGpr,
+            (0b00, 0b110) | (0b00, 0b111) => Opcode::FmovGpr,
+            // FMOV Xd, Vn.D[1] / FMOV Vd.D[1], Xn: sf=1, ftype=10 only.
+            (0b01, 0b110) | (0b01, 0b111) if i.sf && ptype == 0b10 => Opcode::FmovGpr,
             (0b01, 0b000) => Opcode::FcvtpsGpr,
             (0b01, 0b001) => Opcode::FcvtpuGpr,
             (0b10, 0b000) => Opcode::FcvtmsGpr,
             (0b10, 0b001) => Opcode::FcvtmuGpr,
             (0b11, 0b000) => Opcode::FcvtzsGpr,
             (0b11, 0b001) => Opcode::FcvtzuGpr,
-            _ => Opcode::Fcvt,
+            _ => Opcode::Undefined,
         };
         return;
     }
@@ -399,25 +421,30 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
             0b000001 => Opcode::Fabs,
             0b000010 => Opcode::Fneg,
             0b000011 => Opcode::Fsqrt,
-            // FCVT between FP sizes (S<->D, S<->H, D<->H)
-            _ => Opcode::Fcvt,
+            // FCVT between S and D. The H forms are not implemented.
+            0b000100 if ptype == 0b01 => Opcode::Fcvt,
+            0b000101 if ptype == 0b00 => Opcode::Fcvt,
+            // FRINTN/P/M/Z/A/X/I; 0b001101 is unallocated.
+            0b001000..=0b001100 | 0b001110 | 0b001111 if ptype <= 1 => {
+                i.imm = opcode1 as i64 & 7;
+                Opcode::Frint
+            }
+            _ => Opcode::Undefined,
         };
         return;
     }
 
-    // ── FP compare: bit[21]=1, bits[15:14]=00, bits[13:10]=1000/1001 ───
-    if bit(raw, 21) == 1 && bits(raw, 15, 14) == 0 {
-        match bits(raw, 13, 10) {
-            0b1000 => {
-                i.opcode = Opcode::Fcmp;
-                return;
-            }
-            0b1001 => {
-                i.opcode = Opcode::Fcmpe;
-                return;
-            }
-            _ => {}
-        }
+    // ── FP compare: bit[21]=1, bits[15:10]=001000 ─────────────────────
+    // bit[4] = signalling (FCMPE), bit[3] = compare with #0.0 (Rm = 0).
+    // bits[13:10] = 1001 is FCCMP with cond = CS, not FCMPE (issue #48).
+    if bit(raw, 21) == 1 && bits(raw, 15, 10) == 0b001000 {
+        i.imm = bit(raw, 3) as i64;
+        i.opcode = if bit(raw, 4) == 0 {
+            Opcode::Fcmp
+        } else {
+            Opcode::Fcmpe
+        };
+        return;
     }
 
     // ── FMOV (immediate): bit[21]=1, bits[12:10]=100 ──────────────────
@@ -460,13 +487,13 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
             0b0110 => Opcode::Fmaxnm,
             0b0111 => Opcode::Fminnm,
             0b1000 => Opcode::Fnmul,
-            _ => Opcode::Fcvt,
+            _ => Opcode::Undefined,
         };
         return;
     }
 
-    // Fallback
-    i.opcode = Opcode::Fcvt;
+    // Fallback: unallocated. This used to be `Fcvt`, which executed as a no-op.
+    i.opcode = Opcode::Undefined;
 }
 
 /// Scalar AdvSIMD two-reg-misc integer<->FP conversions, S and D forms:

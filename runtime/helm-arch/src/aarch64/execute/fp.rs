@@ -20,14 +20,24 @@ pub fn exec_fp(
         // ── FP ───────────────────────────────────────────────────────────────
         FmovReg => {
             // FMOV between FP registers
+            // The result is the element only: bits above it become zero.
             let src = a.v[insn.rn as usize];
-            a.v[insn.rd as usize] = src;
+            a.v[insn.rd as usize] = src & fp_elem_mask(insn.ftype);
         }
         FmovGpr => {
             // FMOV between GPR and FP register.
             // Direction: opcode bits[18:16] = 110 → FP to GPR, 111 → GPR to FP.
             let to_gpr = (insn.raw >> 16) & 7 == 0b110;
-            if insn.sf {
+            if (insn.raw >> 19) & 3 == 0b01 {
+                // rmode 01: FMOV Xd, Vn.D[1] / FMOV Vd.D[1], Xn. Writing the
+                // upper half keeps the lower 64 bits (issue #48).
+                if to_gpr {
+                    a.write_x(insn.rd, (a.v[insn.rn as usize] >> 64) as u64);
+                } else {
+                    let lo = a.v[insn.rd as usize] & u64::MAX as u128;
+                    a.v[insn.rd as usize] = lo | ((a.read_x(insn.rn) as u128) << 64);
+                }
+            } else if insn.sf {
                 if to_gpr {
                     a.write_x(insn.rd, a.v[insn.rn as usize] as u64);
                 } else {
@@ -44,12 +54,11 @@ pub fn exec_fp(
         FmovImm => {
             // 8-bit immediate to FP register
             let imm8 = insn.imm as u32;
-            let f32_val = fp_imm8_to_f32(imm8);
-            if insn.ftype == 1 {
-                a.v[insn.rd as usize] = (f64::from(f32_val)).to_bits() as u128;
+            a.v[insn.rd as usize] = if insn.ftype == 1 {
+                fp_imm8_to_f64(imm8).to_bits() as u128
             } else {
-                a.v[insn.rd as usize] = f32_val.to_bits() as u128;
-            }
+                fp_imm8_to_f32(imm8).to_bits() as u128
+            };
         }
         Fadd | Fsub | Fmul | Fdiv | Fmax | Fmin | Fmaxnm | Fminnm => {
             exec_fp_binary(a, insn);
@@ -63,6 +72,8 @@ pub fn exec_fp(
         Fcvt => {
             exec_fcvt(a, insn);
         }
+        Frint => exec_frint(a, insn),
+        ScvtfFixed | UcvtfFixed | FcvtzsFixed | FcvtzuFixed => exec_fp_fixed_convert(a, insn),
         FcvtzsGpr | FcvtzuGpr | ScvtfGpr | UcvtfGpr => {
             exec_fp_gpr_convert(a, insn);
         }
@@ -78,7 +89,7 @@ pub fn exec_fp(
             } else {
                 a.v[insn.rm as usize]
             };
-            a.v[insn.rd as usize] = val;
+            a.v[insn.rd as usize] = val & fp_elem_mask(insn.ftype);
         }
 
         // ── CRC32 / CRC32C ──────────────────────────────────────────────
@@ -106,20 +117,12 @@ pub fn exec_fp(
         // ── FP conditional compare ───────────────────────────────────────
         Fccmp | Fccmpe => {
             if a.eval_cond(insn.cond) {
-                // Use same logic as Fcmp
-                if insn.ftype == 1 {
-                    let rn = f64::from_bits(a.v[insn.rn as usize] as u64);
-                    let rm = f64::from_bits(a.v[insn.rm as usize] as u64);
-                    if rn.is_nan() || rm.is_nan() {
-                        a.set_nzcv(false, false, true, true);
-                    } else if rn == rm {
-                        a.set_nzcv(false, true, true, false);
-                    } else if rn < rm {
-                        a.set_nzcv(true, false, false, false);
-                    } else {
-                        a.set_nzcv(false, false, true, false);
-                    }
-                }
+                let (n, z, c, v) = fp_compare(
+                    insn.ftype,
+                    a.v[insn.rn as usize] as u64,
+                    a.v[insn.rm as usize] as u64,
+                );
+                a.set_nzcv(n, z, c, v);
             } else {
                 let nz = insn.nzcv_imm;
                 a.set_nzcv(nz & 8 != 0, nz & 4 != 0, nz & 2 != 0, nz & 1 != 0);
@@ -139,18 +142,22 @@ pub fn exec_fp(
 
         // ── FJCVTZS (v8.3 JSCVT): float64 → JS ToInt32 ──────────────────
         Fjcvtzs => {
+            // Arm ARM FPToFixedJS: truncate toward zero, take the integer
+            // modulo 2^32 (no saturation). Z = 1 only when the input was
+            // finite, the truncation exact, and the value an int32 that is
+            // not -0.0; N = C = V = 0.
             let d = f64::from_bits(a.v[insn.rn as usize] as u64);
-            let result: i32 = if d.is_nan() || d.is_infinite() || d == 0.0 {
-                0
+            let (result, z) = if d.is_finite() {
+                let t = d.trunc();
+                // fmod by 2^32 is exact, so this wraps without rounding.
+                let m = t % 4294967296.0;
+                let w = (m as i64) as u32;
+                let exact = t == d && !(d == 0.0 && d.is_sign_negative());
+                (w, exact && (-2147483648.0..=2147483647.0).contains(&d))
             } else {
-                // JavaScript ToInt32: truncate toward zero, mod 2^32, then sign-extend
-                let trunc = d as i64;
-                trunc as i32
+                (0, false)
             };
-            a.write_x(insn.rd, result as i64 as u64);
-            // FJCVTZS sets Z flag only (Z=1 if result==0 and conversion was exact)
-            // Simplified: set Z if result == 0
-            let z = result == 0;
+            a.write_w(insn.rd, result);
             a.nzcv = if z { 0x4000_0000 } else { 0 };
         }
 
@@ -172,7 +179,7 @@ pub fn exec_fp(
                     if insn.sf {
                         a.write_x(insn.rd, rounded as i64 as u64);
                     } else {
-                        a.write_x(insn.rd, rounded as i32 as i64 as u64);
+                        a.write_x(insn.rd, rounded as i32 as u32 as u64);
                     }
                 } else {
                     if insn.sf {
@@ -194,7 +201,7 @@ pub fn exec_fp(
                     if insn.sf {
                         a.write_x(insn.rd, rounded as i64 as u64);
                     } else {
-                        a.write_x(insn.rd, rounded as i32 as i64 as u64);
+                        a.write_x(insn.rd, rounded as i32 as u32 as u64);
                     }
                 } else {
                     if insn.sf {

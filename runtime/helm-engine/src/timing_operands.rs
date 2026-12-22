@@ -294,6 +294,9 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
         | O::ScalarFcvtzu
         | O::Fsqrt
         | O::Fcvt
+        | O::Frint
+        | O::FcvtzsFixed
+        | O::FcvtzuFixed
         | O::FcvtzsGpr
         | O::FcvtzuGpr
         | O::FcvtnsGpr
@@ -307,7 +310,7 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
         }
 
-        O::ScvtfGpr | O::UcvtfGpr | O::FmovGpr => {
+        O::ScvtfGpr | O::UcvtfGpr | O::ScvtfFixed | O::UcvtfFixed | O::FmovGpr => {
             push_aarch64_src_gp(&mut regs, &mut len, insn.rn, false);
         }
 
@@ -521,6 +524,8 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::LdapurH
         | O::Ldapur
         | O::Mrs
+        | O::FcvtzsFixed
+        | O::FcvtzuFixed
         | O::FcvtzsGpr
         | O::FcvtzuGpr
         | O::FcvtnsGpr
@@ -571,6 +576,9 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::Fnmadd
         | O::Fnmsub
         | O::Fcvt
+        | O::Frint
+        | O::ScvtfFixed
+        | O::UcvtfFixed
         | O::ScvtfGpr
         | O::UcvtfGpr
         | O::Fsel
