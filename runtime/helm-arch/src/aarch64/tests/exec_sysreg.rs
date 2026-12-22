@@ -741,3 +741,76 @@ fn physical_ids_are_read_at_el2_and_at_el1_without_a_hypervisor() {
         assert_eq!(c.x[1], c.mpidr_el1, "MPIDR_EL1 at EL{el}");
     }
 }
+
+/// Run `f` with this thread's diagnostics routed to a private file, and
+/// return the `aarch64-sysreg` stub lines it emitted.
+///
+/// Only the thread-local monitor is set, never the process-wide one, so
+/// tests running in parallel neither see nor disturb this capture.
+fn sysreg_stubs_during(tag: &str, f: impl FnOnce()) -> Vec<String> {
+    let path = std::env::temp_dir().join(format!(
+        "helm-arch-sysreg-stubs-{tag}-{}.log",
+        std::process::id()
+    ));
+    std::fs::remove_file(&path).ok();
+    let (sink, monitor) = helm_diag::DiagSink::open(&format!("file:{}", path.display())).unwrap();
+    helm_diag::DIAG_MONITOR.with(|cell| *cell.borrow_mut() = Some(monitor));
+    f();
+    // Drop the last sender so the drain thread exits, then join it.
+    helm_diag::DIAG_MONITOR.with(|cell| *cell.borrow_mut() = None);
+    drop(sink);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::remove_file(&path).ok();
+    text.lines()
+        .filter(|l| l.contains("aarch64-sysreg"))
+        .map(str::to_owned)
+        .collect()
+}
+
+// AFSR0/AFSR1 had no arm in read_sysreg/write_sysreg, so every access fell
+// through to the unknown-register catch-all and logged a STUB; a guest that
+// saves and restores EL1 context does that on every switch, and the noise hid
+// the stubs that matter. The AFSRs are IMPLEMENTATION DEFINED, and RAZ/WI is
+// a valid choice (Cortex-A57 makes them RES0), so they are modelled that way.
+// Issue #93.
+#[test]
+fn afsr_accesses_read_as_zero_ignore_writes_and_log_no_stub() {
+    // (op1, EL to run at): AFSRn_EL1, AFSRn_EL2, AFSRn_EL3.
+    for (op1, el) in [(0, 1), (4, 2), (6, 3)] {
+        let stubs = sysreg_stubs_during(&format!("afsr-op1-{op1}"), || {
+            let (mut c, mut m) = cpu_with_code(&[
+                encode_msr(1, 1, op1, 5, 1, 0), // MSR AFSR0_ELx, X1
+                encode_msr(1, 1, op1, 5, 1, 1), // MSR AFSR1_ELx, X1
+                encode_mrs(2, 1, op1, 5, 1, 0), // MRS X2, AFSR0_ELx
+                encode_mrs(3, 1, op1, 5, 1, 1), // MRS X3, AFSR1_ELx
+            ]);
+            c.current_el = el;
+            c.x[1] = 0xDEAD_BEEF;
+            c.x[2] = 0x1111;
+            c.x[3] = 0x2222;
+            for _ in 0..4 {
+                step(&mut c, &mut m).unwrap();
+            }
+            assert_eq!(c.current_el, el, "AFSR access at EL{el} must not trap");
+            assert_eq!(c.x[2], 0, "AFSR0 (op1={op1}) reads as zero");
+            assert_eq!(c.x[3], 0, "AFSR1 (op1={op1}) reads as zero");
+        });
+        assert!(
+            stubs.is_empty(),
+            "AFSR access (op1={op1}) logged: {stubs:?}"
+        );
+    }
+}
+
+// Neighbouring case: a register Helm really does not model still logs its
+// stub, so the test above cannot pass merely because capture stopped working.
+#[test]
+fn unknown_sysreg_access_still_logs_a_stub() {
+    let stubs = sysreg_stubs_during("unknown", || {
+        let (mut c, mut m) = cpu_with_code(&[encode_mrs(0, 1, 0, 15, 15, 7)]);
+        c.current_el = 1;
+        step(&mut c, &mut m).unwrap();
+    });
+    assert_eq!(stubs.len(), 1, "got: {stubs:?}");
+    assert!(stubs[0].contains("s3_0_c15_c15_7"), "got: {stubs:?}");
+}
