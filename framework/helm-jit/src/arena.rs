@@ -37,6 +37,16 @@ const X86_RET_OPCODE: u8 = 0xC3;
 /// Default arena capacity in bytes (64 MiB).
 pub const DEFAULT_ARENA_CAPACITY: usize = 64 * 1024 * 1024;
 
+/// Capacity of the arena an engine's JIT runtime shares between its tiers
+/// (1 GiB, QEMU's default code buffer for system emulation on 64-bit hosts).
+///
+/// A full arena is flushed wholesale, discarding the working set, so it must
+/// be large enough that this is rare: a 64 MiB arena filled 7 times in the
+/// first 800M instructions of an Alpine boot and recompiled 1.8x as many
+/// blocks (#105). `MAP_NORESERVE` means only touched pages cost memory, and
+/// 1 GiB keeps every chain within `jmp rel32` reach.
+pub const RUNTIME_ARENA_CAPACITY: usize = 1024 * 1024 * 1024;
+
 /// Free space below which the runtime flushes a full arena before compiling:
 /// well above the largest block, so a compile never half-fits.
 pub const ARENA_FLUSH_MARGIN: usize = 1024 * 1024;

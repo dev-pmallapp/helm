@@ -463,6 +463,8 @@ def _print_sim_stats(sim, wall: float, jit_args=None, stream=sys.stderr) -> None
         _stat("jit", "blocks_compiled", jc, "blocks", stream)
         _stat("jit", "blocks_executed", je, "dispatches", stream)
         _stat("jit", "fallbacks", jf, "", stream)
+        # Times the code arena filled and everything was flushed (#105).
+        _stat("jit", "arena_flushes", int(stats.get("jit_arena_flushes", 0)), "", stream)
         rejects = stats.get("jit_reject_reasons", {})
         if rejects:
             total = sum(rejects.values())

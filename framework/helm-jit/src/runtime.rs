@@ -82,7 +82,7 @@ pub enum Aarch64JitBackendMode {
 ///
 /// `None` (logged) if the mapping fails, which leaves the JIT unavailable.
 fn new_runtime_arena() -> Option<Arc<CodeArena>> {
-    match CodeArena::with_default_capacity() {
+    match CodeArena::new(crate::arena::RUNTIME_ARENA_CAPACITY) {
         Ok(arena) => Some(arena),
         Err(err) => {
             log::error!("helm-jit: cannot map the code arena, JIT disabled: {err}");
