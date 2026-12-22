@@ -89,7 +89,7 @@ fn bench_mips(c: &mut Criterion) {
                 b.iter_batched(
                     || {
                         let mut engine = make_engine();
-                        engine.set_jit(jit);
+                        engine.set_jit(jit).unwrap();
                         engine
                     },
                     |mut engine| {

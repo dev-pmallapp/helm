@@ -62,7 +62,7 @@ fn print_se_jit_unsupported_histogram() {
             ],
         )
         .expect("load AArch64 ELF");
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let mut remaining = max_insns;
     while remaining > 0 {

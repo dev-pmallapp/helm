@@ -909,18 +909,64 @@ impl<T: TimingModel> HelmEngine<T> {
         mismatched
     }
 
+    /// Choose whether the JIT code arena is mapped split-wx: one memfd mapped
+    /// twice, RW and RX, so no address is writable and executable at once
+    /// (QEMU's `-accel tcg,split-wx=on`, issue #107). Off (a single RWX
+    /// mapping) by default.
+    ///
+    /// Changing the mode discards the JIT runtime state (blocks, traces and
+    /// backends), so the next [`Self::set_jit`] builds a fresh arena of the new
+    /// kind. This is safe because it only happens between calls, never while
+    /// compiled code runs.
+    pub fn set_jit_split_wx(&mut self, on: bool) {
+        let mode = if on {
+            helm_jit::arena::CodeMemory::SplitWx
+        } else {
+            helm_jit::arena::CodeMemory::Rwx
+        };
+        if mode == self.jit_code_memory {
+            return;
+        }
+        self.jit_code_memory = mode;
+        self.jit_cache = None;
+        self.jit_trace_cache = None;
+        self.jit_trace_recorder = None;
+        self.jit_backend = None;
+        self.jit_hot_backend = None;
+        #[cfg(feature = "jit-stencil")]
+        {
+            self.jit_rv64_backend = None;
+        }
+    }
+
     /// Enable or disable HAJ (Helm Adaptive JIT).
-    pub fn set_jit(&mut self, enabled: bool) {
+    ///
+    /// # Errors
+    /// The code arena could not be mapped (for split-wx, e.g. memfd exec is
+    /// forbidden by `vm.memfd_noexec=2`). The JIT then stays disabled.
+    pub fn set_jit(&mut self, enabled: bool) -> Result<(), String> {
         self.jit_enabled = enabled;
         if enabled {
+            let memory = self.jit_code_memory;
+            let split = memory == helm_jit::arena::CodeMemory::SplitWx;
+            let fail = |e: std::io::Error| {
+                if split {
+                    format!("split-wx JIT code memory could not be set up: {e}")
+                } else {
+                    format!("JIT code memory could not be mapped: {e}")
+                }
+            };
             if self.isa == Isa::RiscV {
                 #[cfg(feature = "jit-stencil")]
-                if self.jit_rv64_backend.is_none()
-                    && helm_jit::runtime::ensure_rv64_jit_runtime_state(
+                if self.jit_rv64_backend.is_none() {
+                    if let Err(e) = helm_jit::runtime::ensure_rv64_jit_runtime_state(
                         &mut self.jit_cache,
                         &mut self.jit_rv64_backend,
-                    )
-                {
+                        memory,
+                    ) {
+                        self.jit_enabled = false;
+                        return Err(fail(e));
+                    }
                     log::info!("jit: RISC-V64 stencil backend enabled");
                 }
             } else {
@@ -948,14 +994,21 @@ impl<T: TimingModel> HelmEngine<T> {
                     }
                 };
 
-                let mode = ensure_aarch64_jit_runtime_state(
+                let mode = match ensure_aarch64_jit_runtime_state(
                     &mut self.jit_cache,
                     &mut self.jit_backend,
                     &mut self.jit_hot_backend,
                     &mut self.jit_trace_cache,
                     &mut self.jit_trace_recorder,
                     policy,
-                );
+                    memory,
+                ) {
+                    Ok(mode) => mode,
+                    Err(e) => {
+                        self.jit_enabled = false;
+                        return Err(fail(e));
+                    }
+                };
 
                 if backend_was_none {
                     match mode {
@@ -973,6 +1026,7 @@ impl<T: TimingModel> HelmEngine<T> {
                 }
             }
         }
+        Ok(())
     }
 
     /// Override shared JIT runtime policy knobs for this engine instance.
@@ -1786,11 +1840,24 @@ impl<T: TimingModel> HelmEngine<T> {
 
 impl HelmSim {
     /// Enable or disable the JIT backend.
-    pub fn set_jit(&mut self, enabled: bool) {
+    ///
+    /// # Errors
+    /// The JIT code arena could not be mapped; the JIT stays disabled.
+    pub fn set_jit(&mut self, enabled: bool) -> Result<(), String> {
         match self {
             Self::VirtualTiming(e) => e.set_jit(enabled),
             Self::IntervalTiming(e) => e.set_jit(enabled),
             Self::AccurateTiming(e) => e.set_jit(enabled),
+        }
+    }
+
+    /// Map the JIT code arena split-wx (RW and RX views of one memfd) instead
+    /// of one RWX mapping. Takes effect for the next [`Self::set_jit`].
+    pub fn set_jit_split_wx(&mut self, on: bool) {
+        match self {
+            Self::VirtualTiming(e) => e.set_jit_split_wx(on),
+            Self::IntervalTiming(e) => e.set_jit_split_wx(on),
+            Self::AccurateTiming(e) => e.set_jit_split_wx(on),
         }
     }
 

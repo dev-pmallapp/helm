@@ -9,12 +9,13 @@
 //! in this module takes it by shared reference (`stats: &JitPerfStats`).
 //! Hosts expose it via the [`JitRuntimeHost::jit_stats`] accessor.
 
+use std::io;
 use std::sync::Arc;
 
 use helm_arch::Aarch64Insn;
 use helm_stats::JitPerfStats;
 
-use crate::arena::CodeArena;
+use crate::arena::{CodeArena, CodeMemory};
 use crate::backend::JitBackend;
 use crate::block::CompiledBlock;
 use crate::cache::{BlockKey, CacheLookup, JitCache, JitTier, RejectedStart, PROMOTE_THRESHOLD};
@@ -80,15 +81,13 @@ pub enum Aarch64JitBackendMode {
 
 /// Map the one code arena an engine's JIT shares across every tier.
 ///
-/// `None` (logged) if the mapping fails, which leaves the JIT unavailable.
-fn new_runtime_arena() -> Option<Arc<CodeArena>> {
-    match CodeArena::new(crate::arena::RUNTIME_ARENA_CAPACITY) {
-        Ok(arena) => Some(arena),
-        Err(err) => {
-            log::error!("helm-jit: cannot map the code arena, JIT disabled: {err}");
-            None
-        }
-    }
+/// An error (logged) if the mapping fails, which leaves the JIT unavailable.
+/// A split-wx request that cannot be honoured is an error, never a silent
+/// fallback to RWX.
+fn new_runtime_arena(memory: CodeMemory) -> io::Result<Arc<CodeArena>> {
+    CodeArena::with_mode(crate::arena::RUNTIME_ARENA_CAPACITY, memory).inspect_err(|err| {
+        log::error!("helm-jit: cannot map the {memory:?} code arena, JIT disabled: {err}");
+    })
 }
 
 /// Drop every compiled block and trace and reuse the arena from the start.
@@ -104,6 +103,12 @@ fn flush_full_arena(cache: &mut JitCache, stats: &JitPerfStats) {
 }
 
 /// Ensure the shared runtime state required for AArch64 JIT execution exists.
+///
+/// `memory` selects how the code arena is mapped when it has to be created
+/// (issue #107); an existing cache keeps the arena it has.
+///
+/// # Errors
+/// The code arena could not be mapped.
 pub fn ensure_aarch64_jit_runtime_state(
     cache: &mut Option<JitCache>,
     backend: &mut Option<Box<dyn JitBackend>>,
@@ -111,18 +116,16 @@ pub fn ensure_aarch64_jit_runtime_state(
     trace_cache: &mut Option<TraceCache>,
     trace_recorder: &mut Option<TraceRecorder>,
     policy: Aarch64JitBackendPolicy,
-) -> Aarch64JitBackendMode {
+    memory: CodeMemory,
+) -> io::Result<Aarch64JitBackendMode> {
     // One arena for every tier, so a chain between any two blocks is always
     // within `jmp rel32` reach, and one flush frees everything.
     if cache.is_none() {
-        let Some(arena) = new_runtime_arena() else {
-            return Aarch64JitBackendMode::Unavailable;
-        };
-        *cache = Some(JitCache::with_arena(arena));
+        *cache = Some(JitCache::with_arena(new_runtime_arena(memory)?));
     }
     let arena = match cache.as_mut() {
         Some(cache) => Arc::clone(cache.arena()),
-        None => return Aarch64JitBackendMode::Unavailable,
+        None => return Ok(Aarch64JitBackendMode::Unavailable),
     };
     if trace_cache.is_none() {
         *trace_cache = Some(TraceCache::with_arena(Arc::clone(&arena)));
@@ -131,7 +134,7 @@ pub fn ensure_aarch64_jit_runtime_state(
         *trace_recorder = Some(TraceRecorder::default());
     }
 
-    match policy {
+    Ok(match policy {
         Aarch64JitBackendPolicy::DynasmOnly => {
             #[cfg(feature = "backend-dynasm")]
             {
@@ -182,31 +185,34 @@ pub fn ensure_aarch64_jit_runtime_state(
                 Aarch64JitBackendMode::Unavailable
             }
         }
-    }
+    })
 }
 
 /// Ensure the shared runtime state required for RISC-V64 stencil JIT exists.
+///
+/// `memory` selects how the code arena is mapped when it has to be created
+/// (issue #107).
+///
+/// # Errors
+/// The code arena could not be mapped.
 #[cfg(feature = "backend-stencil")]
 pub fn ensure_rv64_jit_runtime_state(
     cache: &mut Option<JitCache>,
     backend: &mut Option<Box<crate::stencil::StencilBackendRv64>>,
-) -> bool {
+    memory: CodeMemory,
+) -> io::Result<()> {
     if cache.is_none() {
-        let Some(arena) = new_runtime_arena() else {
-            return false;
-        };
-        *cache = Some(JitCache::with_arena(arena));
+        *cache = Some(JitCache::with_arena(new_runtime_arena(memory)?));
     }
     if backend.is_none() {
-        let Some(cache) = cache.as_mut() else {
-            return false;
-        };
-        let arena = Arc::clone(cache.arena());
-        *backend = Some(Box::new(crate::stencil::StencilBackendRv64::with_arena(
-            arena,
-        )));
+        if let Some(cache) = cache.as_mut() {
+            let arena = Arc::clone(cache.arena());
+            *backend = Some(Box::new(crate::stencil::StencilBackendRv64::with_arena(
+                arena,
+            )));
+        }
     }
-    true
+    Ok(())
 }
 
 /// Host-provided AArch64 memory/MMU surface for one JIT dispatch step.
@@ -1215,7 +1221,9 @@ mod tests {
             &mut trace_cache,
             &mut trace_recorder,
             Aarch64JitBackendPolicy::DynasmOnly,
-        );
+            CodeMemory::Rwx,
+        )
+        .unwrap();
 
         assert_eq!(mode, Aarch64JitBackendMode::DynasmOnly);
         assert!(cache.is_some());
@@ -1241,7 +1249,9 @@ mod tests {
             &mut trace_cache,
             &mut trace_recorder,
             Aarch64JitBackendPolicy::Tiered,
-        );
+            CodeMemory::Rwx,
+        )
+        .unwrap();
 
         assert_eq!(mode, Aarch64JitBackendMode::Tiered);
         assert_eq!(backend.as_ref().map(|b| b.name()), Some("stencil"));
@@ -1267,7 +1277,9 @@ mod tests {
             &mut trace_cache,
             &mut trace_recorder,
             Aarch64JitBackendPolicy::StencilOnly,
-        );
+            CodeMemory::Rwx,
+        )
+        .unwrap();
 
         assert_eq!(mode, Aarch64JitBackendMode::StencilOnly);
         assert_eq!(backend.as_ref().map(|b| b.name()), Some("stencil"));
@@ -1281,7 +1293,7 @@ mod tests {
         let mut cache = None;
         let mut backend = None;
 
-        assert!(ensure_rv64_jit_runtime_state(&mut cache, &mut backend));
+        ensure_rv64_jit_runtime_state(&mut cache, &mut backend, CodeMemory::Rwx).unwrap();
         assert!(cache.is_some());
         assert!(backend.is_some());
     }
@@ -2362,7 +2374,9 @@ mod tests {
             &mut trace_cache,
             &mut trace_recorder,
             Aarch64JitBackendPolicy::Tiered,
-        );
+            CodeMemory::Rwx,
+        )
+        .unwrap();
         assert_eq!(mode, Aarch64JitBackendMode::Tiered);
 
         let insns = [make_add(0x1000)];
@@ -2380,5 +2394,75 @@ mod tests {
         assert!(arena.contains(hot.entry as *const u8));
         let trace_arena = trace_cache.as_mut().expect("trace cache").arena().clone();
         assert!(Arc::ptr_eq(&arena, &trace_arena));
+    }
+
+    /// Compile a `cbnz x0, +0x10` block and its target (`add x2, x2, 1`) with
+    /// the runtime's own backend and arena, chain them, and return the byte at
+    /// the patched exit (read through the executable view) and the X2 the
+    /// chained pair leaves behind.
+    #[cfg(feature = "backend-dynasm")]
+    fn chain_two_blocks(memory: CodeMemory) -> (u8, u64) {
+        let mut cache = None;
+        let mut backend: Option<Box<dyn JitBackend>> = None;
+        let mut hot_backend: Option<Box<dyn JitBackend>> = None;
+        let mut trace_cache = None;
+        let mut trace_recorder = None;
+        ensure_aarch64_jit_runtime_state(
+            &mut cache,
+            &mut backend,
+            &mut hot_backend,
+            &mut trace_cache,
+            &mut trace_recorder,
+            Aarch64JitBackendPolicy::DynasmOnly,
+            memory,
+        )
+        .unwrap();
+        let cache = cache.as_mut().unwrap();
+        assert_eq!(cache.arena().mode(), memory);
+
+        let mut cbnz = Instruction::zeroed();
+        cbnz.opcode = Opcode::Cbnz;
+        cbnz.pc = 0x1000;
+        cbnz.imm = 0x10;
+        cbnz.sf = true;
+        let mut add = make_add(0x1010);
+        add.rd = 2;
+        add.rn = 2;
+        add.imm = 1;
+        add.sf = true;
+        let backend = backend.as_mut().unwrap();
+        let source = backend.compile_block(0x1000, &[cbnz]).unwrap();
+        let target = backend.compile_block(0x1010, &[add]).unwrap();
+        cache.insert(source);
+        cache.insert(target);
+        cache.link_waiters(0x1010);
+
+        let source = cache.lookup(0x1000).unwrap();
+        let site = source
+            .patch_sites
+            .iter()
+            .find(|s| s.target_pc == 0x1010)
+            .expect("taken exit");
+        assert!(site.linked);
+        let patched = unsafe { *source.code_rx().unwrap().add(site.byte_offset) };
+
+        let mut regs = [0u64; crate::regs::REG_COUNT];
+        regs[0] = 1;
+        let exit = unsafe { (source.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
+        assert_eq!(exit, EXIT_END_OF_BLOCK);
+        (patched, regs[2])
+    }
+
+    /// Issue #107: a chain patch is written through the RW view, so the CPU
+    /// only runs the new `jmp` if the RX view shows it. Chaining in a
+    /// split-wx arena must behave exactly as in an RWX one.
+    #[cfg(feature = "backend-dynasm")]
+    #[test]
+    fn split_wx_chained_blocks_run_like_rwx() {
+        let rwx = chain_two_blocks(CodeMemory::Rwx);
+        let split = chain_two_blocks(CodeMemory::SplitWx);
+        assert_eq!(split.0, 0xE9, "patch site must read back as jmp rel32");
+        assert_eq!(split, rwx);
+        assert_eq!(split.1, 1, "the chained target must run");
     }
 }
