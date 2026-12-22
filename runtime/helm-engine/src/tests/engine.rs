@@ -5322,3 +5322,238 @@ fn fs_jit_alternating_vcpus_each_run_on_their_own_registers() {
     }
     assert!(total >= BLOCKS - 4, "{total} blocks in all");
 }
+
+// ── Issue #111: lone system-register fallbacks in FS ─────────────────────
+
+/// `MSR DAIFSet, #2` / `MSR DAIFClr, #2`.
+#[cfg(feature = "jit")]
+const MSR_DAIFSET_2: u32 = 0xD503_42DF;
+#[cfg(feature = "jit")]
+const MSR_DAIFCLR_2: u32 = 0xD503_42FF;
+/// `TLBI VMALLE1` (a `Sys` instruction).
+#[cfg(feature = "jit")]
+const TLBI_VMALLE1: u32 = 0xD508_871F;
+
+/// Issue #111: FS compiled code cannot contain `MRS`, `MSR` or `SYS`, so each
+/// one is a block start the JIT refuses and the dispatcher interprets alone.
+/// Around that one interpreted instruction it committed the flat register
+/// image the vCPU's state already held, rebuilt it twice afterwards, and
+/// re-derived the vCPU activation and the whole dispatch context, although a
+/// system-register access that retires normally changes none of what they
+/// hold that a check cannot see. An idle L4Re guest interprets ~20 of these
+/// per timer tick, ~800 ns of host time each.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_lone_sysreg_fallback_does_not_rebuild_the_dispatch_context() {
+    const ITERS: u64 = 1_000;
+    for (name, insn) in [
+        ("MRS X1, TPIDR_EL1", encode_mrs(1, 1, 0, 13, 0, 4)),
+        ("MSR TPIDR_EL1, X0", encode_msr(0, 1, 0, 13, 0, 4)),
+        ("MSR DAIFSet, #2", MSR_DAIFSET_2),
+        ("TLBI VMALLE1", TLBI_VMALLE1),
+    ] {
+        // The refused instruction, then a block of its own: ADD, BR back.
+        let code = [insn, encode_add_imm(1, 0, 1, 0, 0), 0xD61F_00A0];
+        let mut engine = smp_engine(&[&code]);
+        {
+            let arch = &mut fs_board(&mut engine).vcpus[0].arch;
+            arch.write_x(5, 0x1000);
+            arch.tpidr_el1 = 0x1234;
+        }
+        engine.set_jit(true).unwrap();
+        crate::jit::FS_JIT_CONTEXT_REBUILDS.with(|n| n.set(0));
+
+        // Three instructions per iteration.
+        assert_eq!(engine.run_jit(3 * ITERS), crate::StopReason::Quantum);
+
+        let (ran, x1) = {
+            let arch = &fs_board(&mut engine).vcpus[0].arch;
+            (arch.read_x(0), arch.read_x(1))
+        };
+        assert!(ran >= ITERS - 2, "{name}: the loop ran only {ran} times");
+        if name.starts_with("MRS") {
+            assert_eq!(
+                x1, 0x1234,
+                "{name}: the interpreted MRS read the wrong value"
+            );
+        }
+        let rebuilds = crate::jit::FS_JIT_CONTEXT_REBUILDS.with(|n| n.get());
+        assert!(
+            rebuilds * 10 < ran,
+            "{name}: {rebuilds} context rebuilds for {ran} interpreted instructions"
+        );
+    }
+}
+
+/// The neighbours of the test above, issue #111: what lets the dispatcher keep
+/// its context after an interpreted system-register access is that the access
+/// retired normally and changed nothing the context was derived from. One
+/// that traps enters another EL: here `HCR_EL2.TVM` sends EL1's write of
+/// `TTBR0_EL1` to EL2, and the JIT must arrive where the interpreter does.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_jit_trapped_msr_enters_el2_like_the_interpreter() {
+    let code = [
+        encode_msr(3, 1, 0, 2, 0, 0),  // MSR TTBR0_EL1, X3  (traps: HCR_EL2.TVM)
+        encode_add_imm(1, 0, 1, 0, 0), // ADD X0, X0, #1     (never reached)
+        encode_b(-1),
+    ];
+    let run = |jit: bool| {
+        let mut engine = smp_engine(&[&code]);
+        engine
+            .with_system_memory_mut(|sys| fs_load_words(sys, 0x1400, &[encode_b(0)]))
+            .expect("system memory");
+        {
+            let arch = &mut fs_board(&mut engine).vcpus[0].arch;
+            arch.hcr_el2 = 1 << 26; // TVM
+            arch.vbar_el2 = 0x1000; // lower EL, AArch64, sync: + 0x400
+            arch.write_x(3, 0xDEAD_0000);
+        }
+        let stop = if jit {
+            engine.set_jit(true).unwrap();
+            engine.run_jit(50)
+        } else {
+            engine.run(50)
+        };
+        assert_eq!(stop, crate::StopReason::Quantum);
+        let a = &fs_board(&mut engine).vcpus[0].arch;
+        (
+            a.current_el,
+            a.pc,
+            a.elr_el2,
+            a.esr_el2,
+            a.ttbr0_el1,
+            a.read_x(0),
+        )
+    };
+    let interp = run(false);
+    assert_eq!(
+        (interp.0, interp.1, interp.2),
+        (2, 0x1400, 0x1000),
+        "interpreter: the MSR trapped to EL2"
+    );
+    assert_eq!(run(true), interp, "EL, PC, ELR_EL2, ESR_EL2, TTBR0_EL1, X0");
+}
+
+/// Issue #111, the other side: an interpreted `MSR` that changes the
+/// translation regime -- a new `TTBR0_EL1`, then `TLBI` -- must reach the
+/// next compiled load, which then reads the frame the new tables map.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_jit_msr_ttbr0_is_honoured_by_the_next_block() {
+    const L1B: u64 = 0x14000;
+    const L2B: u64 = 0x15000;
+    const L3B: u64 = 0x16000;
+    let code = [
+        0xF940_0022,                  // LDR X2, [X1]       (old tables: 0xAAAA)
+        encode_msr(3, 1, 0, 2, 0, 0), // MSR TTBR0_EL1, X3
+        TLBI_VMALLE1,                 // TLBI VMALLE1
+        0xF940_0024,                  // LDR X4, [X1]       (new tables: 0xBBBB)
+        encode_b(0),
+    ];
+    let run = |jit: bool| {
+        let mut engine = build_fs_mmu_engine(jit, &code, |m, a| {
+            fs_test_map(m, 0x20000, 0x30000);
+            m.ram.load_bytes(0x30000, &0xAAAAu64.to_le_bytes());
+            m.ram.load_bytes(0x40000, &0xBBBBu64.to_le_bytes());
+            m.ram.load_bytes(L1B, &(L2B | 0x3).to_le_bytes());
+            m.ram.load_bytes(L2B, &(L3B | 0x3).to_le_bytes());
+            let l3 = |va: u64| L3B + ((va >> 12) & 0x1FF) * 8;
+            m.ram
+                .load_bytes(l3(0x1000), &fs_test_leaf(0x1000).to_le_bytes());
+            m.ram
+                .load_bytes(l3(0x20000), &fs_test_leaf(0x40000).to_le_bytes());
+            a.write_x(1, 0x20000);
+            a.write_x(3, L1B);
+        });
+        let stop = if jit {
+            engine.run_jit(200)
+        } else {
+            engine.run(200)
+        };
+        assert_eq!(stop, crate::StopReason::Quantum);
+        let a = fs_a64(&mut engine);
+        (a.read_x(2), a.read_x(4), a.ttbr0_el1)
+    };
+    assert_eq!(run(false), (0xAAAA, 0xBBBB, L1B), "interpreter");
+    assert_eq!(run(true), (0xAAAA, 0xBBBB, L1B), "JIT");
+}
+
+/// Issue #111: an interpreted `MSR DAIFClr` that unmasks an interrupt already
+/// pending must have it taken before the next instruction, as on every other
+/// dispatch: the instruction after the `MSR` must not run first.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_jit_daifclr_takes_a_pending_irq_before_the_next_instruction() {
+    let code = [
+        MSR_DAIFCLR_2,                 // MSR DAIFClr, #2
+        encode_add_imm(1, 0, 1, 0, 0), // ADD X0, X0, #1
+        encode_b(-1),
+    ];
+    let setup = |m: &mut HelmAddressSpace, _: &mut Aarch64ArchState| {
+        // IRQ from the current EL with SP_ELx: VBAR + 0x280.
+        fs_load_words(m, 0x1280, &[encode_b(0)]);
+    };
+    let mut engine = build_fs_mmu_engine(true, &code, setup);
+    {
+        let a = fs_a64(&mut engine);
+        a.vbar_el1 = 0x1000;
+        a.daif = 0xF;
+    }
+    let line = Arc::new(AtomicBool::new(true));
+    fs_board(&mut engine).irq_lines.push(Arc::clone(&line));
+
+    assert_eq!(engine.run_jit(50), crate::StopReason::Quantum);
+    let a = fs_a64(&mut engine);
+    assert_eq!(
+        a.elr_el1, 0x1004,
+        "the IRQ must be taken right after the MSR"
+    );
+    assert_eq!(a.read_x(0), 0, "the ADD after the MSR ran before the IRQ");
+    assert!((0x1280..0x1284).contains(&a.pc), "pc = {:#x}", a.pc);
+}
+
+/// Issue #111: an interpreted write of a timer's compare value that makes it
+/// fire raises its interrupt at once (#79), before the next instruction --
+/// in the JIT as in the interpreter. The JIT then keeps running on that
+/// vCPU, and the interrupt must still be there, not lost to a stale view.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_jit_timer_cval_write_raises_its_interrupt_before_the_next_instruction() {
+    let code = [
+        0xD51B_E343,                   // MSR CNTV_CVAL_EL0, X3  (X3 = 0: expired)
+        encode_add_imm(1, 0, 1, 0, 0), // ADD X0, X0, #1
+        encode_b(-1),
+    ];
+    for jit in smp_modes() {
+        let mut engine = smp_engine(&[&code]);
+        {
+            let arch = &mut fs_board(&mut engine).vcpus[0].arch;
+            arch.cntv_ctl_el0 = 1;
+            arch.cntv_cval_el0 = u64::MAX;
+            arch.write_x(3, 0);
+        }
+        let mut run = |engine: &mut HelmEngine<VirtualTiming>, n: u64| {
+            let stop = if jit {
+                engine.set_jit(true).unwrap();
+                engine.run_jit(n)
+            } else {
+                engine.run(n)
+            };
+            assert_eq!(stop, crate::StopReason::Quantum);
+        };
+        run(&mut engine, 1);
+        assert_eq!(fs_board(&mut engine).vcpus[0].arch.pc, 0x1004, "jit={jit}");
+        assert_ne!(
+            vcpu_timer_ppis(&mut engine, 0) & (1 << 27),
+            0,
+            "jit={jit}: the timer's interrupt is not pending after the MSR"
+        );
+        run(&mut engine, 100);
+        assert_ne!(
+            vcpu_timer_ppis(&mut engine, 0) & (1 << 27),
+            0,
+            "jit={jit}: the timer's interrupt was lost"
+        );
+    }
+}
