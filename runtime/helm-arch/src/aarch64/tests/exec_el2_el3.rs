@@ -160,6 +160,7 @@ fn tvm_does_not_trap_el1_read_of_sctlr_el1() {
     step(&mut c, &mut m).unwrap();
 
     assert_eq!(c.current_el, 1, "an EL1 read is not trapped by TVM");
+    assert_eq!(c.pc, BASE + 4, "the MRS retired and execution moved on");
 }
 
 #[test]
