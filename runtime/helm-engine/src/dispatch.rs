@@ -271,6 +271,11 @@ const fn build_table() -> [ExecFn; 384] {
     table[Fccmpe as usize] = exec_fp;
     table[Fnmul as usize] = exec_fp;
     table[Fjcvtzs as usize] = exec_fp;
+    table[Frint as usize] = exec_fp;
+    table[ScvtfFixed as usize] = exec_fp;
+    table[UcvtfFixed as usize] = exec_fp;
+    table[FcvtzsFixed as usize] = exec_fp;
+    table[FcvtzuFixed as usize] = exec_fp;
 
     // ── System registers ─────────────────────────────────────────────────────
     table[Mrs as usize] = exec_sysreg;

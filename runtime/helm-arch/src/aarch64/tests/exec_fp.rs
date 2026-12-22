@@ -470,8 +470,8 @@ fn fcvtz_fixed_point_scales_truncates_and_saturates() {
     assert_eq!(c.x[0], 40);
     let c = run(0x1e59f020, |c| c.v[1] = dbits(-2.5));
     assert_eq!(c.x[0], 0);
-    // fcvtzu w0, s1, #32 : 1.5 -> 0x80000000, 3.0 saturates
-    let c = run(0x1e198020, |c| c.v[1] = sbits(1.5));
+    // fcvtzu w0, s1, #32 : 0.5 -> 0x80000000, 3.0 saturates
+    let c = run(0x1e198020, |c| c.v[1] = sbits(0.5));
     assert_eq!(c.x[0], 0x8000_0000);
     let c = run(0x1e198020, |c| c.v[1] = sbits(3.0));
     assert_eq!(c.x[0], 0xFFFF_FFFF);

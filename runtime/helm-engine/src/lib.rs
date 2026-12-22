@@ -4705,9 +4705,8 @@ pub(crate) fn classify_aarch64_opcode(
         | Fmax | Fmin | Fmaxnm | Fminnm | Fmadd | Fmsub | Fnmadd | Fnmsub | Fcmp | Fcmpe
         | Fccmp | Fccmpe | Fcvt | Fsel | FcvtzsGpr | FcvtzuGpr | ScvtfGpr | UcvtfGpr
         | FcvtnsGpr | FcvtnuGpr | FcvtmsGpr | FcvtmuGpr | FcvtpsGpr | FcvtpuGpr | FcvtasGpr
-        | FcvtauGpr | ScalarScvtf | ScalarUcvtf | ScalarFcvtzs | ScalarFcvtzu => {
-            (InsnClass::FpAlu, "FpAlu", false)
-        }
+        | FcvtauGpr | ScalarScvtf | ScalarUcvtf | ScalarFcvtzs | ScalarFcvtzu | Frint
+        | ScvtfFixed | UcvtfFixed | FcvtzsFixed | FcvtzuFixed => (InsnClass::FpAlu, "FpAlu", false),
 
         // System
         Nop | Wfi | Wfe | Sev | Sevl | Yield | Dmb | Dsb | Isb | Esb | Sb | Brk | Mrs | Msr
