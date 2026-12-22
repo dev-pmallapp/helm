@@ -162,6 +162,7 @@ pub fn exec_ldst(
             a.exclusive_addr = Some(base);
             a.exclusive_size = (sz * 2) as u8;
             a.exclusive_val = v0;
+            a.exclusive_val2 = v1;
         }
         Stxp | Stlxp => {
             let base = a.read_xsp(insn.rn);
@@ -174,7 +175,13 @@ pub fn exec_ldst(
             let current = mem
                 .read(base, sz, AccessType::Atomic)
                 .map_err(|e| mem_fault_load(e, base))?;
-            if a.exclusive_addr == Some(base) && (current & mask) == (a.exclusive_val & mask) {
+            let current2 = mem
+                .read(base.wrapping_add(sz as u64), sz, AccessType::Atomic)
+                .map_err(|e| mem_fault_load(e, base.wrapping_add(sz as u64)))?;
+            if a.exclusive_addr == Some(base)
+                && (current & mask) == (a.exclusive_val & mask)
+                && (current2 & mask) == (a.exclusive_val2 & mask)
+            {
                 let v0 = a.read_x(insn.rd);
                 let v1 = a.read_x(insn.pair_second);
                 write_mem(a, mem, base, sz, v0, AccessType::Atomic)
