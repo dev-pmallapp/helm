@@ -65,6 +65,104 @@ impl Default for JitSeTlb {
     }
 }
 
+// ── FS-mode inline TLB ──────────────────────────────────────────────────────
+
+/// One FS-mode JIT TLB entry (32 bytes: two entries share a cache line).
+///
+/// An entry describes **one** guest virtual page. `read_tag` / `write_tag`
+/// hold the page-aligned VA (`va & !0xFFF`) when that kind of access may skip
+/// the host helper, and [`JIT_FS_TLB_INVALID`] otherwise. The host address of
+/// a byte is `va + addend`.
+#[repr(C, align(32))]
+pub struct JitFsTlbEntry {
+    /// Page-aligned VA that loads may serve inline, or [`JIT_FS_TLB_INVALID`].
+    pub read_tag: u64,
+    /// Page-aligned VA that stores may serve inline, or [`JIT_FS_TLB_INVALID`].
+    pub write_tag: u64,
+    /// `host_page_ptr - va_page`, wrapping.
+    pub addend: u64,
+    _pad: u64,
+}
+
+/// Number of entries; the index is `(va >> 12) & 0xFF`.
+pub const JIT_FS_TLB_ENTRIES: usize = 256;
+
+/// Tag of an entry that serves nothing. It has the low 12 bits set, so it can
+/// never equal a masked address (the compiled check clears them).
+pub const JIT_FS_TLB_INVALID: u64 = u64::MAX;
+
+/// 256-entry direct-mapped inline TLB for FS-mode JIT memory accesses.
+///
+/// Unlike the SE TLB it maps a guest *virtual* page to host memory, so what
+/// is in it is only valid while the translation regime and the guest page
+/// tables are unchanged; the engine clears it whenever they might have
+/// changed. It never holds MMIO, page-table pages or pages a store has to
+/// observe (see `jit_fs_mem_write` in `helm-engine`).
+pub struct JitFsTlb {
+    pub entries: Box<[JitFsTlbEntry; JIT_FS_TLB_ENTRIES]>,
+}
+
+impl JitFsTlb {
+    pub fn new() -> Self {
+        Self {
+            entries: Box::new(std::array::from_fn(|_| JitFsTlbEntry {
+                read_tag: JIT_FS_TLB_INVALID,
+                write_tag: JIT_FS_TLB_INVALID,
+                addend: 0,
+                _pad: 0,
+            })),
+        }
+    }
+
+    /// Invalidate every entry.
+    pub fn clear(&mut self) {
+        for e in self.entries.iter_mut() {
+            e.read_tag = JIT_FS_TLB_INVALID;
+            e.write_tag = JIT_FS_TLB_INVALID;
+        }
+    }
+
+    /// Address of the first entry, as stored in the `REG_JIT_SE_TLB` slot.
+    pub fn entries_ptr(&self) -> u64 {
+        self.entries.as_ptr() as u64
+    }
+
+    fn entry_for(&mut self, va: u64) -> (&mut JitFsTlbEntry, u64) {
+        let page = va & !0xFFF;
+        (&mut self.entries[((va >> 12) & 0xFF) as usize], page)
+    }
+
+    /// Let loads from the page containing `va` skip the helper. `host_page`
+    /// is the host address of the start of the backing page.
+    pub fn fill_read(&mut self, va: u64, host_page: *mut u8) {
+        let (e, page) = self.entry_for(va);
+        if e.read_tag != page && e.write_tag != page {
+            // The entry held another page: it has one addend, so forget it.
+            e.read_tag = JIT_FS_TLB_INVALID;
+            e.write_tag = JIT_FS_TLB_INVALID;
+        }
+        e.addend = (host_page as u64).wrapping_sub(page);
+        e.read_tag = page;
+    }
+
+    /// Let stores to the page containing `va` skip the helper.
+    pub fn fill_write(&mut self, va: u64, host_page: *mut u8) {
+        let (e, page) = self.entry_for(va);
+        if e.read_tag != page && e.write_tag != page {
+            e.read_tag = JIT_FS_TLB_INVALID;
+            e.write_tag = JIT_FS_TLB_INVALID;
+        }
+        e.addend = (host_page as u64).wrapping_sub(page);
+        e.write_tag = page;
+    }
+}
+
+impl Default for JitFsTlb {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Fill a SE-mode TLB entry from `FlatMem` and perform the memory read.
 ///
 /// Called from JIT code on a TLB miss. Fills the TLB entry for the page,
@@ -495,6 +593,85 @@ fn psci_inline_stub(a: &mut Aarch64ArchState) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fs_entry(tlb: &JitFsTlb, va: u64) -> &JitFsTlbEntry {
+        &tlb.entries[((va >> 12) & 0xFF) as usize]
+    }
+
+    #[test]
+    fn fs_tlb_starts_with_every_tag_invalid() {
+        let tlb = JitFsTlb::new();
+        assert!(tlb
+            .entries
+            .iter()
+            .all(|e| { e.read_tag == JIT_FS_TLB_INVALID && e.write_tag == JIT_FS_TLB_INVALID }));
+        assert_eq!(tlb.entries_ptr(), tlb.entries.as_ptr() as u64);
+    }
+
+    #[test]
+    fn fs_tlb_invalid_tag_can_never_equal_a_masked_address() {
+        // The compiled check clears the low 12 bits (keeping at most the
+        // alignment bits of the size), so an invalid tag with all of them set
+        // never matches a real access.
+        assert_ne!(JIT_FS_TLB_INVALID & 0xFFF, 0);
+    }
+
+    #[test]
+    fn fs_tlb_fill_read_leaves_write_invalid_and_stores_the_addend() {
+        let mut tlb = JitFsTlb::new();
+        let mut page = [0u8; 4096];
+        tlb.fill_read(0xFFFF_0000_1234, page.as_mut_ptr());
+        let e = fs_entry(&tlb, 0xFFFF_0000_1000);
+        assert_eq!(e.read_tag, 0xFFFF_0000_1000);
+        assert_eq!(e.write_tag, JIT_FS_TLB_INVALID);
+        assert_eq!(
+            0xFFFF_0000_1234u64.wrapping_add(e.addend),
+            page.as_mut_ptr() as u64 + 0x234
+        );
+    }
+
+    #[test]
+    fn fs_tlb_fill_for_the_same_page_keeps_the_other_tag() {
+        let mut tlb = JitFsTlb::new();
+        let mut page = [0u8; 4096];
+        tlb.fill_read(0x5000, page.as_mut_ptr());
+        tlb.fill_write(0x5008, page.as_mut_ptr());
+        let e = fs_entry(&tlb, 0x5000);
+        assert_eq!((e.read_tag, e.write_tag), (0x5000, 0x5000));
+        tlb.fill_read(0x5010, page.as_mut_ptr());
+        let e = fs_entry(&tlb, 0x5000);
+        assert_eq!((e.read_tag, e.write_tag), (0x5000, 0x5000));
+    }
+
+    #[test]
+    fn fs_tlb_fill_for_another_page_drops_the_other_tag() {
+        // An entry has one addend, so a store-capable entry for page A must not
+        // survive a load fill for page B that maps to the same index.
+        let mut tlb = JitFsTlb::new();
+        let (mut a, mut b) = ([0u8; 4096], [0u8; 4096]);
+        let (page_a, page_b) = (0x5000u64, 0x5000 + 256 * 0x1000);
+        tlb.fill_write(page_a, a.as_mut_ptr());
+        tlb.fill_read(page_b, b.as_mut_ptr());
+        let e = fs_entry(&tlb, page_a);
+        assert_eq!((e.read_tag, e.write_tag), (page_b, JIT_FS_TLB_INVALID));
+        assert_eq!(page_b.wrapping_add(e.addend), b.as_mut_ptr() as u64);
+        tlb.fill_write(page_a, a.as_mut_ptr());
+        let e = fs_entry(&tlb, page_a);
+        assert_eq!((e.read_tag, e.write_tag), (JIT_FS_TLB_INVALID, page_a));
+    }
+
+    #[test]
+    fn fs_tlb_clear_invalidates_everything() {
+        let mut tlb = JitFsTlb::new();
+        let mut page = [0u8; 4096];
+        tlb.fill_read(0x5000, page.as_mut_ptr());
+        tlb.fill_write(0x5000, page.as_mut_ptr());
+        tlb.clear();
+        assert!(tlb
+            .entries
+            .iter()
+            .all(|e| { e.read_tag == JIT_FS_TLB_INVALID && e.write_tag == JIT_FS_TLB_INVALID }));
+    }
 
     #[test]
     fn se_tlb_fill_and_read_uses_entries_base_pointer() {

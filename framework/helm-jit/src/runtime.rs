@@ -175,6 +175,11 @@ pub enum Aarch64JitMemoryMode<'a> {
         read_fn: JitMemReadFn,
         /// Stores `size` bytes to a guest address.
         write_fn: JitMemWriteFn,
+        /// First entry of the host's [`helpers::JitFsTlb`], or `None` to send
+        /// every access to `read_fn` / `write_fn`. Compiled code serves hits
+        /// itself and calls the functions on a miss; the host fills the TLB
+        /// from them and owns its invalidation.
+        fs_tlb: Option<*mut helpers::JitFsTlbEntry>,
     },
 }
 
@@ -201,11 +206,12 @@ pub fn prepare_aarch64_jit_dispatch_context(
             mem_ptr,
             read_fn,
             write_fn,
+            fs_tlb,
         } => {
             flat_regs[REG_JIT_MEM_READ] = read_fn as *const () as u64;
             flat_regs[REG_JIT_MEM_WRITE] = write_fn as *const () as u64;
-            // No inline TLB: every access goes through the host.
-            flat_regs[REG_JIT_SE_TLB] = 0;
+            // 0 turns the inline TLB off: every access goes through the host.
+            flat_regs[REG_JIT_SE_TLB] = fs_tlb.map_or(0, |entries| entries as u64);
             mem_ptr
         }
     }
@@ -1075,13 +1081,30 @@ mod tests {
                 mem_ptr,
                 read_fn: read,
                 write_fn: write,
+                fs_tlb: None,
             },
         );
 
         assert_eq!(ctx, mem_ptr);
         assert_eq!(flat_regs[REG_JIT_MEM_READ], read as *const () as u64);
         assert_eq!(flat_regs[REG_JIT_MEM_WRITE], write as *const () as u64);
-        assert_eq!(flat_regs[REG_JIT_SE_TLB], 0, "no inline TLB in FS mode");
+        assert_eq!(
+            flat_regs[REG_JIT_SE_TLB], 0,
+            "no inline TLB unless the host provides one"
+        );
+
+        let mut tlb = helpers::JitFsTlb::new();
+        let entries = tlb.entries.as_mut_ptr();
+        prepare_aarch64_jit_dispatch_context(
+            &mut flat_regs,
+            Aarch64JitMemoryMode::Host {
+                mem_ptr,
+                read_fn: read,
+                write_fn: write,
+                fs_tlb: Some(entries),
+            },
+        );
+        assert_eq!(flat_regs[REG_JIT_SE_TLB], entries as u64);
     }
 
     #[cfg(feature = "backend-dynasm")]

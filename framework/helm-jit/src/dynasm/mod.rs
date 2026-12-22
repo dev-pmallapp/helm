@@ -125,7 +125,7 @@ impl JitBackend for DynasmBackend {
             }
             insns = &insns[..stop];
         }
-        compile_block(pc, insns)
+        compile_block_for(pc, insns, self.fs_mode)
     }
 
     fn name(&self) -> &str {
@@ -152,6 +152,12 @@ impl JitBackend for DynasmBackend {
 /// - `Some(CompiledBlock)` on success (at least one instruction compiled)
 /// - `None` if the first instruction is unsupported
 pub fn compile_block(pc: u64, insns: &[Instruction]) -> Option<CompiledBlock> {
+    compile_block_for(pc, insns, false)
+}
+
+/// [`compile_block`] for a given memory regime: `fs` makes loads and stores use
+/// the FS inline TLB (`JitFsTlb`) instead of the SE one (`JitSeTlb`).
+pub fn compile_block_for(pc: u64, insns: &[Instruction], fs: bool) -> Option<CompiledBlock> {
     if insns.is_empty() {
         return None;
     }
@@ -178,7 +184,7 @@ pub fn compile_block(pc: u64, insns: &[Instruction]) -> Option<CompiledBlock> {
         }
 
         let insn = &insns[i];
-        match emit::emit_insn(&mut ops, insn, &mut patch_sites, insn_count) {
+        match emit::emit_insn(&mut ops, insn, &mut patch_sites, insn_count, fs) {
             Some(true) => {
                 // Block-terminating instruction (branch). The emitter already
                 // wrote the PC update, exit code, and `ret`.
@@ -598,6 +604,59 @@ mod tests {
             nzcv & (1 << 28) == 0,
             "V flag should be clear, nzcv={nzcv:#x}"
         );
+    }
+
+    /// FS write helper whose result is the `u64` its memory pointer points at
+    /// (0 = success, 1 = fault); on success it records the value stored.
+    extern "C" fn scripted_write(mem: *mut u8, _addr: u64, val: u64, _size: u32) -> u64 {
+        let slot = unsafe { &mut *mem.cast::<[u64; 2]>() };
+        if slot[0] == 0 {
+            slot[1] = val;
+        }
+        slot[0]
+    }
+
+    /// Run `STR X2, [X0]` as an FS block whose inline TLB misses, against a
+    /// write helper that returns `helper_result`. Returns the exit code, the
+    /// flat registers, and the value the helper saw.
+    fn run_fs_store_that_misses(helper_result: u64) -> (u64, [u64; crate::regs::REG_COUNT], u64) {
+        let insn = aarch64_decode(0xF900_0002, 0x1000).expect("decode STR X2, [X0]");
+        let mut backend = DynasmBackend::new();
+        backend.set_system_mode(true);
+        let block = backend.compile_block(0x1000, &[insn]).expect("compile");
+        let tlb = crate::helpers::JitFsTlb::new(); // every tag invalid: a miss
+        let mut regs = [0u64; crate::regs::REG_COUNT];
+        regs[0] = 0x5000;
+        regs[1] = 0x1111_2222_3333_4444;
+        regs[2] = 0xAABB_CCDD;
+        regs[crate::regs::REG_JIT_SE_TLB] = tlb.entries_ptr();
+        regs[crate::regs::REG_JIT_MEM_WRITE] = scripted_write as *const () as u64;
+        let mut slot = [helper_result, 0u64];
+        let exit = unsafe { (block.entry)(regs.as_mut_ptr(), slot.as_mut_ptr().cast()) };
+        (exit, regs, slot[1])
+    }
+
+    /// The FS store's inline check borrowed r9, which is guest X1, to hold the
+    /// masked address, and only restored it on the paths that finish inline.
+    /// A miss went to the helper with the masked address still in r9, so a
+    /// store that faulted (every COW or demand-paging fault) flushed that
+    /// address into X1 on the way out, and the interpreter re-ran the store
+    /// with a corrupt X1. Issue #33.
+    #[test]
+    fn faulting_fs_store_leaves_x1_untouched() {
+        let (exit, regs, _) = run_fs_store_that_misses(1);
+        assert_eq!(exit, crate::block::EXIT_EXCEPTION);
+        assert_eq!(regs[1], 0x1111_2222_3333_4444, "X1 after a faulting store");
+    }
+
+    /// Neighbouring case: a store the helper completes leaves X1 alone too,
+    /// and the helper gets the value.
+    #[test]
+    fn completed_fs_store_through_the_helper_leaves_x1_untouched() {
+        let (exit, regs, stored) = run_fs_store_that_misses(0);
+        assert_eq!(exit, EXIT_END_OF_BLOCK);
+        assert_eq!(regs[1], 0x1111_2222_3333_4444);
+        assert_eq!(stored, 0xAABB_CCDD);
     }
 
     #[test]
@@ -1668,6 +1727,43 @@ mod tests {
         0
     }
 
+    /// What the FS miss helpers below get as their memory pointer: the guest
+    /// memory and the inline TLB they fill, as the engine's helpers do.
+    struct FsCtx {
+        mem: WrapMem,
+        tlb: crate::helpers::JitFsTlb,
+    }
+
+    /// Tag the page for `kind` accesses when the access stayed inside it. The
+    /// whole address space is one 4 KiB buffer, so page P is at `buf - P`.
+    fn fill_wrap_tlb(ctx: &mut FsCtx, addr: u64, size: u32, write: bool) {
+        if !matches!(size, 1 | 2 | 4 | 8) || (addr & 0xFFF) + u64::from(size) > 0x1000 {
+            return;
+        }
+        let host = ctx.mem.0.as_mut_ptr();
+        if write {
+            ctx.tlb.fill_write(addr, host);
+        } else {
+            ctx.tlb.fill_read(addr, host);
+        }
+    }
+
+    extern "C" fn fs_wrap_read(ctx: *mut u8, addr: u64, size: u32, out: *mut u64) -> u64 {
+        let ctx = unsafe { &mut *ctx.cast::<FsCtx>() };
+        unsafe { *out = ctx.mem.read(addr, size as usize, AccessType::Load).unwrap() };
+        fill_wrap_tlb(ctx, addr, size, false);
+        0
+    }
+
+    extern "C" fn fs_wrap_write(ctx: *mut u8, addr: u64, val: u64, size: u32) -> u64 {
+        let ctx = unsafe { &mut *ctx.cast::<FsCtx>() };
+        ctx.mem
+            .write(addr, size as usize, val, AccessType::Store)
+            .unwrap();
+        fill_wrap_tlb(ctx, addr, size, true);
+        0
+    }
+
     fn copy_of(a: &Aarch64ArchState) -> Aarch64ArchState {
         let mut copy = Aarch64ArchState::default();
         flat_to_arch(&mut arch_to_flat(a), &mut copy);
@@ -1676,56 +1772,90 @@ mod tests {
 
     /// Run `insns` as one block and through the interpreter, from the same
     /// state, and describe how the results differ.
-    fn difference(insns: &[Instruction], init: &Aarch64ArchState, mem: &WrapMem) -> Option<String> {
-        let (mut jit_mem, mut interp_mem) = (mem.clone(), mem.clone());
-        let block = compile_block(init.pc, insns).unwrap();
-        let mut flat = arch_to_flat(init);
-        flat[crate::regs::REG_JIT_MEM_READ] = wrap_read as *const () as u64;
-        flat[crate::regs::REG_JIT_MEM_WRITE] = wrap_write as *const () as u64;
-        let mem_ptr = std::ptr::from_mut(&mut jit_mem).cast();
-        let exit = unsafe { (block.entry)(flat.as_mut_ptr(), mem_ptr) };
-        assert_eq!(exit, EXIT_END_OF_BLOCK);
-        let retired = flat[crate::regs::REG_JIT_RETIRED];
-        let mut jit = copy_of(init);
-        flat_to_arch(&mut flat, &mut jit);
+    ///
+    /// `fs` compiles for full-system mode, with an inline TLB that the miss
+    /// helpers fill, and runs the block twice: cold, then again with the TLB
+    /// the first run left behind, so the hit path is compared as well as the
+    /// miss path. Issue #33.
+    fn difference(
+        insns: &[Instruction],
+        init: &Aarch64ArchState,
+        mem: &WrapMem,
+        fs: bool,
+    ) -> Option<String> {
+        let block = compile_block_for(init.pc, insns, fs)?;
+        let mut se_mem = mem.clone();
+        let mut fs_ctx = FsCtx {
+            mem: mem.clone(),
+            tlb: crate::helpers::JitFsTlb::new(),
+        };
+        let passes = if fs { 2 } else { 1 };
+        for pass in 0..passes {
+            let mut interp_mem = mem.clone();
+            let mut flat = arch_to_flat(init);
+            let mem_ptr: *mut u8 = if fs {
+                // Same buffer every pass: the warm entries point into it.
+                fs_ctx.mem.0.copy_from_slice(&mem.0);
+                flat[crate::regs::REG_JIT_MEM_READ] = fs_wrap_read as *const () as u64;
+                flat[crate::regs::REG_JIT_MEM_WRITE] = fs_wrap_write as *const () as u64;
+                flat[crate::regs::REG_JIT_SE_TLB] = fs_ctx.tlb.entries_ptr();
+                std::ptr::from_mut(&mut fs_ctx).cast()
+            } else {
+                flat[crate::regs::REG_JIT_MEM_READ] = wrap_read as *const () as u64;
+                flat[crate::regs::REG_JIT_MEM_WRITE] = wrap_write as *const () as u64;
+                std::ptr::from_mut(&mut se_mem).cast()
+            };
+            let exit = unsafe { (block.entry)(flat.as_mut_ptr(), mem_ptr) };
+            assert_eq!(exit, EXIT_END_OF_BLOCK);
+            let jit_mem = if fs { &fs_ctx.mem } else { &se_mem };
+            let retired = flat[crate::regs::REG_JIT_RETIRED];
+            let mut jit = copy_of(init);
+            flat_to_arch(&mut flat, &mut jit);
 
-        let mut interp = copy_of(init);
-        for insn in insns.iter().take(retired as usize) {
-            if interp.pc != insn.pc {
-                break; // a retire count past a taken branch shows up in PC
+            let mut interp = copy_of(init);
+            for insn in insns.iter().take(retired as usize) {
+                if interp.pc != insn.pc {
+                    break; // a retire count past a taken branch shows up in PC
+                }
+                match aarch64_execute(insn, &mut interp, &mut interp_mem, None) {
+                    Ok(true) => {}
+                    Ok(false) => interp.pc += 4,
+                    Err(e) => panic!("{insn:?}: {e}"),
+                }
             }
-            match aarch64_execute(insn, &mut interp, &mut interp_mem, None) {
-                Ok(true) => {}
-                Ok(false) => interp.pc += 4,
-                Err(e) => panic!("{insn:?}: {e}"),
-            }
-        }
 
-        let same = jit.x == interp.x
-            && jit.sp == interp.sp
-            && jit.pc == interp.pc
-            && jit.nzcv == interp.nzcv
-            && jit.v == interp.v
-            && jit_mem == interp_mem;
-        if same {
-            return None;
+            let same = jit.x == interp.x
+                && jit.sp == interp.sp
+                && jit.pc == interp.pc
+                && jit.nzcv == interp.nzcv
+                && jit.v == interp.v
+                && *jit_mem == interp_mem;
+            if same {
+                continue;
+            }
+            let regs: Vec<String> = (0..31)
+                .filter(|&i| jit.x[i] != interp.x[i])
+                .map(|i| format!("x{i} jit={:#x} interp={:#x}", jit.x[i], interp.x[i]))
+                .collect();
+            let raws: Vec<String> = insns.iter().map(|i| format!("{:08x}", i.raw)).collect();
+            return Some(format!(
+                "{raws:?} {} retired={retired} {regs:?} sp {:#x}/{:#x} pc {:#x}/{:#x} nzcv {:#x}/{:#x} from {:#x} same memory: {}",
+                if fs {
+                    if pass == 0 { "(FS, cold)" } else { "(FS, warm)" }
+                } else {
+                    "(SE)"
+                },
+                jit.sp,
+                interp.sp,
+                jit.pc,
+                interp.pc,
+                jit.nzcv,
+                interp.nzcv,
+                init.nzcv,
+                *jit_mem == interp_mem
+            ));
         }
-        let regs: Vec<String> = (0..31)
-            .filter(|&i| jit.x[i] != interp.x[i])
-            .map(|i| format!("x{i} jit={:#x} interp={:#x}", jit.x[i], interp.x[i]))
-            .collect();
-        let raws: Vec<String> = insns.iter().map(|i| format!("{:08x}", i.raw)).collect();
-        Some(format!(
-            "{raws:?} retired={retired} {regs:?} sp {:#x}/{:#x} pc {:#x}/{:#x} nzcv {:#x}/{:#x} from {:#x} same memory: {}",
-            jit.sp,
-            interp.sp,
-            jit.pc,
-            interp.pc,
-            jit.nzcv,
-            interp.nzcv,
-            init.nzcv,
-            jit_mem == interp_mem
-        ))
+        None
     }
 
     fn assert_same_with_memory(raw: u32, label: &str) {
@@ -1737,7 +1867,13 @@ mod tests {
         let insn = aarch64_decode(raw, init.pc).unwrap();
         // Every byte has its top bit set, so each signed load is negative.
         let mem = WrapMem((0..4096u32).map(|i| i as u8 | 0x80).collect());
-        assert_eq!(difference(&[insn], &init, &mem), None, "{label}");
+        for fs in [false, true] {
+            assert_eq!(
+                difference(&[insn], &init, &mem, fs),
+                None,
+                "{label}, fs {fs}"
+            );
+        }
     }
 
     /// LDPSW shares an opcode with LDP and differs only in `signed_load`, which
@@ -1916,8 +2052,11 @@ mod tests {
             for op in &ops {
                 *seen.entry(op.clone()).or_default() += 1;
             }
-            if let Some(why) = difference(&insns, &init, &mem) {
-                failures.entry(ops.join(",")).or_insert(why);
+            // The same sequence for SE, and for FS with its inline TLB.
+            for fs in [false, true] {
+                if let Some(why) = difference(&insns, &init, &mem, fs) {
+                    failures.entry(ops.join(",")).or_insert(why);
+                }
             }
         }
 

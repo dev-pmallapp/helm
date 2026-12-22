@@ -263,7 +263,10 @@ fn emit_mem_write(ops: &mut Assembler, size: u32) {
 /// Input: `rax` = guest effective address.
 /// Output: `rax` = loaded value (zero-extended to 64 bits).
 /// Clobbers: `rcx`, `rdx`, `r9` (all caller-saved).
-fn emit_tlb_load(ops: &mut Assembler, size: u32) {
+fn emit_tlb_load(ops: &mut Assembler, size: u32, fs: bool) {
+    if fs {
+        return emit_fs_tlb_load(ops, size);
+    }
     let tlb_off = reg_offset(REG_JIT_SE_TLB); // slot 44 → offset into flat array
     let tmp_off = reg_offset(REG_JIT_TMP0);
 
@@ -351,7 +354,10 @@ fn emit_tlb_load(ops: &mut Assembler, size: u32) {
 ///
 /// Input: `rax` = guest effective address, `rcx` = value to write.
 /// Clobbers: `rdx`, `r9` (caller-saved).
-fn emit_tlb_store(ops: &mut Assembler, size: u32) {
+fn emit_tlb_store(ops: &mut Assembler, size: u32, fs: bool) {
+    if fs {
+        return emit_fs_tlb_store(ops, size);
+    }
     let tlb_off = reg_offset(REG_JIT_SE_TLB);
     let tmp_off = reg_offset(REG_JIT_TMP0);
 
@@ -427,6 +433,108 @@ fn emit_tlb_store(ops: &mut Assembler, size: u32) {
     );
 }
 
+/// Mask a compiled FS access applies to its address before comparing it with a
+/// tag: clears the page offset but keeps the low `size - 1` bits, so that a
+/// misaligned access (which includes every page-crossing one) can never equal
+/// a page-aligned tag and takes the helper. Sign-extended to 64 bits.
+fn fs_tlb_mask(size: u32) -> i32 {
+    -4096 | (size as i32 - 1)
+}
+
+/// Emit an inline TLB load (FS mode).
+///
+/// Same contract as [`emit_tlb_load`]. The slot at `REG_JIT_SE_TLB` holds the
+/// address of a [`crate::helpers::JitFsTlb`], or 0 when the engine wants every
+/// access to go through the host. A hit needs the page to be tagged for reads
+/// and the access to be aligned; anything else, including every miss, calls
+/// the generic read helper, which does the translation (and the fill).
+fn emit_fs_tlb_load(ops: &mut Assembler, size: u32) {
+    let tlb_off = reg_offset(REG_JIT_SE_TLB);
+    let tmp_off = reg_offset(REG_JIT_TMP0);
+    let mask = fs_tlb_mask(size);
+
+    dynasm!(ops
+        // r9 is pinned guest X1. Preserve it across the inline TLB fast path.
+        ; mov QWORD [rdi + tmp_off], r9
+        ; cmp QWORD [rdi + tlb_off], 0
+        ; je >helper_read
+        ; mov rcx, rax
+        ; shr rcx, 12
+        ; and ecx, 0xFF                  // index
+        ; shl rcx, 5                     // entry_size = 32 bytes
+        ; add rcx, QWORD [rdi + tlb_off] // rcx = &tlb[idx]
+        ; mov rdx, rax
+        ; and rdx, mask                  // page | alignment bits
+        ; cmp rdx, QWORD [rcx]           // == read_tag?
+        ; jne >helper_read
+        ; mov rdx, rax
+        ; add rdx, QWORD [rcx + 16]      // host address = va + addend
+    );
+    match size {
+        1 => dynasm!(ops ; movzx eax, BYTE [rdx]),
+        2 => dynasm!(ops ; movzx eax, WORD [rdx]),
+        4 => dynasm!(ops ; mov eax, DWORD [rdx]),
+        8 => dynasm!(ops ; mov rax, QWORD [rdx]),
+        _ => unreachable!(),
+    }
+    dynasm!(ops
+        ; jmp >tlb_done
+        ; helper_read:
+    );
+    emit_mem_read(ops, size);
+    dynasm!(ops
+        ; tlb_done:
+        ; mov r9, QWORD [rdi + tmp_off]
+    );
+}
+
+/// Emit an inline TLB store (FS mode).
+///
+/// Same contract as [`emit_tlb_store`], with the entry's `write_tag`. A page
+/// that holds a page table, device registers, or an exclusive reservation is
+/// never tagged for writes, so such stores always reach the helper.
+fn emit_fs_tlb_store(ops: &mut Assembler, size: u32) {
+    let tlb_off = reg_offset(REG_JIT_SE_TLB);
+    let tmp_off = reg_offset(REG_JIT_TMP0);
+    let mask = fs_tlb_mask(size);
+
+    dynasm!(ops
+        ; mov QWORD [rdi + tmp_off], r9
+        ; cmp QWORD [rdi + tlb_off], 0
+        ; je >helper_write
+        ; mov rdx, rax
+        ; shr rdx, 12
+        ; and edx, 0xFF
+        ; shl rdx, 5
+        ; add rdx, QWORD [rdi + tlb_off] // rdx = &tlb[idx]
+        ; mov r9, rax
+        ; and r9, mask
+        ; cmp r9, QWORD [rdx + 8]        // == write_tag?
+        ; jne >helper_write
+        ; mov r9, rax
+        ; add r9, QWORD [rdx + 16]       // host address = va + addend
+    );
+    match size {
+        1 => dynasm!(ops ; mov BYTE [r9], cl),
+        2 => dynasm!(ops ; mov WORD [r9], cx),
+        4 => dynasm!(ops ; mov DWORD [r9], ecx),
+        8 => dynasm!(ops ; mov QWORD [r9], rcx),
+        _ => unreachable!(),
+    }
+    dynasm!(ops
+        ; jmp >tlb_store_done
+        ; helper_write:
+        // The inline check clobbered r9 (guest X1) with the masked address;
+        // the helper path pushes and may fault-exit with it, so put it back.
+        ; mov r9, QWORD [rdi + tmp_off]
+    );
+    emit_mem_write(ops, size);
+    dynasm!(ops
+        ; tlb_store_done:
+        ; mov r9, QWORD [rdi + tmp_off]
+    );
+}
+
 /// Emit the fault handler with a jump-over on the normal path.
 ///
 /// On fault: flush pinned regs, store faulting PC, return EXIT_EXCEPTION.
@@ -462,7 +570,7 @@ fn emit_fault_exit(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
 /// Handles: LDR, LDRB, LDRH, LDRSB, LDRSH, LDRSW.
 ///
 /// Internal scratch convention: `rax` = effective address (passed to emit_mem_read).
-pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
+pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32, fs: bool) {
     let base_slot = if insn.rn == 31 {
         REG_SP
     } else {
@@ -488,7 +596,7 @@ pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
 
     // Inline TLB load (rax = effective address on entry).
     // Falls back to jit_se_tlb_fill_and_read on miss.
-    emit_tlb_load(ops, size);
+    emit_tlb_load(ops, size, fs);
     // After: rax = loaded value (on success).
 
     // Sign-extend if needed.
@@ -526,7 +634,7 @@ pub fn emit_ldr_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
 /// Internal scratch convention:
 /// - `rax` = effective address (passed to emit_mem_write)
 /// - `rcx` = value to write  (passed to emit_mem_write)
-pub fn emit_str_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
+pub fn emit_str_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32, fs: bool) {
     let base_slot = if insn.rn == 31 {
         REG_SP
     } else {
@@ -549,7 +657,7 @@ pub fn emit_str_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
 
     dynasm!(ops ; mov rax, QWORD [rdi + stash_off]);
 
-    emit_tlb_store(ops, size);
+    emit_tlb_store(ops, size, fs);
 
     emit_index_writeback(ops, insn, base_slot);
 
@@ -562,7 +670,7 @@ pub fn emit_str_imm(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
 ///
 /// Uses slot 38 (reserved scratch) in the flat array to stash the base
 /// address between the two memory read calls.
-pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
+pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32, fs: bool) {
     let base_slot = if insn.rn == 31 {
         REG_SP
     } else {
@@ -592,7 +700,7 @@ pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
 
     // Stash effective address in reserved flat slot 38.
     dynasm!(ops ; mov QWORD [rdi + stash_off], rax);
-    emit_tlb_load(ops, size); // rax → rax = loaded value
+    emit_tlb_load(ops, size, fs); // rax → rax = loaded value
     if insn.signed_load {
         dynasm!(ops ; movsxd rax, eax); // LDPSW
     }
@@ -609,7 +717,7 @@ pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
         ; mov rax, QWORD [rdi + stash_off]
         ; add rax, size as i32
     );
-    emit_tlb_load(ops, size);
+    emit_tlb_load(ops, size, fs);
     if insn.signed_load {
         dynasm!(ops ; movsxd rax, eax);
     }
@@ -632,7 +740,7 @@ pub fn emit_ldp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
 ///
 /// Uses slot 38 (reserved scratch) to stash the base address between stores.
 /// Internal convention: rax = effective address, rcx = value to write.
-pub fn emit_stp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
+pub fn emit_stp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32, fs: bool) {
     let base_slot = if insn.rn == 31 {
         REG_SP
     } else {
@@ -668,7 +776,7 @@ pub fn emit_stp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
         ; mov rcx, rax                     // rcx = value to write
         ; mov rax, QWORD [rdi + stash_off] // rax = effective address
     );
-    emit_tlb_store(ops, size);
+    emit_tlb_store(ops, size, fs);
 
     // Second store: [addr + size], value = rt2.
     load_guest_to_rax(ops, rt2_slot);
@@ -677,7 +785,7 @@ pub fn emit_stp(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
         ; mov rax, QWORD [rdi + stash_off]
         ; add rax, size as i32             // rax = effective address + size
     );
-    emit_tlb_store(ops, size);
+    emit_tlb_store(ops, size, fs);
 
     emit_index_writeback(ops, insn, base_slot);
 

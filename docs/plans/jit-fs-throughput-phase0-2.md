@@ -27,7 +27,7 @@ open until this branch is merged.
 | 0.7 | Phase 0 gate: differential tests and a Linux boot | 0.1-0.6 | #21 | done; speed target moved to 1.1 |
 | 0.8 | Dynasm integer, branch and memory code matches the interpreter | - | #28, #29, #35 | done |
 | 0.9 | A Linux boot is faster with the JIT than without | 0.8 | #31, #32 | done |
-| 1.1 | Inline FS TLB | 0.7 | #33 | blocked on merging the other `main`, see the log |
+| 1.1 | Inline FS TLB | 0.7 | #33 | done (2026-12-22); FS bench 12.6x the interpreter, see the log |
 | 1.2 | Registers stay live between blocks | 0.7 | - | todo |
 | 1.3 | Event deadline replaces per-block bookkeeping | 1.2 | - | todo |
 | 1.4 | Compile the hottest interpreter-only opcodes | 1.2 | - | todo |
@@ -432,3 +432,36 @@ tmp/jit-phase0/tools/same-console.sh int jit
 The console must be the same up to the panic in `sha256_block_neon` at about 318M
 instructions.
 One "Unpacking initramfs" line may move, and one heap address differs.
+
+### 2026-12-22
+
+**1.1 done (#33), on `fix/33-fs-inline-tlb`.** Started before the other checkout's
+`main` was merged, at the user's request; that merge is still owed.
+
+- Each vCPU has a 256-entry `JitFsTlb` (`helm-jit/src/helpers.rs`) of
+  `{read_tag, write_tag, addend}`, tagged by page-aligned VA. Compiled code masks
+  the address with `!0xFFF | (size - 1)`, so a misaligned or page-crossing access
+  never hits. A miss calls the FS helper, which fills the entry after a successful
+  access (`fill_jit_inline_tlb`, `helm-engine/src/fs.rs`).
+- Only plain RAM is filled. A write tag also needs no exclusive reservation and a
+  page the page-table tracker says holds no table, so those stores still reach
+  the helper. Decode cache and JIT code need no store hook: the first is keyed by
+  raw word, the second is dropped by `IC` (#26).
+- One key, `JitTlbKey { MmuConfig, Tlb::generation(), exclusive active }`, is
+  checked at every dispatch; any change clears the table. The helper also clears
+  it when a store bumped `Tlb::generation` mid-block. MMU probe listeners turn the
+  inline path off.
+- `--features jit-tlb-verify` re-walks every entry at each dispatch and panics on
+  a stale one.
+- Review found that a faulting inline-path store wrote the masked address into X1;
+  fixed with a test. The SE store path has the same flaw on `main`: #96.
+
+| Measure | Before | After |
+|---|---|---|
+| FS bench, JIT / interpreter (load ~18, so ratios only) | 5.2x | 12.6x (9.5x-12.9x over four runs) |
+| hello-2, 400M insns, `--jit` | 12 MIPS | 16 MIPS, same output and final PC |
+| vm-basic, 2,000M insns, `--jit` | 13 MIPS | 17 MIPS, same output and final PC |
+
+The benchmark gain does not carry over to real guests: boots gain about 30%.
+The next costs are per block, not per access: 1.2 (registers stay live), 1.3
+(event deadline, #20) and the dispatch-context rebuild on every block (#10).

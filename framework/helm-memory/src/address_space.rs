@@ -257,6 +257,22 @@ impl HelmAddressSpace {
         true
     }
 
+    /// Host pointer to the start of the 4 KiB page containing `pa`, if the
+    /// whole page is backed RAM that accesses reach without any device in the
+    /// way. `None` for MMIO, for an address outside `[ram_base, ram_base +
+    /// ram_size)`, for a page only partly inside it, and for an unmapped page.
+    ///
+    /// A caller may read and write the page through the pointer directly
+    /// (the JIT's inline FS TLB does); it must not keep it across a `map()`.
+    pub fn ram_host_page(&mut self, pa: u64) -> Option<*mut u8> {
+        let page = pa & !0xFFF;
+        let end = page.checked_add(0x1000)?;
+        if page < self.ram_base || end > self.ram_base.checked_add(self.ram_size)? {
+            return None;
+        }
+        self.ram.host_ptr_for_page(page)
+    }
+
     /// Read an arbitrary byte range from guest physical memory.
     ///
     /// This intentionally uses byte accesses so MMIO-visible side effects match
@@ -331,6 +347,25 @@ impl MemInterface for HelmAddressSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ram_host_page_is_none_outside_ram_and_for_partial_pages() {
+        let mut space = HelmAddressSpace::new(FlatMem::new(0x4000_0000, 0x3000));
+        assert!(space.ram_host_page(0x4000_0000).is_some());
+        assert!(space.ram_host_page(0x4000_2FFF).is_some());
+        assert!(space.ram_host_page(0x3FFF_F000).is_none(), "below RAM");
+        assert!(space.ram_host_page(0x4000_3000).is_none(), "above RAM");
+        let mut small = HelmAddressSpace::new(FlatMem::new(0x4000_0000, 0x1800));
+        assert!(small.ram_host_page(0x4000_1000).is_none(), "half a page");
+    }
+
+    #[test]
+    fn ram_host_page_points_at_the_start_of_the_page() {
+        let mut space = HelmAddressSpace::new(FlatMem::new(0x4000_0000, 0x2000));
+        space.ram.load_bytes(0x4000_1008, &[0xAB]);
+        let page = space.ram_host_page(0x4000_1234).expect("RAM page");
+        assert_eq!(unsafe { *page.add(8) }, 0xAB);
+    }
 
     struct MockDevice {
         last_read_offset: u64,
