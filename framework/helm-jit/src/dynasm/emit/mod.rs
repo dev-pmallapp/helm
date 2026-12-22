@@ -3,7 +3,7 @@
 
 #![allow(missing_docs)]
 
-use dynasmrt::x64::Assembler;
+use crate::dynasm::Assembler;
 use helm_arch::aarch64::insn::{Instruction, Opcode};
 
 pub mod branch;

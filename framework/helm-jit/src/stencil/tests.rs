@@ -1203,6 +1203,26 @@ fn w_form_loads_still_zero_extend_the_destination() {
 
 // ── FS-mode SVC ────────────────────────────────────────────────────────────
 
+/// Issue #105: each block was finalized into its own mmap (stencil MmapBuffer), so every
+/// block occupied at least one page and cost an mmap+mprotect, and every
+/// chain patch an mprotect pair. Packed blocks in one arena share pages.
+#[test]
+fn stencil_small_blocks_compiled_back_to_back_share_a_page() {
+    use crate::backend::JitBackend;
+    use crate::stencil::backend::StencilBackend;
+
+    let mut backend = StencilBackend::new_aarch64();
+    let add = aarch64_decode(0x91000421, 0x1000).expect("decode ADD");
+    let a = backend.compile_block(0x1000, &[add]).expect("first block");
+    let b = backend.compile_block(0x2000, &[add]).expect("second block");
+    let (pa, pb) = (a.entry as usize, b.entry as usize);
+    assert_eq!(
+        pa & !0xfff,
+        pb & !0xfff,
+        "blocks do not share a page: {pa:#x} vs {pb:#x}"
+    );
+}
+
 #[test]
 fn fs_mode_svc_is_left_to_the_interpreter() {
     // `stencil_svc` implements the SE contract: return EXIT_SYSCALL and let

@@ -26,9 +26,10 @@
 #![allow(missing_docs)]
 
 use crate::dynasm::lazy_nzcv::emit_materialize_nzcv;
+use crate::dynasm::Assembler;
 use crate::regs::{pinned_host_reg, reg_offset, HostReg, DEFAULT_BINDING};
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi};
+use dynasmrt::DynasmApi;
 
 // ── Load / store helpers ────────────────────────────────────────────────────
 

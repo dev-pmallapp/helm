@@ -4,10 +4,11 @@
 #![allow(missing_docs)]
 #![allow(unsafe_code)]
 
-use std::ptr;
+use std::sync::Arc;
 
 use super::types::{DecodedFields, HelperFn, HoleKind, RegField, RelocKind, Stencil};
-use crate::block::{CompiledBlock, JitBlockFn, EXIT_END_OF_BLOCK, EXIT_EXCEPTION};
+use crate::arena::CodeArena;
+use crate::block::{CompiledBlock, EXIT_END_OF_BLOCK, EXIT_EXCEPTION};
 use crate::regs;
 
 /// x86-64 near return instruction (`ret`).
@@ -111,70 +112,6 @@ fn emit_w_rezero_r12(buf: &mut [u8], pos: &mut usize, rd: u8) {
     *pos += W_REZERO_TRAMPOLINE_LEN;
 }
 
-/// RAII wrapper around `mmap`'d executable memory. Calls `munmap` on drop.
-pub struct MmapBuffer {
-    ptr: *mut u8,
-    len: usize,
-}
-
-// SAFETY: The buffer is self-contained memory that doesn't alias anything.
-// Once mprotected to R+X it's immutable.
-unsafe impl Send for MmapBuffer {}
-unsafe impl Sync for MmapBuffer {}
-
-impl MmapBuffer {
-    /// Allocate a new anonymous mmap region with READ+WRITE permissions.
-    fn new(len: usize) -> Option<Self> {
-        let ptr = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if ptr == libc::MAP_FAILED {
-            return None;
-        }
-        Some(Self {
-            ptr: ptr as *mut u8,
-            len,
-        })
-    }
-
-    /// Make the buffer executable (and read-only). Enforces W^X.
-    fn make_executable(&self) -> bool {
-        let ret = unsafe {
-            libc::mprotect(
-                self.ptr as *mut libc::c_void,
-                self.len,
-                libc::PROT_READ | libc::PROT_EXEC,
-            )
-        };
-        ret == 0
-    }
-
-    /// Get a pointer to the start of the buffer.
-    fn as_ptr(&self) -> *const u8 {
-        self.ptr
-    }
-
-    /// Get a mutable slice of the buffer (only valid before `make_executable`).
-    fn as_mut_slice(&mut self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
-    }
-}
-
-impl Drop for MmapBuffer {
-    fn drop(&mut self) {
-        unsafe {
-            libc::munmap(self.ptr as *mut libc::c_void, self.len);
-        }
-    }
-}
-
 /// Resolve a hole's value from the decoded instruction fields.
 pub fn resolve_hole(hole: &HoleKind, fields: &DecodedFields) -> u64 {
     match hole {
@@ -210,17 +147,6 @@ pub fn resolve_hole(hole: &HoleKind, fields: &DecodedFields) -> u64 {
         HoleKind::Simm => fields.simm as u64,
         HoleKind::Shamt => u64::from(fields.shamt),
     }
-}
-
-/// Page size for mmap alignment.
-fn page_size() -> usize {
-    4096
-}
-
-/// Round up to the next page boundary.
-fn page_align(size: usize) -> usize {
-    let ps = page_size();
-    (size + ps - 1) & !(ps - 1)
 }
 
 /// Compile a sequence of stencil entries into an executable block.
@@ -268,7 +194,23 @@ pub fn stencil_holes_representable(stencil: &Stencil, fields: &DecodedFields) ->
         .all(|reloc| hole_value_fits(reloc.kind, resolve_hole(&reloc.hole, fields)))
 }
 
+/// [`compile_block_in`] with a private arena, for callers that only need one block.
 pub fn compile_block(pc: u64, entries: &[(&Stencil, DecodedFields)]) -> Option<CompiledBlock> {
+    let arena = CodeArena::new(crate::arena::DEFAULT_ARENA_CAPACITY).ok()?;
+    compile_block_in(&arena, pc, entries)
+}
+
+/// Compile `entries` into `arena`. `None` if a hole is unrepresentable or the
+/// arena is full.
+///
+/// The block is built in a local buffer for the exact address the arena hands
+/// out (holes, trampolines and RIP-relative fixups depend on it), then copied
+/// in with [`CodeArena::write`].
+pub fn compile_block_in(
+    arena: &Arc<CodeArena>,
+    pc: u64,
+    entries: &[(&Stencil, DecodedFields)],
+) -> Option<CompiledBlock> {
     if entries.is_empty() {
         return None;
     }
@@ -318,10 +260,11 @@ pub fn compile_block(pc: u64, entries: &[(&Stencil, DecodedFields)]) -> Option<C
         }
     }
 
-    let buf_len = page_align(total.max(1));
-    let mut buf = MmapBuffer::new(buf_len)?;
-    let buf_base = buf.as_ptr() as u64;
-    let slice = buf.as_mut_slice();
+    let buf_len = total.max(1);
+    let rx = arena.alloc(buf_len)?;
+    let buf_base = rx as u64;
+    let mut local = vec![0u8; buf_len];
+    let slice: &mut [u8] = &mut local;
     let mut pos = 0;
     let insn_count = entries.len() as u32;
 
@@ -366,11 +309,10 @@ pub fn compile_block(pc: u64, entries: &[(&Stencil, DecodedFields)]) -> Option<C
 
     let _ = (pos, any_xzr);
 
-    if !buf.make_executable() {
-        return None;
-    }
-    let entry: JitBlockFn = unsafe { std::mem::transmute(buf.as_ptr()) };
-    Some(unsafe { CompiledBlock::new(buf, entry, pc, insn_count) })
+    arena.write(rx, &local);
+    // SAFETY: `[rx, rx + buf_len)` was just allocated from `arena` in its
+    // current generation and holds a complete stencil block.
+    Some(unsafe { CompiledBlock::new_in_arena(Arc::clone(arena), rx, buf_len, 0, pc, insn_count) })
 }
 
 /// Size of the end-of-block epilogue: add retired(8) + movabs+store PC (17) + mov eax,0 (5) + ret (1) = 31.
@@ -654,21 +596,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mmap_buffer_allocates_and_drops() {
-        let buf = MmapBuffer::new(4096);
-        assert!(buf.is_some());
-        let buf = buf.unwrap();
-        assert!(!buf.as_ptr().is_null());
-        // Drop runs munmap — should not crash.
-    }
-
-    #[test]
-    fn mmap_buffer_make_executable() {
-        let buf = MmapBuffer::new(4096).unwrap();
-        assert!(buf.make_executable());
-    }
-
-    #[test]
     fn resolve_hole_reg_offset() {
         let fields = DecodedFields {
             rd: 5,
@@ -804,13 +731,6 @@ mod tests {
         let fields = DecodedFields::default();
         let block = compile_block(0x1000, &[(&stencil, fields)]);
         assert!(block.is_some());
-    }
-
-    #[test]
-    fn page_align_rounds_up() {
-        assert_eq!(page_align(1), 4096);
-        assert_eq!(page_align(4096), 4096);
-        assert_eq!(page_align(4097), 8192);
     }
 
     #[test]

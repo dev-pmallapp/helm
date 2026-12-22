@@ -7,9 +7,10 @@
 #![allow(missing_docs)]
 
 use crate::block::{EXIT_END_OF_BLOCK, EXIT_EXCEPTION, EXIT_SYSCALL};
+use crate::dynasm::Assembler;
 use crate::regs::REG_PC_RV64;
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 
 /// Branch condition for conditional branches.
 #[derive(Clone, Copy)]

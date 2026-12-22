@@ -80,22 +80,60 @@ pub fn handle_guard_exit_with_stats(
 /// when capacity is full).
 pub struct TraceCache {
     traces: Vec<CompiledTrace>,
+    /// Arena new traces are compiled into; created on first use unless given.
+    arena: Option<std::sync::Arc<crate::arena::CodeArena>>,
 }
 
 impl TraceCache {
     /// Create an empty `TraceCache`.
     pub fn new() -> Self {
-        Self { traces: Vec::new() }
+        Self {
+            traces: Vec::new(),
+            arena: None,
+        }
+    }
+
+    /// An empty cache that compiles traces into `arena`.
+    pub fn with_arena(arena: std::sync::Arc<crate::arena::CodeArena>) -> Self {
+        Self {
+            traces: Vec::new(),
+            arena: Some(arena),
+        }
+    }
+
+    /// The arena traces are compiled into. Without one given at construction
+    /// a default-capacity arena is created on first use.
+    pub fn arena(&mut self) -> &std::sync::Arc<crate::arena::CodeArena> {
+        self.arena.get_or_insert_with(|| {
+            crate::dynasm::private_arena(crate::arena::DEFAULT_ARENA_CAPACITY)
+        })
     }
 
     /// Look up a trace by its `start_pc`.
+    ///
+    /// A trace compiled before its arena was reset is gone: its code has been
+    /// overwritten, so it is never returned (see [`Self::is_live`]).
     pub fn lookup(&self, start_pc: u64) -> Option<&CompiledTrace> {
-        self.traces.iter().find(|t| t.start_pc == start_pc)
+        self.traces
+            .iter()
+            .find(|t| t.start_pc == start_pc && Self::is_live(t))
+    }
+
+    /// Whether `trace`'s code still exists. The runtime resets the shared
+    /// arena when it fills without a handle on this cache; the generation
+    /// check makes every older trace dead at that moment.
+    fn is_live(trace: &CompiledTrace) -> bool {
+        match (trace.block.arena(), trace.block.generation()) {
+            (Some(arena), Some(generation)) => arena.generation() == generation,
+            _ => true,
+        }
     }
 
     /// Look up a trace by `start_pc`, mutably (for guard miss tracking).
     pub fn lookup_mut(&mut self, start_pc: u64) -> Option<&mut CompiledTrace> {
-        self.traces.iter_mut().find(|t| t.start_pc == start_pc)
+        self.traces
+            .iter_mut()
+            .find(|t| t.start_pc == start_pc && Self::is_live(t))
     }
 
     /// Insert a compiled trace. If at capacity, evict the trace with the
@@ -103,8 +141,10 @@ impl TraceCache {
     pub fn insert(&mut self, trace: CompiledTrace) {
         use super::MAX_LIVE_TRACES;
 
-        // Remove any existing trace for the same start_pc.
-        self.traces.retain(|t| t.start_pc != trace.start_pc);
+        // Remove any existing trace for the same start_pc, and any that an
+        // arena reset has killed.
+        self.traces
+            .retain(|t| t.start_pc != trace.start_pc && Self::is_live(t));
 
         if self.traces.len() >= MAX_LIVE_TRACES {
             // Evict the trace with the most total guard misses.
@@ -208,12 +248,15 @@ mod tests {
             // Use a placeholder block — we won't execute it in this test.
             block: {
                 use dynasm::dynasm;
-                let mut ops = dynasmrt::x64::Assembler::new().unwrap();
+                let arena = crate::dynasm::private_arena(4096);
+                let base = arena.next_alloc_addr();
+                let mut ops = crate::dynasm::Assembler::new(base as usize);
                 dynasm!(ops ; xor rax, rax ; ret);
-                let buf = ops.finalize().unwrap();
+                let bytes = ops.finalize().unwrap();
+                let rx = arena.install(base, &bytes).unwrap();
                 #[allow(unsafe_code)]
                 unsafe {
-                    CompiledBlock::new_patchable(buf, 0, start_pc, 1)
+                    CompiledBlock::new_in_arena(arena, rx, bytes.len(), 0, start_pc, 1)
                 }
             },
             start_pc,

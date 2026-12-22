@@ -11,8 +11,9 @@
 #![allow(missing_docs)]
 #![allow(clippy::similar_names)]
 
+use crate::dynasm::Assembler;
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 
 /// ALU operation type for shared emitter logic.
 #[derive(Clone, Copy)]

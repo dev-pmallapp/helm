@@ -36,6 +36,8 @@ pub struct JitPerfStats {
     pub trace_cache_misses: PerfCounter,
     pub trace_guard_exits: PerfCounter,
     pub trace_retired: PerfCounter,
+    /// Times a full code arena was flushed (every block and trace dropped).
+    pub arena_flushes: PerfCounter,
     pub fallback_count: PerfCounter,
     pub fallback_insns: PerfCounter,
     pub unsupported_block_starts: PerfCounter,
@@ -133,6 +135,11 @@ impl StatsProducer for JitPerfStats {
                 "trace_retired",
                 &self.trace_retired,
                 "JIT traces retired by the cache",
+            ),
+            (
+                "arena_flushes",
+                &self.arena_flushes,
+                "Code arena flushes (every compiled block dropped)",
             ),
             (
                 "fallback_count",

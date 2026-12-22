@@ -21,11 +21,14 @@
 #![allow(missing_docs)]
 #![allow(unsafe_code)]
 
+use crate::arena::CodeArena;
+use crate::dynasm::Assembler;
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi};
+use dynasmrt::DynasmApi;
 use helm_arch::riscv::insn::Instruction;
+use std::sync::Arc;
 
-use crate::block::{CompiledBlock, JitBlockFn, EXIT_END_OF_BLOCK};
+use crate::block::{CompiledBlock, EXIT_END_OF_BLOCK};
 use crate::regs::REG_PC_RV64;
 
 pub mod emit;
@@ -34,17 +37,26 @@ pub mod emit;
 const MAX_BLOCK_INSNS: usize = 64;
 
 /// Dynasm-rs JIT backend for RISC-V64.
-pub struct DynasmBackendRv64;
+pub struct DynasmBackendRv64 {
+    arena: Arc<CodeArena>,
+}
 
 impl DynasmBackendRv64 {
     /// Create a new RV64 dynasm backend instance.
     pub fn new() -> Self {
-        Self
+        Self::with_arena(crate::dynasm::private_arena(
+            crate::arena::DEFAULT_ARENA_CAPACITY,
+        ))
+    }
+
+    /// Create a backend that compiles into `arena`.
+    pub fn with_arena(arena: Arc<CodeArena>) -> Self {
+        Self { arena }
     }
 
     /// Compile a block of decoded RV64 instructions into x86-64 machine code.
     pub fn compile_block(&mut self, pc: u64, insns: &[Instruction]) -> Option<CompiledBlock> {
-        compile_block_rv64(pc, insns)
+        compile_block_rv64_in(&self.arena, pc, insns)
     }
 
     /// Human-readable name of this backend.
@@ -70,11 +82,21 @@ impl Default for DynasmBackendRv64 {
 /// - `Some(CompiledBlock)` on success (at least one instruction compiled)
 /// - `None` if the first instruction is unsupported or the slice is empty
 pub fn compile_block_rv64(pc: u64, insns: &[Instruction]) -> Option<CompiledBlock> {
+    compile_block_rv64_in(&crate::dynasm::private_arena(1024 * 1024), pc, insns)
+}
+
+/// [`compile_block_rv64`] placing the code in `arena`; `None` if it is full.
+pub fn compile_block_rv64_in(
+    arena: &Arc<CodeArena>,
+    pc: u64,
+    insns: &[Instruction],
+) -> Option<CompiledBlock> {
     if insns.is_empty() {
         return None;
     }
 
-    let mut ops = Assembler::new().ok()?;
+    let base = arena.next_alloc_addr();
+    let mut ops = Assembler::new(base as usize);
     let mut insn_count: u32 = 0;
     let mut current_pc = pc;
 
@@ -121,9 +143,11 @@ pub fn compile_block_rv64(pc: u64, insns: &[Instruction]) -> Option<CompiledBloc
         ; ret
     );
 
-    let buf = ops.finalize().ok()?;
-    let entry: JitBlockFn = unsafe { std::mem::transmute(buf.ptr(dynasmrt::AssemblyOffset(0))) };
-    Some(unsafe { CompiledBlock::new(buf, entry, pc, insn_count) })
+    let bytes = ops.finalize().ok()?;
+    let rx = arena.install(base, &bytes)?;
+    Some(unsafe {
+        CompiledBlock::new_in_arena(Arc::clone(arena), rx, bytes.len(), 0, pc, insn_count)
+    })
 }
 
 #[cfg(test)]

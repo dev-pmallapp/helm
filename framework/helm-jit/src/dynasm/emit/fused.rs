@@ -19,8 +19,9 @@ use crate::regs::{
     REG_XZR,
 };
 
+use crate::dynasm::Assembler;
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 use helm_arch::aarch64::insn::Instruction;
 
 /// Emit a fused instruction pair.

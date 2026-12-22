@@ -25,10 +25,13 @@
 
 #![allow(unsafe_code, missing_docs)]
 
+use crate::arena::CodeArena;
+use crate::dynasm::Assembler;
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 use helm_arch::aarch64::insn::{Instruction, Opcode};
 use helm_stats::JitPerfStats;
+use std::sync::Arc;
 
 use crate::block::{CompiledBlock, EXIT_END_OF_BLOCK};
 use crate::dynasm::emit;
@@ -79,12 +82,17 @@ pub fn note_trace_executed(stats: &JitPerfStats) {
 ///
 /// Returns `None` if the trace contains no compilable instructions or if
 /// dynasm assembly fails.
-pub fn compile_trace(insns: &[Instruction], start_pc: u64) -> Option<CompiledTrace> {
+pub fn compile_trace(
+    arena: &Arc<CodeArena>,
+    insns: &[Instruction],
+    start_pc: u64,
+) -> Option<CompiledTrace> {
     if insns.is_empty() {
         return None;
     }
 
-    let mut ops = Assembler::new().ok()?;
+    let base = arena.next_alloc_addr();
+    let mut ops = Assembler::new(base as usize);
     let mut guards: Vec<GuardExit> = Vec::new();
     let mut insn_count: u32 = 0;
     let mut patch_sites = Vec::new();
@@ -210,10 +218,11 @@ pub fn compile_trace(insns: &[Instruction], start_pc: u64) -> Option<CompiledTra
         ; ret
     );
 
-    let buf = ops.finalize().ok()?;
-    let _entry_fn: crate::block::JitBlockFn =
-        unsafe { std::mem::transmute(buf.ptr(dynasmrt::AssemblyOffset(0))) };
-    let block = unsafe { CompiledBlock::new_patchable(buf, 0, start_pc, insn_count) };
+    let bytes = ops.finalize().ok()?;
+    let rx = arena.install(base, &bytes)?;
+    let block = unsafe {
+        CompiledBlock::new_in_arena(Arc::clone(arena), rx, bytes.len(), 0, start_pc, insn_count)
+    };
 
     Some(CompiledTrace {
         block,
@@ -438,7 +447,7 @@ mod tests {
     #[test]
     fn compiles_simple_straight_line() {
         let insns = vec![make_add(0x1000), make_add(0x1004)];
-        let result = compile_trace(&insns, 0x1000);
+        let result = compile_trace(&crate::dynasm::private_arena(1 << 20), &insns, 0x1000);
         assert!(result.is_some());
         let trace = result.unwrap();
         assert_eq!(trace.start_pc, 0x1000);
@@ -447,13 +456,14 @@ mod tests {
 
     #[test]
     fn empty_insns_returns_none() {
-        assert!(compile_trace(&[], 0x1000).is_none());
+        assert!(compile_trace(&crate::dynasm::private_arena(1 << 20), &[], 0x1000).is_none());
     }
 
     #[test]
     fn note_trace_compiled_records_length() {
         let insns = vec![make_add(0x1000), make_add(0x1004)];
-        let trace = compile_trace(&insns, 0x1000).expect("trace should compile");
+        let trace = compile_trace(&crate::dynasm::private_arena(1 << 20), &insns, 0x1000)
+            .expect("trace should compile");
         let stats = JitPerfStats::default();
 
         note_trace_compiled(&stats, &trace);
@@ -471,7 +481,8 @@ mod tests {
             make_cbnz(0x1004, 0x1010, 0),
             make_add(0x1008),
         ];
-        let trace = compile_trace(&insns, 0x1000).expect("trace should compile");
+        let trace = compile_trace(&crate::dynasm::private_arena(1 << 20), &insns, 0x1000)
+            .expect("trace should compile");
 
         let mut regs = [0u64; REG_COUNT];
         regs[1] = 5;
@@ -493,7 +504,8 @@ mod tests {
     fn forward_bcond_guard_exits_on_taken_path() {
         let [subs, bcond] = make_subs_bcond(0x2000, 0x2010, 0, 1, 0);
         let insns = vec![subs, bcond, make_add(0x2008)];
-        let trace = compile_trace(&insns, 0x2000).expect("trace should compile");
+        let trace = compile_trace(&crate::dynasm::private_arena(1 << 20), &insns, 0x2000)
+            .expect("trace should compile");
 
         let mut regs = [0u64; REG_COUNT];
         regs[0] = 2;
@@ -516,7 +528,8 @@ mod tests {
     fn fused_subs_bne_fallthrough_continues_trace() {
         let [subs, bne] = make_fused_subs_bne(0x3000, 0x3010, 0);
         let insns = vec![subs, bne, make_add(0x3008)];
-        let trace = compile_trace(&insns, 0x3000).expect("trace should compile");
+        let trace = compile_trace(&crate::dynasm::private_arena(1 << 20), &insns, 0x3000)
+            .expect("trace should compile");
         assert_eq!(trace.insn_count, 3);
         assert_eq!(trace.guards.len(), 1);
 
@@ -543,7 +556,8 @@ mod tests {
     fn fused_cmp_bcond_fallthrough_continues_trace() {
         let [cmp, bcond] = make_fused_cmp_bcond(0x4000, 0x4010, 0, 1, 0);
         let insns = vec![cmp, bcond, make_add(0x4008)];
-        let trace = compile_trace(&insns, 0x4000).expect("trace should compile");
+        let trace = compile_trace(&crate::dynasm::private_arena(1 << 20), &insns, 0x4000)
+            .expect("trace should compile");
         assert_eq!(trace.insn_count, 3);
         assert_eq!(trace.guards.len(), 1);
 

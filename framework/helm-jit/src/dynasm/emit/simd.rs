@@ -14,11 +14,11 @@ use crate::block::EXIT_EXCEPTION;
 use crate::dynasm::pinned::{
     emit_pinned_epilogue, load_guest_to_rax, load_guest_to_rcx, store_rax_to_guest,
 };
+use crate::dynasm::Assembler;
 use crate::regs::{
     reg_offset, vreg_offset_hi, vreg_offset_lo, REG_JIT_MEM_WRITE, REG_PC, REG_SP, REG_XZR,
 };
 use dynasm::dynasm;
-use dynasmrt::x64::Assembler;
 use dynasmrt::{DynasmApi, DynasmLabelApi};
 use helm_arch::aarch64::insn::Instruction;
 

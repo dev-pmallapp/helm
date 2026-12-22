@@ -7,7 +7,7 @@
 
 #![allow(missing_docs)]
 
-use dynasmrt::x64::Assembler;
+use crate::dynasm::Assembler;
 use helm_arch::riscv::insn::Instruction;
 
 pub mod alu;

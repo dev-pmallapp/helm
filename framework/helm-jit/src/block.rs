@@ -2,9 +2,10 @@
 
 #![allow(missing_docs, unsafe_code)]
 
-use dynasmrt::ExecutableBuffer;
+use crate::arena::CodeArena;
 use std::any::Any;
 use std::pin::Pin;
+use std::sync::Arc;
 
 /// Exit codes returned by JIT-compiled blocks in `rax`.
 pub const EXIT_END_OF_BLOCK: u64 = 0;
@@ -47,7 +48,7 @@ pub type JitBlockFn = unsafe extern "C" fn(regs: *mut u64, mem: *mut u8) -> u64;
 /// the slot with `jmp rel32` pointing at the target's entry.
 #[derive(Debug, Clone)]
 pub struct PatchSite {
-    /// Byte offset of the 5-byte slot within the block's `ExecutableBuffer`.
+    /// Byte offset of the 5-byte slot within the block's code span.
     pub byte_offset: usize,
     /// Guest PC that this exit should jump to when linked.
     pub target_pc: u64,
@@ -61,14 +62,11 @@ pub struct PatchSite {
 /// A compiled translation block with chaining metadata.
 ///
 /// Two storage variants are supported:
-/// - **Legacy**: backed by an arbitrary `dyn Any + Send + Sync` buffer (used by
-///   the stencil backend and any non-patchable dynasm block).
-/// - **Patchable**: backed by a dynasmrt `ExecutableBuffer` with a stored
-///   entry-point offset, enabling `JitCache` to call `CodeArena::write_jmp_rel32`
-///   or `CodeArena::patch` on demand.
-///
-/// The patchable variant is used for dynasm-compiled blocks that participate
-/// in block chaining (Phase 2-B).
+/// - **Opaque**: backed by an arbitrary `dyn Any + Send + Sync` buffer (used by
+///   the stencil backend until it moves into the arena). Not patchable.
+/// - **Arena**: a span of a shared [`CodeArena`]. The block holds an `Arc` to
+///   the arena, so the mapping outlives it; `JitCache` chains blocks by
+///   writing into the span through [`CodeArena::writable`].
 pub struct CompiledBlock {
     inner: BlockInner,
     /// Entry point function pointer.
@@ -85,12 +83,15 @@ pub struct CompiledBlock {
 
 #[allow(dead_code)]
 enum BlockInner {
-    /// Opaque buffer (stencil or non-patchable dynasm).
+    /// Opaque buffer (stencil).
     Opaque(Pin<Box<dyn Any + Send + Sync>>),
-    /// dynasmrt `ExecutableBuffer` with the entry offset for pointer arithmetic.
-    Patchable {
-        buf: ExecutableBuffer,
+    /// A span of the shared code arena.
+    Arena {
+        arena: Arc<CodeArena>,
+        rx: *const u8,
+        len: usize,
         entry_offset: usize,
+        generation: u64,
     },
 }
 
@@ -114,24 +115,33 @@ impl CompiledBlock {
         }
     }
 
-    /// Create a patchable block from a dynasmrt `ExecutableBuffer`.
+    /// Create a patchable block from `len` bytes at `rx` in `arena`.
     ///
-    /// `entry_offset` is the `AssemblyOffset` value of the entry label,
-    /// used to compute `site_rx` pointers for `CodeArena::write_jmp_rel32`.
+    /// `entry_offset` is the offset of the entry point within the span; patch
+    /// site offsets are relative to `rx`.
     ///
     /// # Safety
-    /// The code at `entry_offset` inside `buf` must follow the JIT calling
+    /// `[rx, rx + len)` must have been allocated from `arena` in its current
+    /// generation, and the code at `entry_offset` must follow the JIT calling
     /// convention (rdi=regs, rsi=mem, returns exit code in rax).
-    pub unsafe fn new_patchable(
-        buf: ExecutableBuffer,
+    pub unsafe fn new_in_arena(
+        arena: Arc<CodeArena>,
+        rx: *const u8,
+        len: usize,
         entry_offset: usize,
         guest_pc: u64,
         insn_count: u32,
     ) -> Self {
-        let entry_ptr = buf.ptr(dynasmrt::AssemblyOffset(entry_offset));
-        let entry: JitBlockFn = std::mem::transmute(entry_ptr);
+        let entry: JitBlockFn = std::mem::transmute(rx.add(entry_offset));
+        let generation = arena.generation();
         Self {
-            inner: BlockInner::Patchable { buf, entry_offset },
+            inner: BlockInner::Arena {
+                arena,
+                rx,
+                len,
+                entry_offset,
+                generation,
+            },
             entry,
             guest_pc,
             insn_count,
@@ -139,56 +149,46 @@ impl CompiledBlock {
         }
     }
 
-    /// Returns the `ExecutableBuffer` if this is a patchable block, or `None`.
-    pub fn executable_buffer(&self) -> Option<&ExecutableBuffer> {
+    /// The arena holding this block's code, or `None` for an opaque block.
+    pub fn arena(&self) -> Option<&Arc<CodeArena>> {
         match &self.inner {
-            BlockInner::Patchable { buf, .. } => Some(buf),
+            BlockInner::Arena { arena, .. } => Some(arena),
             BlockInner::Opaque(_) => None,
         }
     }
 
-    /// Take the `ExecutableBuffer` out of a patchable block for patching.
-    ///
-    /// After patching, restore it with `restore_buffer`. The block is
-    /// temporarily non-callable during the patch window.
-    pub fn take_buffer(&mut self) -> Option<(ExecutableBuffer, usize)> {
-        // We do a swap trick: replace Patchable with a sentinel Opaque variant.
-        let sentinel_fn: JitBlockFn = unsafe { std::mem::transmute(usize::MAX as *const u8) };
-        match &mut self.inner {
-            BlockInner::Patchable { .. } => {
-                // Swap out via a dummy replace
-                let old = std::mem::replace(&mut self.inner, BlockInner::Opaque(Box::pin(())));
-                if let BlockInner::Patchable { buf, entry_offset } = old {
-                    // entry pointer stays valid (we'll restore soon)
-                    let _ = sentinel_fn; // suppress unused warning
-                    Some((buf, entry_offset))
-                } else {
-                    unreachable!()
-                }
-            }
-            BlockInner::Opaque(_) => None,
-        }
+    /// Whether the block lives in an arena and so can be chain-patched.
+    pub fn is_patchable(&self) -> bool {
+        self.arena().is_some()
     }
 
-    /// Restore the `ExecutableBuffer` after patching (see `take_buffer`).
-    pub fn restore_buffer(&mut self, buf: ExecutableBuffer, entry_offset: usize) {
-        let entry_ptr = buf.ptr(dynasmrt::AssemblyOffset(entry_offset));
-        self.entry = unsafe { std::mem::transmute::<*const u8, JitBlockFn>(entry_ptr) };
-        self.inner = BlockInner::Patchable { buf, entry_offset };
-    }
-
-    /// Pointer to the first byte of the RX (executable) view.
+    /// Pointer to the first byte of the block's code (the executable view).
     /// Used as the `site_rx` base for computing `jmp rel32` offsets.
-    pub fn rx_base(&self) -> Option<*const u8> {
+    pub fn code_rx(&self) -> Option<*const u8> {
         match &self.inner {
-            BlockInner::Patchable { buf, .. } => Some(buf.ptr(dynasmrt::AssemblyOffset(0))),
+            BlockInner::Arena { rx, .. } => Some(*rx),
+            BlockInner::Opaque(_) => None,
+        }
+    }
+
+    /// Size in bytes of the block's span in the arena.
+    pub fn code_len(&self) -> Option<usize> {
+        match &self.inner {
+            BlockInner::Arena { len, .. } => Some(*len),
+            BlockInner::Opaque(_) => None,
+        }
+    }
+
+    /// Arena generation the block was compiled in.
+    pub fn generation(&self) -> Option<u64> {
+        match &self.inner {
+            BlockInner::Arena { generation, .. } => Some(*generation),
             BlockInner::Opaque(_) => None,
         }
     }
 }
 
-// SAFETY: `ExecutableBuffer` is backed by a memory-mapped region.
-// The raw `*const u8` inside dynasmrt's buffer is stable as long as the
-// buffer is not dropped, and we only access it through `CompiledBlock`.
+// SAFETY: the raw `rx` pointer targets the arena mapping, which the block's
+// `Arc<CodeArena>` keeps alive; writes go through the arena.
 unsafe impl Send for CompiledBlock {}
 unsafe impl Sync for CompiledBlock {}

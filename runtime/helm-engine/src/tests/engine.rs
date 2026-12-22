@@ -1104,7 +1104,12 @@ fn make_guard_test_trace(start_pc: u64, target_pc: u64) -> CompiledTrace {
     branch.imm = target_pc.wrapping_sub(branch.pc) as i64;
     branch.sf = true;
 
-    compile_trace(&[add, branch], start_pc).unwrap()
+    compile_trace(
+        &helm_jit::arena::CodeArena::new(1 << 20).unwrap(),
+        &[add, branch],
+        start_pc,
+    )
+    .unwrap()
 }
 
 #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
@@ -1128,7 +1133,12 @@ fn make_linear_test_trace(start_pc: u64) -> CompiledTrace {
     add1.imm = 1;
     add1.sf = true;
 
-    compile_trace(&[add0, add1], start_pc).unwrap()
+    compile_trace(
+        &helm_jit::arena::CodeArena::new(1 << 20).unwrap(),
+        &[add0, add1],
+        start_pc,
+    )
+    .unwrap()
 }
 
 #[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
@@ -1158,7 +1168,12 @@ fn make_fused_subs_bne_trace(start_pc: u64, target_pc: u64) -> CompiledTrace {
     add.imm = 1;
     add.sf = true;
 
-    compile_trace(&[subs, bne, add], start_pc).unwrap()
+    compile_trace(
+        &helm_jit::arena::CodeArena::new(1 << 20).unwrap(),
+        &[subs, bne, add],
+        start_pc,
+    )
+    .unwrap()
 }
 
 #[cfg(all(feature = "jit-dynasm", not(feature = "jit-stencil")))]

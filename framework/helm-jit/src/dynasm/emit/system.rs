@@ -16,12 +16,12 @@
 #![allow(missing_docs)]
 
 use crate::dynasm::pinned::{load_guest_to_rax, store_rax_to_guest};
+use crate::dynasm::Assembler;
 use crate::regs::{
     reg_offset, REG_DAIF, REG_JIT_ARCH_STATE, REG_JIT_MEM_WRITE, REG_JIT_RETIRED, REG_JIT_TMP0,
     REG_NZCV, REG_PC, REG_SPSEL, REG_XZR,
 };
 use dynasm::dynasm;
-use dynasmrt::x64::Assembler;
 use dynasmrt::{DynasmApi, DynasmLabelApi};
 use helm_arch::aarch64::insn::{Instruction, Opcode};
 
