@@ -89,6 +89,11 @@ pub(super) fn decode_dp_imm(raw: u32, i: &mut Instruction) {
             let opc = bits(raw, 30, 29);
             let immr = bits(raw, 21, 16);
             let imms = bits(raw, 15, 10);
+            // N must equal sf, and a 32-bit form takes 5-bit immr/imms.
+            if bit(raw, 22) != sf as u32 || (!sf && (immr >= 32 || imms >= 32)) {
+                i.opcode = Opcode::Undefined;
+                return;
+            }
             i.imm = immr as i64;
             i.imm2 = imms as u64;
             i.opcode = match opc {
@@ -101,8 +106,19 @@ pub(super) fn decode_dp_imm(raw: u32, i: &mut Instruction) {
 
         // EXTR: bits[28:23]=100111
         0b100111 => {
+            let imms = bits(raw, 15, 10);
+            // N must equal sf, op21 (bits 30:29) and o0 (bit 21) must be 0,
+            // and a 32-bit form takes imms < 32.
+            if bit(raw, 22) != sf as u32
+                || bits(raw, 30, 29) != 0
+                || bit(raw, 21) != 0
+                || (!sf && imms >= 32)
+            {
+                i.opcode = Opcode::Undefined;
+                return;
+            }
             i.rm = bits(raw, 20, 16);
-            i.imm = bits(raw, 15, 10) as i64;
+            i.imm = imms as i64;
             i.opcode = Opcode::Extr;
         }
 
