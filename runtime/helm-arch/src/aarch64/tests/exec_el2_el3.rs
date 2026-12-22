@@ -145,6 +145,66 @@ fn tvm_traps_sctlr_el1_write_to_el2() {
     assert_eq!(c.sctlr_el1, 0x0000_0800);
 }
 
+// HCR_EL2.TVM traps EL1 *writes* of the virtual-memory control registers and
+// HCR_EL2.TRVM traps the *reads*. should_tvm_trap() looked only at TVM and had
+// no notion of direction, so TVM also trapped reads, and the register set was
+// missing AFSR0_EL1/AFSR1_EL1. Issue #95.
+#[test]
+fn tvm_does_not_trap_el1_read_of_sctlr_el1() {
+    let insn = encode_mrs(0, 3, 0, 1, 0, 0);
+    let (mut c, mut m) = cpu_with_code(&[insn]);
+    c.current_el = 1;
+    c.hcr_el2 = 1 << 26; // TVM only
+    c.vbar_el2 = 0x8_0000;
+
+    step(&mut c, &mut m).unwrap();
+
+    assert_eq!(c.current_el, 1, "an EL1 read is not trapped by TVM");
+    assert_eq!(c.pc, 0x4);
+}
+
+#[test]
+fn tvm_traps_el1_write_of_afsr0_el1() {
+    let insn = encode_msr(0, 3, 0, 5, 1, 0);
+    let (mut c, mut m) = cpu_with_code(&[insn]);
+    c.current_el = 1;
+    c.hcr_el2 = 1 << 26;
+    c.vbar_el2 = 0x8_0000;
+
+    step(&mut c, &mut m).unwrap();
+
+    assert_eq!(c.current_el, 2);
+    assert_eq!(c.esr_el2 >> 26, 0x18);
+}
+
+#[test]
+fn trvm_traps_el1_read_of_sctlr_el1() {
+    let insn = encode_mrs(0, 3, 0, 1, 0, 0);
+    let (mut c, mut m) = cpu_with_code(&[insn]);
+    c.current_el = 1;
+    c.hcr_el2 = 1 << 30; // TRVM only
+    c.vbar_el2 = 0x8_0000;
+
+    step(&mut c, &mut m).unwrap();
+
+    assert_eq!(c.current_el, 2);
+    assert_eq!(c.esr_el2 >> 26, 0x18);
+}
+
+#[test]
+fn trvm_does_not_trap_el1_write_of_sctlr_el1() {
+    let insn = encode_msr(0, 3, 0, 1, 0, 0);
+    let (mut c, mut m) = cpu_with_code(&[insn]);
+    c.current_el = 1;
+    c.hcr_el2 = 1 << 30; // TRVM only
+    c.vbar_el2 = 0x8_0000;
+    c.x[0] = 0x1234_5678;
+
+    step(&mut c, &mut m).unwrap();
+
+    assert_eq!(c.current_el, 1, "an EL1 write is not trapped by TRVM");
+}
+
 #[test]
 fn svc_el0_routes_to_el2_with_tge() {
     let (mut c, mut m) = cpu_with_code(&[encode_svc(0)]);
