@@ -20,6 +20,15 @@ use helm_timing::TimingModel;
 use crate::{session::Aarch64Core, ExecMode, FlatMem, HelmEngine, HelmSim, Isa, StopReason};
 use helm_core::HartException;
 
+#[cfg(test)]
+thread_local! {
+    /// How many times an FS dispatch rebuilt its register image and helper
+    /// context from architectural state on this thread. Lets a test tell a
+    /// dispatch loop that re-derives everything per block from one that
+    /// carries it across plain block exits (#10).
+    pub(crate) static FS_JIT_CONTEXT_REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
     type StopReason = StopReason;
 
@@ -1106,6 +1115,8 @@ impl<T: TimingModel> HelmEngine<T> {
                     Some(r) => r,
                     None => return StopReason::Unsupported,
                 };
+                #[cfg(test)]
+                FS_JIT_CONTEXT_REBUILDS.with(|n| n.set(n.get() + 1));
             }
 
             // FS-mode helpers carry a snapshotted MMU/EL view, so rebuild the
