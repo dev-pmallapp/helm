@@ -486,3 +486,44 @@ fn stp_fault_on_first_register_still_reports_the_first_address() {
     let (_, r) = step_pair_with_unmapped_from(0xa93e_0461, 0);
     assert_eq!(abort_addr(r), 0x1ff8);
 }
+
+// ── Exception return and the exclusive reservation ───────────────────────────
+
+const LDXR_X2_X1: u32 = 0xC85F_7C22; // LDXR X2, [X1]
+const STXR_W4_X5_X1: u32 = 0xC804_7C25; // STXR W4, X5, [X1]
+const ERET_INSN: u32 = 0xD69F_03E0;
+
+/// #89: an exception return did not clear the reservation, so a thread
+/// interrupted between LDXR and STXR could store on another thread's
+/// reservation and overwrite its update. Fiasco relies on ERET for this: it has
+/// no CLREX. It hung one of vm-multi's guests (#87).
+#[test]
+fn stxr_after_an_exception_return_fails() {
+    let (mut c, mut m) = cpu_with_code(&[LDXR_X2_X1, ERET_INSN, STXR_W4_X5_X1]);
+    m.load_u64(D, 0x11);
+    c.x[1] = D;
+    c.x[5] = 0x99;
+    c.current_el = 1;
+    step(&mut c, &mut m).unwrap();
+    // Return to the next instruction, at EL1 with SP_EL1.
+    c.elr_el1 = c.pc + 4;
+    c.spsr_el1 = 0b0101;
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[4], 1, "STXR must fail after ERET");
+    assert_eq!(m.read_u64(D), 0x11, "the failed STXR must not store");
+}
+
+/// Neighbouring case: with no exception return in between, STXR succeeds.
+#[test]
+fn stxr_without_an_exception_return_succeeds() {
+    let (mut c, mut m) = cpu_with_code(&[LDXR_X2_X1, STXR_W4_X5_X1]);
+    m.load_u64(D, 0x11);
+    c.x[1] = D;
+    c.x[5] = 0x99;
+    c.current_el = 1;
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[4], 0, "STXR must succeed");
+    assert_eq!(m.read_u64(D), 0x99);
+}
