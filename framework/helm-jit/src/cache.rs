@@ -81,8 +81,10 @@ pub struct RejectedStart {
     key: BlockKey,
     /// Why the backend refused it, if it said.
     pub reason: Option<&'static str>,
-    /// Name of the refused opcode, for the reject histogram.
-    pub opcode: Option<Box<str>>,
+    /// Name of the refused opcode, for the reject histogram. Shared, so
+    /// that the probe every interpreted block start makes copies it without
+    /// allocating (#111).
+    pub opcode: Option<Arc<str>>,
 }
 
 /// Cached entry: stores the full key for tag comparison.
@@ -362,7 +364,7 @@ impl JitCache {
         &mut self,
         key: impl Into<BlockKey>,
         reason: Option<&'static str>,
-        opcode: Option<Box<str>>,
+        opcode: Option<Arc<str>>,
     ) {
         let key = key.into();
         self.rejects[Self::reject_index(key)] = Some(RejectedStart {

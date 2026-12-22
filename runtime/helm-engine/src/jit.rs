@@ -52,6 +52,19 @@ impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
     }
 
     fn prepare_interpreter_fallback(&mut self, flat_regs: &mut [u64], retired_insns: u64) {
+        // FS commits after every block, so a fallback -- always taken at the
+        // top of a dispatch, before any block of it ran -- finds the state
+        // already committed: writing the image back again is a no-op (#111).
+        if self.active_mode() == ExecMode::System {
+            debug_assert_eq!(retired_insns, 0, "FS falls back with nothing retired");
+            debug_assert!(
+                <&[u64; regs::REG_COUNT]>::try_from(&*flat_regs).is_ok_and(|flat| self
+                    .aarch64_state_for_current_context()
+                    .is_some_and(|a64| regs::arch_slots_match(a64, flat))),
+                "FS JIT: falling back with an uncommitted flat image"
+            );
+            return;
+        }
         self.commit_aarch64_jit_state(flat_regs, retired_insns);
     }
 
@@ -59,6 +72,18 @@ impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
         &mut self,
         flat_regs: &mut [u64],
     ) -> Result<(), Self::StopReason> {
+        if self.active_mode() == ExecMode::System {
+            // Bring the image back in step in place, keeping the helper slots:
+            // the dispatcher may carry this dispatch context on (#111).
+            let flat = <&mut [u64; regs::REG_COUNT]>::try_from(flat_regs)
+                .map_err(|_| StopReason::Unsupported)?;
+            let a64 = self
+                .aarch64_state_for_current_context()
+                .ok_or(StopReason::Unsupported)?;
+            regs::arch_to_flat_into(a64, flat);
+            regs::reset_dispatch_scratch(flat);
+            return Ok(());
+        }
         let restored = self
             .rebuild_aarch64_jit_flat_state()
             .ok_or(StopReason::Unsupported)?;
@@ -70,6 +95,24 @@ impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
     fn record_interpreter_fallback(&mut self, consumed: u64, reason: Option<&'static str>) {
         self.emit_jit_fallback_event(consumed, reason);
     }
+}
+
+/// Whether a refused FS block start is one of the system-register
+/// instructions the dispatcher interprets alone and may carry its context
+/// past (#111): `MRS`, `MSR` (register and immediate forms) and `SYS`
+/// (`TLBI`, `DC`, `IC`, `AT`). `ERET`, `WFI` and the rest always take the
+/// full path. `opcode` is the refused instruction's `Opcode` as recorded by
+/// the block cache.
+fn is_lone_fs_sysreg(opcode: Option<&str>) -> bool {
+    matches!(opcode, Some("Mrs" | "Msr" | "MsrImm" | "Sys"))
+}
+
+/// See [`HelmEngine::lone_fs_sysreg_snapshot`].
+struct LoneSysregSnapshot {
+    pc: u64,
+    vcpu: usize,
+    scr_el3: u64,
+    events_drained: u64,
 }
 
 impl<T: TimingModel> HelmEngine<T> {
@@ -536,6 +579,64 @@ impl<T: TimingModel> HelmEngine<T> {
                 )
             })
             .unwrap_or(false)
+    }
+
+    /// What [`Self::lone_fs_sysreg_left_context_intact`] compares against:
+    /// the state, taken just before a lone system-register instruction is
+    /// interpreted, that the dispatch context and vCPU activation depend on.
+    fn lone_fs_sysreg_snapshot(&self, pc: u64) -> LoneSysregSnapshot {
+        let scr_el3 = self
+            .aarch64_state_for_current_context()
+            .map_or(0, |a64| a64.scr_el3);
+        LoneSysregSnapshot {
+            pc,
+            vcpu: self.active_fs_vcpu,
+            scr_el3,
+            events_drained: self.events_drained,
+        }
+    }
+
+    /// Whether the interpreted system-register instruction behind `before`
+    /// left the dispatch context of `fs_mem` exact, so the next dispatch may
+    /// carry it on as after a plain block exit (#111).
+    ///
+    /// It did if the instruction retired normally on the same vCPU and
+    /// nothing else ran: PC moved on by four (no exception was taken, no
+    /// interrupt delivered instead), the vCPU is still the active one and not
+    /// in WFI, no engine event ran, the MMU configuration (EL included) is the
+    /// one the context was built for, and `SCR_EL3`, which decides the vCPU's
+    /// security state at activation, is unchanged. What else such an
+    /// instruction can change is either in the flat image, which the
+    /// fallback brought back in step (`arch_to_flat_into`), or checked on
+    /// every dispatch anyway: the TLB generation (a `TLBI`) and the exclusive
+    /// monitor. A `MSR` to a timer or GIC register is handled by the
+    /// interpreter step itself, and the next dispatch still samples the IRQ
+    /// line before running anything.
+    fn lone_fs_sysreg_left_context_intact(
+        &self,
+        before: &LoneSysregSnapshot,
+        fs_mem: Option<&crate::fs::JitFsMem>,
+    ) -> bool {
+        let Some(ctx) = fs_mem else {
+            return false;
+        };
+        if self.active_fs_vcpu != before.vcpu
+            || ctx.vcpu_idx != before.vcpu
+            || self.events_drained != before.events_drained
+        {
+            return false;
+        }
+        let Some(board) = self.session.aarch64().and_then(Aarch64Core::machine) else {
+            return false;
+        };
+        let Some(vcpu) = board.vcpus.get(before.vcpu) else {
+            return false;
+        };
+        let a64 = &vcpu.arch;
+        !vcpu.fs.wfi_idle
+            && a64.pc == before.pc.wrapping_add(4)
+            && a64.scr_el3 == before.scr_el3
+            && MmuConfig::from_arch(a64) == ctx.mmu_cfg
     }
 
     /// Run exactly one FS instruction in the interpreter. The architectural
@@ -1725,6 +1826,8 @@ impl<T: TimingModel> HelmEngine<T> {
             // The first instruction was refused, now or before: do not decode
             // and compile it again, interpret past it. No borrow of the block
             // cache is alive here, and the interpreter may invalidate it.
+            let lone_sysreg = (fs_mode && is_lone_fs_sysreg(rejected.opcode.as_deref()))
+                .then(|| self.lone_fs_sysreg_snapshot(pc));
             match resolve_rejected_start(
                 self,
                 &mut flat_regs,
@@ -1738,6 +1841,11 @@ impl<T: TimingModel> HelmEngine<T> {
                     budget_remaining: remaining,
                 } => {
                     budget_remaining = remaining;
+                    if let Some(before) = lone_sysreg {
+                        if self.lone_fs_sysreg_left_context_intact(&before, fs_mem.as_ref()) {
+                            fs_resume = Some(self.active_fs_vcpu);
+                        }
+                    }
                     continue;
                 }
                 CompileMissResolution::Stop { stop } => return stop,

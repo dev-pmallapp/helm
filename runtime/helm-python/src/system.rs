@@ -764,6 +764,17 @@ impl HelmSystem {
         self.sim.as_ref().map_or(0, |s| s.insns_retired())
     }
 
+    /// Guest time in seconds: the generic counter the guest reads
+    /// (`CNTVCT_EL0`) over the frequency it is told (`CNTFRQ_EL0`). `None`
+    /// outside AArch64 FS. Cheap enough for progress lines (#113).
+    #[getter]
+    fn guest_seconds(&self) -> Option<f64> {
+        self.sim
+            .as_ref()
+            .and_then(|s| s.guest_counter())
+            .and_then(|c| c.seconds())
+    }
+
     /// Return a small statistics dictionary for end-of-run reporting.
     fn stats(&self, py: Python<'_>) -> pyo3::PyObject {
         #[allow(deprecated)]
@@ -784,6 +795,14 @@ impl HelmSystem {
         let _ = d.set_item("tick_count", tick_count);
         let _ = d.set_item("virtual_cycles", tick_count);
         let _ = d.set_item("sim_freq", 1_000_000_000u64);
+        // The guest's own time base, which `sim_freq` is not (#113).
+        if let Some(counter) = self.sim.as_ref().and_then(|s| s.guest_counter()) {
+            let _ = d.set_item("guest_counter_ticks", counter.ticks);
+            let _ = d.set_item("guest_counter_freq", counter.frequency_hz);
+            if let Some(seconds) = counter.seconds() {
+                let _ = d.set_item("guest_seconds", seconds);
+            }
+        }
         let _ = d.set_item("ipc", ipc);
         let _ = d.set_item("jit_enabled", jit_enabled);
         // Counter-backed entries below are only real when `helm-stats/stats`

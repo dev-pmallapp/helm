@@ -455,7 +455,15 @@ def _print_sim_stats(sim, wall: float, jit_args=None, stream=sys.stderr) -> None
     print("---------- Begin Simulation Statistics ----------", file=stream)
     _stat("sim", "insns", insns, "insns", stream)
     _stat("sim", "ticks", ticks, "ticks", stream)
-    _stat("sim", "seconds", f"{sim_seconds:.6f}", "s", stream)
+    # Guest time comes from the generic counter the guest reads (CNTVCT_EL0)
+    # at the frequency it is told (CNTFRQ_EL0) -- not ticks / 1 GHz (#113).
+    if "guest_seconds" in stats:
+        gfreq = int(stats["guest_counter_freq"])
+        _stat("sim", "guest_counter", int(stats["guest_counter_ticks"]),
+              f"ticks @ {gfreq / 1e6:g} MHz (CNTFRQ_EL0)", stream)
+        _stat("sim", "guest_seconds", f"{float(stats['guest_seconds']):.6f}", "s", stream)
+    else:
+        _stat("sim", "seconds", f"{sim_seconds:.6f}", "s (ticks at 1 GHz)", stream)
     _stat("cpu", "ipc", f"{ipc:.6f}", "insn/tick", stream)
     _stat("host", "seconds", f"{wall:.6f}", "s", stream)
     _stat("host", "mips", f"{host_mips:.3f}", "MIPS", stream)
@@ -637,6 +645,7 @@ def main():
     stop_reason = "quantum"
     wall = 0.0
     last_progress = 0.0  # wall-clock time of last progress print
+    last_insns = 0  # instruction count at the last progress print
     interrupted = False
     sigint = _SigintFlag()
     old_sigint = signal.getsignal(signal.SIGINT)
@@ -656,9 +665,17 @@ def main():
             if stop_reason != "quantum":
                 break
             if wall > 2.0 and wall - last_progress >= 5.0:
-                last_progress = wall
-                mips = sim.insn_count / wall / 1e6
-                print(f"\r[fs] {sim.insn_count/1e6:.0f}M insns  {wall:.0f}s  {mips:.0f} MIPS  PC={sim.pc:#x}",
+                # The running average hides a phase change (boot -> idle);
+                # show the last interval's rate next to it (#113).
+                insns_now = sim.insn_count
+                mips = insns_now / wall / 1e6
+                mips_last = (insns_now - last_insns) / (wall - last_progress) / 1e6
+                last_progress, last_insns = wall, insns_now
+                # getattr: a binary older than #113 has no such property.
+                guest = getattr(sim, "guest_seconds", None)
+                guest_txt = f"  guest {guest:.1f}s" if guest is not None else ""
+                print(f"\r[fs] {insns_now/1e6:.0f}M insns  {wall:.0f}s  {mips:.0f} MIPS avg"
+                      f"  {mips_last:.0f} MIPS last{guest_txt}  PC={sim.pc:#x}   ",
                       end="", file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         interrupted = True

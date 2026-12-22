@@ -234,6 +234,30 @@ pub fn arch_to_flat(a64: &Aarch64ArchState) -> [u64; REG_COUNT] {
     flat
 }
 
+/// Write into `flat` every slot [`arch_to_flat`] derives from `a64` (X, SP,
+/// PC, NZCV, the XZR sentinel, DAIF, CurrentEL, SPSel, V), and leave the rest
+/// -- the dispatcher's helper slots and the scratch slots -- as they are.
+///
+/// After the interpreter ran one instruction, this brings the image back in
+/// step with the architectural state without discarding the dispatch context
+/// stored alongside it (#111).
+pub fn arch_to_flat_into(a64: &Aarch64ArchState, flat: &mut [u64; REG_COUNT]) {
+    for i in 0..31 {
+        flat[REG_X0 + i] = a64.x[i];
+    }
+    flat[REG_SP] = a64.current_sp();
+    flat[REG_PC] = a64.pc;
+    flat[REG_NZCV] = u64::from(a64.nzcv);
+    flat[REG_XZR] = 0;
+    flat[REG_DAIF] = u64::from(a64.daif);
+    flat[REG_CURRENT_EL] = u64::from(a64.current_el);
+    flat[REG_SPSEL] = u64::from(a64.spsel);
+    for i in 0..32 {
+        flat[REG_V_BASE + i * 2] = a64.v[i] as u64;
+        flat[REG_V_BASE + i * 2 + 1] = (a64.v[i] >> 64) as u64;
+    }
+}
+
 /// Zero the slots [`arch_to_flat`] leaves zero that compiled code uses as
 /// scratch: the LDP/STP stash (38), the retired count (40), the lazy-NZCV
 /// operation (41-43), `REG_JIT_TMP0` (45) and the XZR sentinel.
@@ -329,6 +353,44 @@ pub fn flat_to_arch_rv64(regs: &mut [u64; REG_COUNT_RV64], iregs: &mut [u64; 32]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #111: after an interpreted instruction the dispatcher brings its
+    /// image back in step with the architectural state in place. That must
+    /// leave every slot `arch_to_flat` would rebuild exactly as it would --
+    /// V registers and the SP of the current bank included -- and must not
+    /// touch the helper slots the dispatch context lives in.
+    #[test]
+    fn arch_to_flat_into_rewrites_arch_slots_and_keeps_helper_slots() {
+        let mut a64 = Aarch64ArchState::default();
+        let mut flat = arch_to_flat(&a64);
+        flat[REG_JIT_ARCH_STATE] = 0xA1;
+        flat[REG_JIT_MEM_READ] = 0xA2;
+        flat[REG_JIT_MEM_WRITE] = 0xA3;
+        flat[REG_JIT_SE_TLB] = 0xA4;
+
+        a64.x[1] = 0x1111;
+        a64.current_el = 1;
+        a64.spsel = true;
+        a64.sp_el1 = 0x8000;
+        a64.pc = 0x1004;
+        a64.nzcv = 0x6000_0000;
+        a64.daif = 0x3;
+        a64.v[31] = (7u128 << 64) | 9;
+        arch_to_flat_into(&a64, &mut flat);
+
+        assert!(arch_slots_match(&a64, &flat));
+        assert_eq!(flat[REG_SP], 0x8000, "SP of the current bank");
+        assert_eq!(
+            [
+                flat[REG_JIT_ARCH_STATE],
+                flat[REG_JIT_MEM_READ],
+                flat[REG_JIT_MEM_WRITE],
+                flat[REG_JIT_SE_TLB],
+            ],
+            [0xA1, 0xA2, 0xA3, 0xA4],
+            "helper slots must survive"
+        );
+    }
 
     #[test]
     fn round_trip_preserves_state() {

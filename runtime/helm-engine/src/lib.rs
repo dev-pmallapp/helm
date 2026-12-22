@@ -146,6 +146,23 @@ fn build_single_vcpu_aarch64_system_board(
 /// If a timer is enabled and its compare value is in the future, the countdown is
 /// the distance to that deadline (clamped to `TIMER_CHECK_MAX`). If no timer is
 /// enabled or the deadline has already passed, falls back to `TIMER_CHECK_INTERVAL`.
+/// The guest's generic counter, as [`HelmEngine::guest_counter`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuestCounter {
+    /// The system counter, in ticks: what the guest reads as `CNTVCT_EL0`.
+    pub ticks: u64,
+    /// `CNTFRQ_EL0`: the counter frequency the guest is told, in Hz.
+    pub frequency_hz: u64,
+}
+
+impl GuestCounter {
+    /// Guest time in seconds: `ticks / frequency_hz`, or `None` if the
+    /// frequency is zero (no meaningful time).
+    pub fn seconds(&self) -> Option<f64> {
+        (self.frequency_hz != 0).then(|| self.ticks as f64 / self.frequency_hz as f64)
+    }
+}
+
 fn next_timer_countdown(a64: &helm_arch::Aarch64ArchState, fs: &fs::FsState) -> u32 {
     let mut nearest = u64::MAX;
 
@@ -608,6 +625,11 @@ pub struct HelmEngine<T: TimingModel> {
     timer_countdown: u32,
     /// Countdown for IRQ line polling (poll every 16 instructions instead of every instruction).
     irq_poll_countdown: u8,
+    /// How many times [`Self::drain_ready_events`] ran an event callback or
+    /// handler. Transient, not simulated state: the JIT compares it around an
+    /// interpreted instruction to tell whether anything but that instruction
+    /// touched the machine (#111).
+    events_drained: u64,
     /// Countdown for throttled SMP progress logging in FS mode.
     fs_status_countdown: u32,
     /// Index of the FS-mode vCPU selected by the most recent system-mode step.
@@ -1069,6 +1091,7 @@ impl<T: TimingModel> HelmEngine<T> {
             durable_producers: Vec::new(),
             timer_countdown: TIMER_CHECK_INTERVAL,
             irq_poll_countdown: IRQ_POLL_INTERVAL,
+            events_drained: 0,
             fs_status_countdown: 50_000_000,
             active_fs_vcpu: 0,
             debug_runtime: None,
@@ -1338,6 +1361,21 @@ impl<T: TimingModel> HelmEngine<T> {
 
     pub fn current_cycles(&self) -> Tick {
         self.timing.current_cycles()
+    }
+
+    /// The guest's generic counter: the board's system counter in ticks (what
+    /// every vCPU reads as `CNTVCT_EL0`) and the frequency the guest is told
+    /// it runs at (`CNTFRQ_EL0` of vCPU 0). `None` outside AArch64 FS.
+    ///
+    /// This, not [`Self::current_cycles`], is the time the guest's kernel
+    /// sees (#113).
+    pub fn guest_counter(&self) -> Option<GuestCounter> {
+        let board = self.session.aarch64().and_then(Aarch64Core::machine)?;
+        let frequency_hz = board.vcpus.first()?.arch.cntfrq_el0;
+        Some(GuestCounter {
+            ticks: board.clock,
+            frequency_hz,
+        })
     }
 
     /// Borrow the `CpuStats` slot for the active vCPU. Falls back
@@ -2102,6 +2140,9 @@ impl<T: TimingModel> HelmEngine<T> {
 
         self.events = queue;
         let ran = !callbacks.is_empty() || !pending_events.is_empty();
+        if ran {
+            self.events_drained += 1;
+        }
         for callback in callbacks {
             callback(self);
         }
@@ -3627,6 +3668,15 @@ impl HelmSim {
             Self::VirtualTiming(e) => e.current_cycles(),
             Self::IntervalTiming(e) => e.current_cycles(),
             Self::AccurateTiming(e) => e.current_cycles(),
+        }
+    }
+
+    /// See [`HelmEngine::guest_counter`].
+    pub fn guest_counter(&self) -> Option<GuestCounter> {
+        match self {
+            Self::VirtualTiming(e) => e.guest_counter(),
+            Self::IntervalTiming(e) => e.guest_counter(),
+            Self::AccurateTiming(e) => e.guest_counter(),
         }
     }
 

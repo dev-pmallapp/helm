@@ -1038,7 +1038,8 @@ Key methods and properties:
 | `run(max_insns)` | Execute up to `max_insns` instructions and return a string stop reason such as `"quantum"` or `"exit:0"`. |
 | `load_elf(binary, argv=None, envp=None)` | Configure SE mode from a static AArch64 ELF. |
 | `load_kernel(kernel, dtb=None, dtb_bytes=None, initrd=None, append=None, num_cpus=1, gic_version="v3")` | Configure FS mode from a Linux kernel image. If both `dtb` and `dtb_bytes` are omitted, helm-ng now generates a baseline `arm-virt` DTB in Rust for the currently implemented machine subset. |
-| `stats()` | Return a small dictionary containing `insn_count`, `tick_count`, `virtual_cycles`, `sim_freq`, and derived `ipc`. |
+| `stats()` | Return a small dictionary containing `insn_count`, `tick_count`, `virtual_cycles`, `sim_freq`, and derived `ipc`. In AArch64 FS it also has `guest_counter_ticks` (the generic counter, `CNTVCT_EL0`), `guest_counter_freq` (`CNTFRQ_EL0`) and `guest_seconds`, the time the guest itself sees; `sim_freq` is a nominal 1 GHz and is not the guest's clock. |
+| `guest_seconds` | Property: guest time in seconds (`CNTVCT_EL0` / `CNTFRQ_EL0`), `None` outside AArch64 FS. |
 | `pc`, `insn_count`, `current_cycles` | Read-only execution state exposed as properties. |
 | `set_cpu_model(name)` | Select the architectural CPU model exposed through ID registers. |
 | `add_plugin(name, args="")` | Install a built-in plugin such as `stub-tracer`, `syscall-trace`, `cache`, or `mem-trace`. |
