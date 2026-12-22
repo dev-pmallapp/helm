@@ -327,3 +327,71 @@ fn decode_undefined() {
     // An encoding that should not be valid
     assert!(decode(0x00000000, 0).is_err());
 }
+
+// ── Unallocated bitfield / EXTR encodings ──────────────────────────────────────
+//
+// The bitfield and EXTR arms of the data-processing-immediate decoder took
+// immr/imms unchecked and ignored N, so encodings the Arm ARM leaves
+// unallocated decoded as real instructions (a 32-bit UBFM with immr >= 32 shifted
+// by an out-of-range amount). The logical-immediate arm next to them already
+// rejected its own unallocated forms. Issue #37.
+
+/// The decoded opcode; `decode` reports an `Undefined` opcode as an error.
+fn opcode_of(raw: u32) -> Opcode {
+    decode(raw, 0x1000).map_or(Opcode::Undefined, |i| i.opcode)
+}
+
+#[test]
+fn ubfm_w_with_immr_32_is_undefined() {
+    assert_eq!(opcode_of(0x5320_0000), Opcode::Undefined);
+}
+
+#[test]
+fn ubfm_w_with_imms_32_is_undefined() {
+    assert_eq!(opcode_of(0x5300_8000), Opcode::Undefined);
+}
+
+#[test]
+fn ubfm_w_with_immr_31_still_decodes() {
+    assert_eq!(opcode_of(0x531F_0000), Opcode::Ubfm);
+}
+
+#[test]
+fn bitfield_with_n_not_equal_sf_is_undefined() {
+    // 64-bit UBFM X0, X0, #0, #63 with N=0, and 32-bit UBFM with N=1.
+    assert_eq!(opcode_of(0xD300_FC00), Opcode::Undefined);
+    assert_eq!(opcode_of(0x5340_7C00), Opcode::Undefined);
+}
+
+#[test]
+fn bitfield_with_n_equal_sf_still_decodes() {
+    // 64-bit UBFM with N=1 (LSR X0, X0, #0) and 32-bit UBFM with N=0.
+    assert_eq!(opcode_of(0xD340_FC00), Opcode::Ubfm);
+    assert_eq!(opcode_of(0x5300_7C00), Opcode::Ubfm);
+}
+
+#[test]
+fn extr_w_with_imms_32_is_undefined() {
+    // EXTR W0, W1, W2, #32
+    assert_eq!(opcode_of(0x1382_8020), Opcode::Undefined);
+}
+
+#[test]
+fn extr_w_with_imms_4_still_decodes() {
+    // EXTR W0, W1, W2, #4
+    assert_eq!(opcode_of(0x1382_1020), Opcode::Extr);
+}
+
+#[test]
+fn extr_with_n_not_equal_sf_or_nonzero_op21_or_o0_is_undefined() {
+    assert_eq!(opcode_of(0x9380_1020), Opcode::Undefined); // sf=1, N=0
+    assert_eq!(opcode_of(0x13C2_1020), Opcode::Undefined); // sf=0, N=1
+    assert_eq!(opcode_of(0x3382_1020), Opcode::Undefined); // op21 != 0
+    assert_eq!(opcode_of(0x13A2_1020), Opcode::Undefined); // o0 = 1
+}
+
+#[test]
+fn extr_x_with_n_set_still_decodes() {
+    // EXTR X0, X1, X2, #4
+    assert_eq!(opcode_of(0x93C2_1020), Opcode::Extr);
+}
