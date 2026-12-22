@@ -234,6 +234,35 @@ pub fn arch_to_flat(a64: &Aarch64ArchState) -> [u64; REG_COUNT] {
     flat
 }
 
+/// Zero the slots [`arch_to_flat`] leaves zero that compiled code uses as
+/// scratch: the LDP/STP stash (38), the retired count (40), the lazy-NZCV
+/// operation (41-43), `REG_JIT_TMP0` (45) and the XZR sentinel.
+///
+/// After [`flat_to_arch`] committed a block's result, and with nothing else
+/// having touched the architectural state since, this plus the dispatcher's
+/// helper slots makes the image exactly what `arch_to_flat` would rebuild
+/// (#10).
+pub fn reset_dispatch_scratch(flat: &mut [u64; REG_COUNT]) {
+    for slot in [
+        38,
+        REG_JIT_RETIRED,
+        REG_FLAG_OP,
+        REG_FLAG_LHS,
+        REG_FLAG_RHS,
+        REG_JIT_TMP0,
+    ] {
+        flat[slot] = 0;
+    }
+    flat[REG_XZR] = 0;
+}
+
+/// Whether every slot of `flat` that [`arch_to_flat`] derives from `a64`
+/// (X, SP, PC, NZCV, DAIF, CurrentEL, SPSel, V) holds what it would derive.
+pub fn arch_slots_match(a64: &Aarch64ArchState, flat: &[u64; REG_COUNT]) -> bool {
+    let fresh = arch_to_flat(a64);
+    fresh[..=REG_SPSEL] == flat[..=REG_SPSEL] && fresh[REG_V_BASE..] == flat[REG_V_BASE..]
+}
+
 /// Write the flat JIT register array back into architectural state.
 ///
 /// Only touches the fields that JIT code may have modified: X0–X30, SP, PC,
