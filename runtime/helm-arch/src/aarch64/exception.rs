@@ -330,8 +330,12 @@ pub fn inject_undefined(a: &mut Aarch64ArchState) {
 
 /// Return from exception (ERET instruction).
 ///
-/// Restores PSTATE and PC from the current EL's ELR/SPSR.
+/// Restores PSTATE and PC from the current EL's ELR/SPSR, and clears the
+/// exclusive reservation as the architecture requires: the code returned to
+/// may be another thread that is between its own LDXR and STXR (#89).
 pub fn exception_return(a: &mut Aarch64ArchState) {
+    a.exclusive_addr = None;
+    a.exclusive_size = 0;
     let (pc, spsr) = match a.current_el {
         2 => (a.elr_el2, a.spsr_el2),
         // ERET from EL3: restores PC from ELR_EL3 and PSTATE from SPSR_EL3.
