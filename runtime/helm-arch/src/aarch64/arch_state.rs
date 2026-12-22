@@ -203,6 +203,8 @@ pub struct Aarch64ArchState {
     pub exclusive_size: u8,
     /// Value read by the last LDXR/LDAXR, for compare on STXR.
     pub exclusive_val: u64,
+    /// Second word read by the last LDXP/LDAXP, for compare on STXP.
+    pub exclusive_val2: u64,
 
     /// Route PSCI HVC/SMC calls through the enclosing FS machine instead of
     /// handling them entirely inside the per-hart executor.
@@ -334,6 +336,7 @@ impl Default for Aarch64ArchState {
             exclusive_addr: None,
             exclusive_size: 0,
             exclusive_val: 0,
+            exclusive_val2: 0,
             psci_via_engine: false,
             apia_key: [0; 2],
             apib_key: [0; 2],

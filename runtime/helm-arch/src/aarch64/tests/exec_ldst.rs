@@ -54,6 +54,12 @@ fn ldxp_x(rt2: u32, rn: u32, rt: u32) -> u32 {
 fn stxp_x(rs: u32, rt2: u32, rn: u32, rt: u32) -> u32 {
     0xC820_0000 | (rs << 16) | (rt2 << 10) | (rn << 5) | rt
 }
+fn ldxp_w(rt2: u32, rn: u32, rt: u32) -> u32 {
+    0x887F_0000 | (rt2 << 10) | (rn << 5) | rt
+}
+fn stxp_w(rs: u32, rt2: u32, rn: u32, rt: u32) -> u32 {
+    0x8820_0000 | (rs << 16) | (rt2 << 10) | (rn << 5) | rt
+}
 
 #[test]
 fn str_ldr_x64_roundtrip() {
@@ -246,6 +252,58 @@ fn ldxp_stxp_success() {
     assert_eq!(c.x[3], 0);
     assert_eq!(m.read_u64(D), 0xAAAA);
     assert_eq!(m.read_u64(D + 8), 0xBBBB);
+}
+#[test]
+fn ldxp_stxp_w_success() {
+    let (mut c, mut m) = cpu_with_code(&[ldxp_w(1, 2, 0), stxp_w(3, 1, 2, 0)]);
+    m.load_u32(D, 0x1111);
+    m.load_u32(D + 4, 0x2222);
+    c.x[2] = D;
+
+    step(&mut c, &mut m).unwrap();
+    c.x[0] = 0xAAAA;
+    c.x[1] = 0xBBBB;
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[3], 0);
+    assert_eq!(m.read_u32(D), 0xAAAA);
+    assert_eq!(m.read_u32(D + 4), 0xBBBB);
+}
+
+// STXP compared only the first word with what LDXP read, so a store that
+// intervened on the second word left the exclusive pair looking intact and the
+// STXP succeeded, losing that update. Issue #90.
+#[test]
+fn stxp_fails_when_the_second_word_changed() {
+    let (mut c, mut m) = cpu_with_code(&[ldxp_x(1, 2, 0), stxp_x(3, 1, 2, 0)]);
+    m.load_u64(D, 0x1111);
+    m.load_u64(D + 8, 0x2222);
+    c.x[2] = D;
+    step(&mut c, &mut m).unwrap();
+
+    m.load_u64(D + 8, 0x9999); // another observer changes the second word
+    c.x[0] = 0xAAAA;
+    c.x[1] = 0xBBBB;
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[3], 1, "STXP status");
+    assert_eq!(m.read_u64(D), 0x1111);
+    assert_eq!(m.read_u64(D + 8), 0x9999);
+}
+
+#[test]
+fn stxp_w_fails_when_the_second_word_changed() {
+    let (mut c, mut m) = cpu_with_code(&[ldxp_w(1, 2, 0), stxp_w(3, 1, 2, 0)]);
+    m.load_u32(D, 0x1111);
+    m.load_u32(D + 4, 0x2222);
+    c.x[2] = D;
+    step(&mut c, &mut m).unwrap();
+
+    m.load_u32(D + 4, 0x9999);
+    c.x[0] = 0xAAAA;
+    c.x[1] = 0xBBBB;
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[3], 1, "STXP status");
+    assert_eq!(m.read_u32(D), 0x1111);
+    assert_eq!(m.read_u32(D + 4), 0x9999);
 }
 #[ignore] // SWP atomic: not yet implemented in execute.rs
 #[test]
