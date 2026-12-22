@@ -525,7 +525,7 @@ fn stencil_vs_interp_ubfm_ubfx() {
     // UBFX X0, X0, #4, #8 = UBFM X0, X0, #4, #11 (extract bits[11:4])
     let mut init = InitState::default();
     init.x[0] = 0xDEADBEEF;
-    assert_stencil_matches_interpreter(0xd3042c00, 0x1000, &init, "UBFX X0, X0, #4, #8");
+    assert_stencil_matches_interpreter(0xd3442c00, 0x1000, &init, "UBFX X0, X0, #4, #8");
 }
 
 #[test]
@@ -565,7 +565,7 @@ fn stencil_vs_interp_sbfm_sbfiz() {
     // SBFIZ X0, X1, #4, #8 = SBFM X0, X1, #60, #7 (imms < immr)
     let mut init = InitState::default();
     init.x[1] = 0xFF; // all-ones byte, sign bit set
-    assert_stencil_matches_interpreter(0x933c1c20, 0x1000, &init, "SBFIZ X0, X1, #4, #8");
+    assert_stencil_matches_interpreter(0x937c1c20, 0x1000, &init, "SBFIZ X0, X1, #4, #8");
 }
 
 // ── Multiply ────────────────────────────────────────────────────────────────
