@@ -303,11 +303,18 @@ impl HelmSystem {
     }
 
     /// Enable or disable the JIT backend.
+    ///
+    /// With `split_wx=True` the JIT code is mapped twice (RW and RX views of
+    /// one memfd) so no page is writable and executable at once, like QEMU's
+    /// `-accel tcg,split-wx=on`. Raises `RuntimeError` if that cannot be set
+    /// up, for example when `vm.memfd_noexec=2`.
     #[cfg(feature = "jit")]
-    fn set_jit(&mut self, enabled: bool) -> PyResult<()> {
+    #[pyo3(signature = (enabled, split_wx = false))]
+    fn set_jit(&mut self, enabled: bool, split_wx: bool) -> PyResult<()> {
         let sim = self.require_sim()?;
-        sim.set_jit(enabled);
-        Ok(())
+        sim.set_jit_split_wx(split_wx);
+        sim.set_jit(enabled)
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)
     }
 
     /// Force interpreter fallback for PCs in [start, end).

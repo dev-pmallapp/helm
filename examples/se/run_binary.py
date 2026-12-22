@@ -128,6 +128,8 @@ def parse_args():
                    help="Load a named plugin (e.g. insn-count, hotblocks, cache)")
     p.add_argument("--jit", action="store_true",
                    help="Enable HAJ (Helm Adaptive JIT: stencil baseline, dynasm hot-tier promotion, interpreter fallback)")
+    p.add_argument("--jit-split-wx", action="store_true",
+                   help="Map JIT code twice (RW + RX views of one memfd) so no page is writable and executable at once, like QEMU's -accel tcg,split-wx=on; needs memfd exec (vm.memfd_noexec < 2). Implies --jit.")
     p.add_argument("--interval-len", type=int, default=None,
                    help="Interval timing instruction window length")
     p.add_argument("--l1d-size", default=None,
@@ -250,6 +252,8 @@ def _resolve_timing(args):
 
 def main():
     args = parse_args()
+    if args.jit_split_wx:
+        args.jit = True
     binary = args.binary
 
     guest_args = args.guest_args
@@ -294,7 +298,7 @@ def main():
 
     # Enable JIT if requested
     if args.jit:
-        sim.set_jit(True)
+        sim.set_jit(True, split_wx=args.jit_split_wx)
 
     t0 = time.monotonic()
     # Run in chunks so we can print progress for long-running binaries

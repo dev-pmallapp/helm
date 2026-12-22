@@ -1186,7 +1186,7 @@ fn jit_se_fallback_uses_bounded_interpreter_batch() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let code = [
         encode_add_imm(1, 0, 1, 0, 0), // supported by dynasm JIT
@@ -1229,7 +1229,7 @@ fn jit_adrp_compiles_without_fallback() {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     engine.load_bytes(0x1234, &encode_adrp(0, 0, 0).to_le_bytes());
     engine.set_pc(0x1234);
@@ -1262,7 +1262,7 @@ fn jit_orr_reg_compiles_without_fallback() {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     engine.load_bytes(0x1000, &encode_orr_reg(1, 0, 2, 4, 1, 0).to_le_bytes());
     engine.set_pc(0x1000);
@@ -1304,7 +1304,7 @@ fn jit_ldrb_reg_offset_compiles_without_fallback() {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     engine.load_bytes(0x1000, &0x3862_6820u32.to_le_bytes()); // LDRB W0, [X1, X2]
     engine.load_bytes(0x2003, &[0xAB]);
@@ -1347,7 +1347,7 @@ fn jit_ldrb_reg_offset_sxtw_compiles_without_fallback() {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     engine.load_bytes(0x1000, &0x3860_CA41u32.to_le_bytes()); // LDRB W1, [X18, W0, SXTW]
     engine.load_bytes(0x2005, &[0x7F]);
@@ -1390,7 +1390,7 @@ fn jit_ldr_x_pre_index_preserves_pinned_x1() {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     engine.load_bytes(0x1000, &0xF841_8C24u32.to_le_bytes()); // LDR X4, [X1, #24]!
     engine.load_bytes(0x2018, &0x1122_3344_5566_7788u64.to_le_bytes());
@@ -1437,7 +1437,7 @@ fn jit_ubfm_compiles_without_fallback() {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     engine.load_bytes(0x1000, &0xD344_FC00u32.to_le_bytes()); // LSR X0, X0, #4 (UBFM)
     engine.set_pc(0x1000);
@@ -1496,7 +1496,7 @@ fn jit_se_elf_smoke_runs_without_native_fault() {
             ],
         )
         .expect("load AArch64 ELF");
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let stop = engine.run_jit(1);
     assert_eq!(stop, crate::StopReason::Quantum);
@@ -1519,7 +1519,7 @@ fn jit_perf_stats_report_cache_metadata() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let bytes: Vec<u8> = [
         encode_add_imm(1, 0, 1, 0, 0),
@@ -1552,7 +1552,7 @@ fn jit_aarch64_branchy_loop_reports_longer_compiled_blocks() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let bytes: Vec<u8> = [
         encode_cbnz(1, 2, 2),           // CBNZ X2, +8 -> skip ADD if x2 != 0
@@ -1603,7 +1603,7 @@ fn jit_aarch64_multi_block_hot_loop_compiles_trace_candidate() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let bytes: Vec<u8> = [
         encode_b(2),  // 0x1000 -> 0x1008
@@ -1636,7 +1636,7 @@ fn jit_rv64_perf_stats_report_cache_activity() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let bytes: Vec<u8> = [encode_rv64_addi(1, 1, 1), encode_rv64_jal(0, -4)]
         .into_iter()
@@ -1668,7 +1668,7 @@ fn jit_trace_cache_invalidation_updates_retire_stats() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     engine
         .jit_trace_cache
@@ -1698,7 +1698,7 @@ fn jit_trace_lookup_ordering_updates_hit_and_miss_stats_before_dispatch() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let bytes: Vec<u8> = [encode_b(0)]
         .into_iter()
@@ -1739,7 +1739,7 @@ fn jit_trace_dispatch_executes_enabled_trace_before_block_cache() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine.set_jit_runtime_config(JitRuntimeConfig {
         trace_dispatch_enabled: true,
         ..DEFAULT_RUNTIME_CONFIG
@@ -1784,7 +1784,7 @@ fn jit_trace_guard_exit_resumes_in_block_jit_and_updates_stats() {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine.set_jit_runtime_config(JitRuntimeConfig {
         trace_dispatch_enabled: true,
         ..DEFAULT_RUNTIME_CONFIG
@@ -1845,7 +1845,7 @@ fn jit_aarch64_system_mode_compiles_identity_mapped_block() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let mut sys_mem = HelmAddressSpace::new(FlatMem::new(0, 0x2000));
     let bytes: Vec<u8> = [encode_add_imm(1, 0, 1, 1, 1), encode_b(-1)]
@@ -1880,7 +1880,7 @@ fn jit_aarch64_system_mode_tiered_uses_dynasm_blocks() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let mut sys_mem = HelmAddressSpace::new(FlatMem::new(0, 0x2000));
     let bytes: Vec<u8> = [encode_add_imm(1, 0, 1, 1, 1), encode_b(-1)]
@@ -1919,7 +1919,7 @@ fn jit_syscall_mode_keeps_tiered_stencil_baseline() {
         0x2000,
     );
 
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     assert_eq!(
         engine.jit_backend.as_ref().map(|b| b.name()),
@@ -1942,7 +1942,7 @@ fn jit_system_mode_el2_resumes_after_unsupported_start_batch() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine.set_jit_runtime_config(JitRuntimeConfig {
         interp_fallback_batch_insns: 1,
         ..DEFAULT_RUNTIME_CONFIG
@@ -2064,7 +2064,7 @@ fn jit_vs_interp_mrs_msr_cpacr_block() {
         0,
         0x2000,
     );
-    engine_j.set_jit(true);
+    engine_j.set_jit(true).unwrap();
     let mut sys_j = HelmAddressSpace::new(FlatMem::new(0, 0x2000));
     sys_j.ram.load_bytes(0x1000, &code);
     engine_j
@@ -2108,7 +2108,7 @@ fn jit_system_mode_el2_complex_ldst_runs_as_dynasm_code() {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let mut sys_mem = HelmAddressSpace::new(FlatMem::new(0, 0x4000));
     let bytes: Vec<u8> = [
@@ -2197,7 +2197,7 @@ fn jit_trace_guard_exit_retires_after_repeated_se_hits() {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine.set_jit_runtime_config(JitRuntimeConfig {
         trace_dispatch_enabled: true,
         ..DEFAULT_RUNTIME_CONFIG
@@ -2264,7 +2264,7 @@ fn jit_trace_dispatch_executes_fused_subs_bne_fallthrough() {
         0,
         0x2000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine.set_jit_runtime_config(JitRuntimeConfig {
         trace_dispatch_enabled: true,
         ..DEFAULT_RUNTIME_CONFIG
@@ -2327,7 +2327,7 @@ fn jit_system_mode_fs_prologue_pre_post_index_block() {
         0,
         0x1_0000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
 
     let mut sys_mem = HelmAddressSpace::new(FlatMem::new(0, 0x1_0000));
 
@@ -2497,7 +2497,7 @@ fn jit_system_mode_fs_store_reaches_device() {
         0,
         0x1_0000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine
         .install_test_aarch64_system_board(sys_mem)
         .expect("install system board with device");
@@ -2564,7 +2564,7 @@ fn jit_system_mode_fs_store_reaches_device_el2() {
         0,
         0x1_0000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine
         .install_test_aarch64_system_board(sys_mem)
         .expect("install system board with device");
@@ -2643,7 +2643,7 @@ fn jit_system_mode_isb_terminates_block_for_mmu_refresh() {
         0,
         0x1_0000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine
         .install_test_aarch64_system_board(sys_mem)
         .expect("install system board");
@@ -2724,7 +2724,7 @@ fn jit_l4re_lockstep_register_comparison() {
 
     fn compare_at(n: u64) -> bool {
         let mut ej = make_engine();
-        ej.set_jit(true);
+        ej.set_jit(true).unwrap();
         ej.run_jit(n);
         let rj = ej.insns_retired;
         let mut ei = make_engine();
@@ -2756,7 +2756,7 @@ fn jit_l4re_lockstep_register_comparison() {
 
     // Print details
     let mut ej = make_engine();
-    ej.set_jit(true);
+    ej.set_jit(true).unwrap();
     ej.run_jit(hi);
     let rj = ej.insns_retired;
     let mut ei = make_engine();
@@ -3156,7 +3156,7 @@ fn build_fs_mmu_engine(
         0x10_0000,
     );
     if jit {
-        engine.set_jit(true);
+        engine.set_jit(true).unwrap();
         // Hand a single instruction to the interpreter at a time, so that the
         // instructions around an uncompilable one still run as compiled code.
         engine.set_jit_runtime_config(JitRuntimeConfig {
@@ -3596,7 +3596,7 @@ fn se_patching_engine(call_again: bool) -> HelmEngine<VirtualTiming> {
         0,
         0x4000,
     );
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine.set_jit_runtime_config(JitRuntimeConfig {
         interp_fallback_batch_insns: 1,
         ..DEFAULT_RUNTIME_CONFIG
@@ -3644,7 +3644,7 @@ fn jit_se_munmap_drops_compiled_blocks() {
             state,
             handler: crate::se::linux_aarch64::LinuxAarch64SyscallHandler::new(0x3000),
         }));
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     // Two blocks on different pages that branch to each other.
     let words = |w: &[u32]| -> Vec<u8> { w.iter().flat_map(|x| x.to_le_bytes()).collect() };
     engine.load_bytes(
@@ -3719,7 +3719,7 @@ fn jit_fs_secondary_vcpu_is_not_starved() {
             Box::new(helm_devices::NullCharBackend),
         )
         .expect("install board");
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     engine
         .with_system_memory_mut(|sys| {
             fs_load_words(sys, 0x1000, &FS_COUNTING_LOOP);
@@ -3971,7 +3971,7 @@ fn jit_fs_matches_interpreter_on_the_guest_workload() {
             })
             .expect("cpu state");
         if jit {
-            engine.set_jit(true);
+            engine.set_jit(true).unwrap();
         }
         engine
     };
@@ -4177,7 +4177,7 @@ fn disabling_an_expired_timer_drops_its_interrupt_before_the_next_instruction() 
         {
             let mut engine = expired_timers_engine(insn);
             fs_board(&mut engine).vcpus[0].arch.write_x(3, 1 << 20);
-            engine.set_jit(true);
+            engine.set_jit(true).unwrap();
             assert_eq!(engine.run_jit(1), crate::StopReason::Quantum);
             assert_eq!(pending_timer_ppis(&mut engine), 1 << 26, "{name}, JIT");
         }
@@ -4361,7 +4361,7 @@ fn smp_modes() -> Vec<bool> {
 fn smp_run(engine: &mut HelmEngine<VirtualTiming>, jit: bool, insns: u64) {
     #[cfg(feature = "jit")]
     if jit {
-        engine.set_jit(true);
+        engine.set_jit(true).unwrap();
         assert_eq!(engine.run_jit(insns), crate::StopReason::Quantum);
         return;
     }
@@ -4683,7 +4683,7 @@ fn fs_jit_repeated_accesses_to_one_ram_page_skip_the_memory_helper() {
         arch.write_x(0, ITERATIONS);
         arch.write_x(1, PAGE);
     }
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     crate::fs::FS_JIT_HELPER_CALLS.with(|calls| calls.set(0));
 
     assert_eq!(engine.run_jit(5 * ITERATIONS), crate::StopReason::Quantum);
@@ -4814,7 +4814,7 @@ fn mmio_accesses_under_the_jit_always_reach_the_device() {
     set_guest_x(&mut engine, 0, ROUNDS);
     set_guest_x(&mut engine, 1, UART);
     set_guest_x(&mut engine, 2, u64::from(b'x'));
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     crate::fs::FS_JIT_HELPER_CALLS.with(|calls| calls.set(0));
 
     assert_eq!(engine.run_jit(6 * ROUNDS), crate::StopReason::Quantum);
@@ -5027,7 +5027,7 @@ fn engine_with_a_warm_inline_tlb() -> HelmEngine<VirtualTiming> {
     let mut engine = smp_engine(&[&FS_ONE_PAGE_LOOP]);
     set_guest_x(&mut engine, 0, 100);
     set_guest_x(&mut engine, 1, 0x4000_8000);
-    engine.set_jit(true);
+    engine.set_jit(true).unwrap();
     assert_eq!(engine.run_jit(500), crate::StopReason::Quantum);
     engine
 }
@@ -5071,4 +5071,116 @@ fn the_audit_rejects_an_entry_that_no_longer_matches_the_page_tables() {
         e.addend = e.addend.wrapping_add(0x1000);
     }
     audit_inline_tlb(&mut engine);
+}
+
+/// Run the 3-instruction countdown loop `x1 += 3; x0 -= 1; b.ne` for the
+/// first `insns` instructions and return (x0, x1, pc). `jit` selects the
+/// engine and `split_wx` the code arena mapping.
+#[cfg(feature = "jit")]
+fn run_countdown(jit: bool, split_wx: bool, insns: u64) -> (u64, u64, u64) {
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::Functional,
+        VirtualTiming::new(1.0),
+        0,
+        0x2000,
+    );
+    if jit {
+        engine.set_jit_split_wx(split_wx);
+        engine.set_jit(true).unwrap();
+    }
+    let bytes: Vec<u8> = [
+        encode_add_imm(1, 0, 3, 1, 1),  // ADD X1, X1, #3
+        encode_subs_imm(1, 0, 1, 0, 0), // SUBS X0, X0, #1
+        encode_b_cond(1, -2),           // B.NE back to 0x1000
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    engine.load_bytes(0x1000, &bytes);
+    engine.set_pc(0x1000);
+    engine
+        .session
+        .aarch64_mut()
+        .and_then(Aarch64Core::state_mut)
+        .expect("functional AArch64 state")
+        .write_x(0, 50);
+    let stop = if jit {
+        engine.run_jit(insns)
+    } else {
+        engine.run(insns)
+    };
+    assert_eq!(stop, crate::StopReason::Quantum);
+    let a = engine
+        .session
+        .aarch64()
+        .and_then(Aarch64Core::state)
+        .expect("state");
+    (a.read_x(0), a.read_x(1), a.pc)
+}
+
+/// Issue #107: with split-wx the JIT writes code through one mapping and runs
+/// it through another. A broken alias (a chain patch or block body that never
+/// reaches the executable view) would make the guest diverge from the
+/// interpreter; this loop executes both compiled blocks and chained exits.
+#[cfg(feature = "jit")]
+#[test]
+fn split_wx_jit_matches_the_interpreter() {
+    let interp = run_countdown(false, false, 150);
+    assert_eq!(interp.0, 0, "the loop must have counted down");
+    assert_eq!(run_countdown(true, true, 150), interp);
+    // The neighbouring configuration keeps working.
+    assert_eq!(run_countdown(true, false, 150), interp);
+}
+
+/// Issue #107: the mapping kind is fixed when the arena is built, so changing
+/// it after the JIT ran must rebuild the runtime state rather than keep
+/// blocks that live in the old arena. Results must stay correct across it.
+#[cfg(feature = "jit")]
+#[test]
+fn toggling_split_wx_after_the_jit_ran_rebuilds_the_arena() {
+    use helm_jit::arena::CodeMemory;
+
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::Functional,
+        VirtualTiming::new(1.0),
+        0,
+        0x2000,
+    );
+    engine.set_jit(true).unwrap();
+    let bytes: Vec<u8> = [
+        encode_add_imm(1, 0, 3, 1, 1),
+        encode_subs_imm(1, 0, 1, 0, 0),
+        encode_b_cond(1, -2),
+        encode_b(0), // park here: a chained loop may overshoot the quantum
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    engine.load_bytes(0x1000, &bytes);
+    engine.set_pc(0x1000);
+    engine
+        .session
+        .aarch64_mut()
+        .and_then(Aarch64Core::state_mut)
+        .expect("state")
+        .write_x(0, 50);
+
+    assert_eq!(engine.run_jit(60), crate::StopReason::Quantum);
+    let arena = |e: &mut HelmEngine<VirtualTiming>| e.jit_cache.as_mut().map(|c| c.arena().mode());
+    assert_eq!(arena(&mut engine), Some(CodeMemory::Rwx));
+
+    engine.set_jit_split_wx(true);
+    assert_eq!(arena(&mut engine), None, "the old arena must be dropped");
+    engine.set_jit(true).unwrap();
+    assert_eq!(arena(&mut engine), Some(CodeMemory::SplitWx));
+
+    assert_eq!(engine.run_jit(200), crate::StopReason::Quantum);
+    let a = engine
+        .session
+        .aarch64()
+        .and_then(Aarch64Core::state)
+        .expect("state");
+    assert_eq!((a.read_x(0), a.read_x(1)), (0, 150));
 }

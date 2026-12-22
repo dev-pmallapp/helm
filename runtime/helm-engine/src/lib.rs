@@ -647,6 +647,10 @@ pub struct HelmEngine<T: TimingModel> {
     /// Whether JIT execution is enabled (set via `set_jit(true)`).
     #[cfg(feature = "jit")]
     jit_enabled: bool,
+    /// How the JIT code arena is mapped (issue #107). Configuration, not
+    /// architectural state: JIT caches are not checkpointed.
+    #[cfg(feature = "jit")]
+    jit_code_memory: helm_jit::arena::CodeMemory,
     /// Runtime policy knobs for shared JIT execution helpers.
     #[cfg(feature = "jit")]
     jit_runtime_config: helm_jit::runtime::JitRuntimeConfig,
@@ -1080,6 +1084,8 @@ impl<T: TimingModel> HelmEngine<T> {
             jit_backend: None,
             #[cfg(feature = "jit")]
             jit_hot_backend: None,
+            #[cfg(feature = "jit")]
+            jit_code_memory: helm_jit::arena::CodeMemory::Rwx,
             #[cfg(feature = "jit-stencil")]
             jit_rv64_backend: None,
             #[cfg(feature = "jit")]

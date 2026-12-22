@@ -234,13 +234,18 @@ def parse_args():
                    help="Install a built-in plugin as NAME or NAME:arg=val,... (repeatable)")
     p.add_argument("--jit", action="store_true",
                    help="Enable HAJ (Helm Adaptive JIT: stencil baseline, dynasm hot-tier promotion, interpreter fallback)")
+    p.add_argument("--jit-split-wx", action="store_true",
+                   help="Map JIT code twice (RW + RX views of one memfd) so no page is writable and executable at once, like QEMU's -accel tcg,split-wx=on; needs memfd exec (vm.memfd_noexec < 2). Implies --jit.")
     p.add_argument("--jit-interp", default=None,
                    help="Force interpreter for PC range START-END (hex), e.g. 0x4100f000-0x4100f800")
     p.add_argument("--jit-only", default=None,
                    help="Use JIT ONLY for PC range START-END; everything else uses interpreter")
     p.add_argument("--jit-verify", action="store_true", default=False,
                    help="Verify JIT blocks against interpreter (slow, for debugging)")
-    return p.parse_args()
+    args = p.parse_args()
+    if args.jit_split_wx:
+        args.jit = True
+    return args
 
 
 def _resolve_boot_el(args) -> int | None:
@@ -603,7 +608,7 @@ def main():
             print(f"[fs] plugin={name}")
 
     if args.jit:
-        sim.set_jit(True)
+        sim.set_jit(True, split_wx=args.jit_split_wx)
         print("[fs] jit=on")
 
     if args.jit_interp:
