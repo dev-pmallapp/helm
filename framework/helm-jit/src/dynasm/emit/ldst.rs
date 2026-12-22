@@ -524,6 +524,9 @@ fn emit_fs_tlb_store(ops: &mut Assembler, size: u32) {
     dynasm!(ops
         ; jmp >tlb_store_done
         ; helper_write:
+        // The inline check clobbered r9 (guest X1) with the masked address;
+        // the helper path pushes and may fault-exit with it, so put it back.
+        ; mov r9, QWORD [rdi + tmp_off]
     );
     emit_mem_write(ops, size);
     dynasm!(ops
