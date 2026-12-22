@@ -2646,6 +2646,283 @@ mod tests {
         );
     }
 
+    // ── #116: translation-register writes and the software TLB ──────────────
+
+    const KERNEL_VA_116: u64 = 0xFFFF_FF80_0000_1000;
+    const KERNEL_PA_116: u64 = 0x100_000;
+    const TREE_A: u64 = 0x50_000;
+    const TREE_B: u64 = 0x60_000;
+    /// Mapped by both trees, to different pages: a hit from the wrong tree
+    /// reads the wrong value.
+    const SHARED_VA: u64 = 0x40_5000;
+    /// Mapped by tree B only, in another direct-mapped TLB slot than
+    /// `SHARED_VA`, so B's accesses do not evict A's entry.
+    const B_ONLY_VA: u64 = 0x40_7000;
+    const A_VALUE: u64 = 0xAAAA_0000_0000_AAAA;
+    const B_VALUE: u64 = 0xBBBB_0000_0000_BBBB;
+    const B_ONLY_VALUE: u64 = 0xB0B0_0000_0000_B0B0;
+    /// A kernel data page (TTBR1) for stores, so that each tree's regime does
+    /// what a running process does: load and store.
+    const KERNEL_DATA_VA_116: u64 = KERNEL_VA_116 + 0x1000;
+
+    /// An EL1 kernel at TTBR1 (`TCR_EL1.A1` = 1, so the ASID comes from TTBR1
+    /// and stays put while TTBR0 changes, as with Linux) and two user trees for
+    /// TTBR0. `program` is loaded at the kernel entry point.
+    fn two_tree_el1_env(program: &[u32]) -> (Aarch64ArchState, HelmAddressSpace, FsState) {
+        let (mut a64, mut sys_mem, fs, _, _) = make_fs_env();
+        a64.pc = KERNEL_VA_116;
+        a64.current_el = 1;
+        a64.spsel = true;
+        a64.sctlr_el1 = 1;
+        a64.tcr_el1 = 25 | (25 << 16) | (1 << 22);
+        a64.ttbr1_el1 = 0x10_000 | (1 << 48);
+        a64.ttbr0_el1 = TREE_A;
+        map_l3_page(
+            &mut sys_mem,
+            a64.ttbr1_el1 & !(0xFFFF << 48),
+            0x11_000,
+            0x12_000,
+            KERNEL_VA_116,
+            KERNEL_PA_116,
+            AF,
+        );
+        map_l3_page(
+            &mut sys_mem,
+            TREE_A,
+            0x51_000,
+            0x52_000,
+            SHARED_VA,
+            0x200_000,
+            AF,
+        );
+        map_l3_page(
+            &mut sys_mem,
+            TREE_B,
+            0x61_000,
+            0x62_000,
+            SHARED_VA,
+            0x300_000,
+            AF,
+        );
+        map_l3_leaf(&mut sys_mem, 0x62_000, B_ONLY_VA, 0x380_000, AF);
+        map_l3_leaf(&mut sys_mem, 0x12_000, KERNEL_DATA_VA_116, 0x110_000, AF);
+        store_u64(&mut sys_mem, 0x200_000, A_VALUE);
+        store_u64(&mut sys_mem, 0x300_000, B_VALUE);
+        store_u64(&mut sys_mem, 0x380_000, B_ONLY_VALUE);
+        a64.x[1] = SHARED_VA;
+        a64.x[7] = B_ONLY_VA;
+        a64.x[5] = TREE_B;
+        a64.x[6] = TREE_A;
+        a64.x[10] = KERNEL_DATA_VA_116;
+        for (idx, insn) in program.iter().enumerate() {
+            sys_mem
+                .ram
+                .load_bytes(KERNEL_PA_116 + idx as u64 * 4, &insn.to_le_bytes());
+        }
+        (a64, sys_mem, fs)
+    }
+
+    fn step_n(
+        a64: &mut Aarch64ArchState,
+        sys_mem: &mut HelmAddressSpace,
+        fs: &mut FsState,
+        n: usize,
+    ) {
+        let probes = CpuProbes::default();
+        let plugins = HelmPluginRegistry::new();
+        for _ in 0..n {
+            assert!(step_fs(a64, sys_mem, fs, &probes, &plugins).is_ok());
+        }
+    }
+
+    /// Issue #116: every `MSR` to a TTBR emptied the whole TLB, although the
+    /// TLB key (table base + ASID) already keeps two trees' translations apart.
+    /// Fiasco writes TTBR0_EL2 on every switch, so an idle guest re-walked its
+    /// tables after every timer tick: 13.4% of host time in MMU walks.
+    #[test]
+    fn a_ttbr0_switch_and_back_keeps_the_first_trees_translations() {
+        let (mut a64, mut sys_mem, mut fs) = two_tree_el1_env(&[
+            0xF940_0022, // LDR X2, [X1]   tree A: walks
+            0xF900_0140, // STR X0, [X10]  kernel data, under tree A's regime
+            0xD518_2005, // MSR TTBR0_EL1, X5
+            0xF940_00E3, // LDR X3, [X7]   tree B, another TLB slot
+            0xF900_0140, // STR X0, [X10]  under tree B's regime
+            0xD518_2006, // MSR TTBR0_EL1, X6
+            0xF940_0024, // LDR X4, [X1]   tree A again
+        ]);
+        step_n(&mut a64, &mut sys_mem, &mut fs, 6);
+        let walks = fs.tlb.stats().stage1_walks;
+        step_n(&mut a64, &mut sys_mem, &mut fs, 1);
+        assert_eq!(a64.x[2], A_VALUE);
+        assert_eq!(a64.x[3], B_ONLY_VALUE);
+        assert_eq!(a64.x[4], A_VALUE);
+        assert_eq!(
+            fs.tlb.stats().stage1_walks,
+            walks,
+            "back on tree A, its fetch and load translations were walked again"
+        );
+    }
+
+    /// Guard for #116: keeping translations across TTBR writes must never let
+    /// one tree's entry answer for the other, whichever way the switch goes.
+    #[test]
+    fn ttbr0_el1_switches_never_translate_through_the_other_tree() {
+        let (mut a64, mut sys_mem, mut fs) = two_tree_el1_env(&[
+            0xF940_0022, // LDR X2, [X1]   tree A
+            0xD518_2005, // MSR TTBR0_EL1, X5
+            0xF940_0023, // LDR X3, [X1]   tree B, same VA
+            0xD518_2006, // MSR TTBR0_EL1, X6
+            0xF940_0024, // LDR X4, [X1]   tree A, same VA
+        ]);
+        step_n(&mut a64, &mut sys_mem, &mut fs, 5);
+        assert_eq!((a64.x[2], a64.x[3], a64.x[4]), (A_VALUE, B_VALUE, A_VALUE));
+    }
+
+    /// Guard for #116: tree A's entries outlive a switch to tree B only while
+    /// its tables are watched, so B remapping a page in A's tables must still
+    /// be seen back on A -- here A stored first, so its regime is watched.
+    #[test]
+    fn a_store_from_another_tree_into_a_watched_tree_reaches_it() {
+        let (mut a64, mut sys_mem, mut fs) = two_tree_el1_env(&[
+            0xF940_0022, // LDR X2, [X1]   tree A
+            0xF900_0140, // STR X0, [X10]  tree A's regime is now watched
+            0xD518_2005, // MSR TTBR0_EL1, X5
+            0xF900_0168, // STR X8, [X11]  through B, into A's L3 entry for SHARED_VA
+            0xD518_2006, // MSR TTBR0_EL1, X6
+            0xF940_0024, // LDR X4, [X1]   tree A: must see the remap
+        ]);
+        remap_tree_a_through_tree_b(&mut a64, &mut sys_mem);
+        step_n(&mut a64, &mut sys_mem, &mut fs, 6);
+        assert_eq!(a64.x[2], A_VALUE);
+        assert_eq!(
+            a64.x[4], B_ONLY_VALUE,
+            "tree A kept a translation its tables no longer hold"
+        );
+    }
+
+    /// Guard for #116: as above, but tree A never stored, so no tracked regime
+    /// walks its tables and its entries must not outlive the switch.
+    #[test]
+    fn a_store_from_another_tree_into_an_unwatched_tree_reaches_it() {
+        let (mut a64, mut sys_mem, mut fs) = two_tree_el1_env(&[
+            0xF940_0022, // LDR X2, [X1]   tree A, loads only
+            0xD518_2005, // MSR TTBR0_EL1, X5
+            0xF900_0168, // STR X8, [X11]  through B, into A's L3 entry for SHARED_VA
+            0xD518_2006, // MSR TTBR0_EL1, X6
+            0xF940_0024, // LDR X4, [X1]   tree A: must see the remap
+        ]);
+        remap_tree_a_through_tree_b(&mut a64, &mut sys_mem);
+        step_n(&mut a64, &mut sys_mem, &mut fs, 5);
+        assert_eq!(a64.x[2], A_VALUE);
+        assert_eq!(
+            a64.x[4], B_ONLY_VALUE,
+            "tree A kept a translation its tables no longer hold"
+        );
+    }
+
+    /// Give tree B a writable window onto tree A's L3 table and set up X8/X11
+    /// so `STR X8, [X11]` points A's `SHARED_VA` at `B_ONLY_VALUE`'s page.
+    fn remap_tree_a_through_tree_b(a64: &mut Aarch64ArchState, sys_mem: &mut HelmAddressSpace) {
+        let window_va = 0x40_9000u64; // another TLB slot again
+        map_l3_leaf(sys_mem, 0x62_000, window_va, 0x52_000, AF);
+        a64.x[11] = window_va + ((SHARED_VA >> 12) & 0x1FF) * 8;
+        a64.x[8] = 0x380_000 | AF | 0x3;
+    }
+
+    /// Guard for #116: EL2 without VHE has no ASID, so its entries are told
+    /// apart by table base alone. A TTBR0_EL2 switch must still reach the new
+    /// tree and, back again, the old one.
+    #[test]
+    fn ttbr0_el2_switches_translate_through_the_current_tree() {
+        let (mut a64, mut sys_mem, mut fs, _, _) = make_fs_env();
+        let code_va = 0x7000_1000u64;
+        a64.pc = code_va;
+        a64.current_el = 2;
+        a64.spsel = true;
+        a64.sctlr_el2 = 1;
+        a64.tcr_el2 = 25;
+        a64.ttbr0_el2 = TREE_A;
+        for (root, l2, l3, pa, value) in [
+            (TREE_A, 0x51_000, 0x52_000, 0x200_000, A_VALUE),
+            (TREE_B, 0x61_000, 0x62_000, 0x300_000, B_VALUE),
+        ] {
+            map_l3_page(&mut sys_mem, root, l2, l3, SHARED_VA, pa, AF);
+            // Both trees map the code, as a hypervisor's would.
+            map_l3_page(
+                &mut sys_mem,
+                root,
+                l2 + 0x10_000,
+                l3 + 0x10_000,
+                code_va,
+                KERNEL_PA_116,
+                AF,
+            );
+            store_u64(&mut sys_mem, pa, value);
+        }
+        a64.x[1] = SHARED_VA;
+        a64.x[5] = TREE_B;
+        a64.x[6] = TREE_A;
+        let program = [
+            0xF940_0022u32, // LDR X2, [X1]
+            0xD51C_2005,    // MSR TTBR0_EL2, X5
+            0xF940_0023,    // LDR X3, [X1]
+            0xD51C_2006,    // MSR TTBR0_EL2, X6
+            0xF940_0024,    // LDR X4, [X1]
+        ];
+        for (idx, insn) in program.iter().enumerate() {
+            sys_mem
+                .ram
+                .load_bytes(KERNEL_PA_116 + idx as u64 * 4, &insn.to_le_bytes());
+        }
+        step_n(&mut a64, &mut sys_mem, &mut fs, 5);
+        assert_eq!((a64.x[2], a64.x[3], a64.x[4]), (A_VALUE, B_VALUE, A_VALUE));
+    }
+
+    /// Issue #116: a hypervisor restores a guest's SCTLR_EL1 and TCR_EL1 on
+    /// every world switch, usually with the values they already hold. Such a
+    /// write cannot change any translation, yet it emptied the TLB.
+    #[test]
+    fn rewriting_sctlr_and_tcr_with_their_values_keeps_the_tlb() {
+        let (mut a64, mut sys_mem, mut fs) = two_tree_el1_env(&[
+            0xF940_0022, // LDR X2, [X1]
+            0xD518_1008, // MSR SCTLR_EL1, X8
+            0xD518_2049, // MSR TCR_EL1, X9
+            0xF940_0024, // LDR X4, [X1]
+        ]);
+        a64.x[8] = a64.sctlr_el1;
+        a64.x[9] = a64.tcr_el1;
+        step_n(&mut a64, &mut sys_mem, &mut fs, 3);
+        let walks = fs.tlb.stats().stage1_walks;
+        step_n(&mut a64, &mut sys_mem, &mut fs, 1);
+        assert_eq!(a64.x[4], A_VALUE);
+        assert_eq!(
+            fs.tlb.stats().stage1_walks,
+            walks,
+            "an unchanged write emptied the TLB"
+        );
+    }
+
+    /// Guard for #116: TCR fields (T0SZ, granule, EPD, ...) are not part of the
+    /// TLB key, so a TCR write that changes the value must still empty it.
+    #[test]
+    fn a_changed_tcr_still_empties_the_tlb() {
+        let (mut a64, mut sys_mem, mut fs) = two_tree_el1_env(&[
+            0xF940_0022, // LDR X2, [X1]
+            0xD518_2049, // MSR TCR_EL1, X9
+            0xF940_0024, // LDR X4, [X1]
+        ]);
+        // TBI0 changes the value without breaking either walk.
+        a64.x[9] = a64.tcr_el1 | (1 << 37);
+        step_n(&mut a64, &mut sys_mem, &mut fs, 2);
+        let walks = fs.tlb.stats().stage1_walks;
+        step_n(&mut a64, &mut sys_mem, &mut fs, 1);
+        assert_eq!(a64.x[4], A_VALUE);
+        assert!(
+            fs.tlb.stats().stage1_walks > walks,
+            "a changed TCR kept translations made under the old one"
+        );
+    }
+
     #[test]
     fn irq_delivered_when_unmasked() {
         let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
