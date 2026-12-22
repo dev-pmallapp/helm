@@ -1222,3 +1222,234 @@ fn umaxv_still_uses_unsigned_order_and_clears_the_rest_of_vd() {
     bytes[15] = 0x05;
     assert_eq!(run_unary(0x6e30_a820, u128::from_le_bytes(bytes)), 0xfe);
 }
+
+// -- Vector/scalar compares and UMAXV/UMINV honour the element size (#46) ----
+//
+// CMEQ/CMGT/CMGE/CMHI/CMHS and UMAXV/UMINV walked the register one byte at a
+// time and never read `size`, so a .4S or .2D compare produced a mix of
+// per-byte results and UMAXV .4S returned the largest *byte*. The inputs
+// below are chosen so that a byte-wise answer differs from the lane-wise one.
+// Expected values are worked out from the Arm ARM pseudocode by hand.
+
+/// AdvSIMD three-same, Vd=v0, Vn=v1, Vm=v2.
+fn enc_cmp(q: u32, u: u32, size: u32, opcode5: u32) -> u32 {
+    0x0E20_0400 | (q << 30) | (u << 29) | (size << 22) | (2 << 16) | (opcode5 << 11) | (1 << 5)
+}
+
+const OP_CMGT: u32 = 0b00110;
+const OP_CMGE: u32 = 0b00111;
+const OP_CMEQ: u32 = 0b10001; // U=1
+const OP_CMHI: u32 = 0b00110; // U=1
+const OP_CMHS: u32 = 0b00111; // U=1
+
+fn run_cmp(raw: u32, n: u128, m: u128) -> u128 {
+    let (mut a, mut m_) = cpu_with_code(&[raw]);
+    a.v[1] = n;
+    a.v[2] = m;
+    a.v[0] = u128::MAX;
+    step(&mut a, &mut m_).unwrap();
+    a.v[0]
+}
+
+fn lanes32(l: [u32; 4]) -> u128 {
+    l.iter()
+        .enumerate()
+        .fold(0, |acc, (i, &v)| acc | (v as u128) << (32 * i))
+}
+
+/// Sixteen byte lanes: [0x80 vs 0x01], [0x01 vs 0x01], [0x01 vs 0x80], then 0 vs 0.
+fn byte_case() -> (u128, u128) {
+    let mut n = [0u8; 16];
+    let mut m = [0u8; 16];
+    (n[0], m[0]) = (0x80, 0x01);
+    (n[1], m[1]) = (0x01, 0x01);
+    (n[2], m[2]) = (0x01, 0x80);
+    (u128::from_le_bytes(n), u128::from_le_bytes(m))
+}
+
+fn bytes_from_flags(flags: [bool; 16]) -> u128 {
+    let mut b = [0u8; 16];
+    for (i, f) in flags.iter().enumerate() {
+        b[i] = if *f { 0xFF } else { 0 };
+    }
+    u128::from_le_bytes(b)
+}
+
+fn flags3(first: [bool; 3], rest: bool) -> [bool; 16] {
+    let mut f = [rest; 16];
+    f[..3].copy_from_slice(&first);
+    f
+}
+
+#[test]
+fn cmeq_4s_compares_whole_words() {
+    // Lane 1 differs only above its low byte; lane 3 differs only in its low byte.
+    let n = lanes32([1, 0x0100, 0xdead_beef, 0]);
+    let m = lanes32([1, 0x0200, 0xdead_beef, 1]);
+    let r = run_cmp(enc_cmp(1, 1, 2, OP_CMEQ), n, m);
+    assert_eq!(r, lanes32([!0, 0, !0, 0]));
+}
+
+#[test]
+fn cmeq_16b_still_compares_bytes() {
+    let (n, m) = byte_case();
+    let r = run_cmp(enc_cmp(1, 1, 0, OP_CMEQ), n, m);
+    assert_eq!(r, bytes_from_flags(flags3([false, true, false], true)));
+}
+
+#[test]
+fn cmhi_2d_compares_whole_doublewords() {
+    // Lane 0: the top byte of n is larger but the lower bytes make a byte-wise
+    // scan disagree; as doublewords n > m. Lane 1 is equal, so not higher.
+    let n = 0x0100_0000_0000_0000u128 | (5u128 << 64);
+    let m = 0x00FF_FFFF_FFFF_FFFFu128 | (5u128 << 64);
+    let r = run_cmp(enc_cmp(1, 1, 3, OP_CMHI), n, m);
+    assert_eq!(r, 0x0000_0000_0000_0000_FFFF_FFFF_FFFF_FFFFu128);
+}
+
+#[test]
+fn cmhi_4s_compares_unsigned_words() {
+    let n = lanes32([0x100, 5, 0x8000_0000, 7]);
+    let m = lanes32([0xFF, 5, 0x7FFF_FFFF, 0x0100_0000]);
+    let r = run_cmp(enc_cmp(1, 1, 2, OP_CMHI), n, m);
+    assert_eq!(r, lanes32([!0, 0, !0, 0]));
+}
+
+#[test]
+fn cmhi_16b_still_compares_unsigned_bytes() {
+    let (n, m) = byte_case();
+    let r = run_cmp(enc_cmp(1, 1, 0, OP_CMHI), n, m);
+    assert_eq!(r, bytes_from_flags(flags3([true, false, false], false)));
+}
+
+#[test]
+fn cmhs_4s_compares_unsigned_words() {
+    let n = lanes32([0x100, 5, 0x8000_0000, 7]);
+    let m = lanes32([0xFF, 5, 0x7FFF_FFFF, 0x0100_0000]);
+    let r = run_cmp(enc_cmp(1, 1, 2, OP_CMHS), n, m);
+    assert_eq!(r, lanes32([!0, !0, !0, 0]));
+}
+
+#[test]
+fn cmhs_16b_still_compares_unsigned_bytes() {
+    let (n, m) = byte_case();
+    let r = run_cmp(enc_cmp(1, 1, 0, OP_CMHS), n, m);
+    assert_eq!(r, bytes_from_flags(flags3([true, true, false], true)));
+}
+
+#[test]
+fn cmgt_4s_compares_signed_words() {
+    // -1 > -2; 0x100 vs 0x1FF (a byte-wise signed scan would say greater);
+    // INT_MIN > INT_MAX is false; equal lanes are not greater.
+    let n = lanes32([0xFFFF_FFFF, 0x100, 0x8000_0000, 3]);
+    let m = lanes32([0xFFFF_FFFE, 0x1FF, 0x7FFF_FFFF, 3]);
+    let r = run_cmp(enc_cmp(1, 0, 2, OP_CMGT), n, m);
+    assert_eq!(r, lanes32([!0, 0, 0, 0]));
+}
+
+#[test]
+fn cmgt_2d_compares_signed_doublewords() {
+    // Lane 0: -1 > 1 is false; lane 1: 1 > -1 is true (unsigned would flip both).
+    let n = u64::MAX as u128 | (1u128 << 64);
+    let m = 1u128 | ((u64::MAX as u128) << 64);
+    let r = run_cmp(enc_cmp(1, 0, 3, OP_CMGT), n, m);
+    assert_eq!(r, (u64::MAX as u128) << 64);
+}
+
+#[test]
+fn cmgt_16b_still_compares_signed_bytes() {
+    let (n, m) = byte_case();
+    let r = run_cmp(enc_cmp(1, 0, 0, OP_CMGT), n, m);
+    assert_eq!(r, bytes_from_flags(flags3([false, false, true], false)));
+}
+
+#[test]
+fn cmge_4s_compares_signed_words() {
+    let n = lanes32([0xFFFF_FFFF, 0x100, 0x8000_0000, 3]);
+    let m = lanes32([0xFFFF_FFFE, 0x1FF, 0x7FFF_FFFF, 3]);
+    let r = run_cmp(enc_cmp(1, 0, 2, OP_CMGE), n, m);
+    assert_eq!(r, lanes32([!0, 0, 0, !0]));
+}
+
+#[test]
+fn cmge_16b_still_compares_signed_bytes() {
+    let (n, m) = byte_case();
+    let r = run_cmp(enc_cmp(1, 0, 0, OP_CMGE), n, m);
+    assert_eq!(r, bytes_from_flags(flags3([false, true, true], true)));
+}
+
+#[test]
+fn scalar_cmhs_d_is_one_64bit_compare_with_upper_half_zero() {
+    // 7ee73d74: cmhs d20, d11, d7. Upper halves of the sources are junk.
+    let raw = 0x7ee7_3d74;
+    let junk = 0xAAAA_AAAA_AAAA_AAAAu128 << 64;
+    let go = |n: u64, m: u64| {
+        let (mut a, mut mem) = cpu_with_code(&[raw]);
+        a.v[11] = junk | n as u128;
+        a.v[7] = junk | m as u128;
+        a.v[20] = u128::MAX;
+        step(&mut a, &mut mem).unwrap();
+        a.v[20]
+    };
+    assert_eq!(
+        go(0x0100_0000_0000_0000, 0x00FF_FFFF_FFFF_FFFF),
+        u64::MAX as u128
+    );
+    assert_eq!(go(0x00FF_FFFF_FFFF_FFFF, 0x0100_0000_0000_0000), 0);
+}
+
+#[test]
+fn umaxv_4s_returns_largest_word_not_largest_byte() {
+    // Largest word 0x1_0000 has a zero low byte; the largest byte is 0xFF.
+    let src = lanes32([0x05, 0x0001_0000, 0x10, 0xFF]);
+    assert_eq!(run_unary(0x6eb0_a820, src), 0x1_0000);
+}
+
+#[test]
+fn umaxv_8h_returns_largest_halfword() {
+    let mut h = [0u16; 8];
+    h[..4].copy_from_slice(&[0x00FF, 0x0100, 0x0003, 0x0001]);
+    let src = h
+        .iter()
+        .enumerate()
+        .fold(0u128, |a, (i, &v)| a | (v as u128) << (16 * i));
+    assert_eq!(run_unary(0x6e70_a820, src), 0x0100);
+}
+
+#[test]
+fn uminv_4s_returns_smallest_word_not_smallest_byte() {
+    // Smallest word is 5; 0x0100 and 0x0200 have a zero low byte.
+    let src = lanes32([0x0100, 0x05, 0x0200, 0x0001_0000]);
+    assert_eq!(run_unary(0x6eb1_a820, src), 5);
+}
+
+#[test]
+fn uminv_16b_still_scans_bytes() {
+    let mut bytes = [0x80u8; 16];
+    bytes[9] = 0x03;
+    assert_eq!(run_unary(0x6e31_a820, u128::from_le_bytes(bytes)), 3);
+}
+
+#[test]
+fn unallocated_umaxv_uminv_sizes_are_illegal() {
+    assert_illegal(0x2eb0_a820); // umaxv s0, v1.2s
+    assert_illegal(0x6ef0_a820); // umaxv with size 11
+    assert_illegal(0x2eb1_a820); // uminv s0, v1.2s
+    assert_illegal(0x6ef1_a820); // uminv with size 11
+}
+
+#[test]
+fn vector_compare_1d_arrangement_is_illegal_but_scalar_d_is_not() {
+    for (u, opc) in [
+        (0, OP_CMGT),
+        (0, OP_CMGE),
+        (1, OP_CMEQ),
+        (1, OP_CMHI),
+        (1, OP_CMHS),
+    ] {
+        assert_illegal(enc_cmp(0, u, 3, opc));
+    }
+    // The scalar form of the same compare (size 11, bits[28:24]=11110) is valid.
+    let (mut a, mut m) = cpu_with_code(&[0x7ee7_3d74]);
+    step(&mut a, &mut m).unwrap();
+}
