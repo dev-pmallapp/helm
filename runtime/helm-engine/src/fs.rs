@@ -2574,6 +2574,69 @@ mod tests {
         assert!(tracker.note_write(&mut sys_mem, &el1, 0x13_000, 8));
     }
 
+    /// Issue #112: an `MSR` to a translation register asks for a full TLB
+    /// flush, and the flush made the tracker forget every regime. Fiasco writes
+    /// `TTBR0_EL2` on every switch, so the tables were walked again on every
+    /// timer tick even with the regimes cached. A new register value is a new
+    /// regime anyway; only a `TLBI` of everything (the neighbouring case
+    /// below) should make the tracker forget.
+    #[test]
+    fn a_translation_register_write_does_not_make_the_tracker_forget() {
+        let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
+        let kernel_va = 0xFFFF_FF80_0000_1000u64;
+        let kernel_pa = 0x100_000u64;
+        let data_va = 0xFFFF_FF80_0000_2000u64;
+        let (ttbr_a, ttbr_b) = (0x50_000u64, 0x60_000u64); // empty user trees
+        a64.pc = kernel_va;
+        a64.current_el = 1;
+        a64.spsel = true;
+        a64.sctlr_el1 = 1;
+        a64.tcr_el1 = 25 | (25 << 16);
+        a64.ttbr1_el1 = 0x10_000;
+        a64.ttbr0_el1 = ttbr_a;
+        a64.x[1] = data_va;
+        a64.x[5] = ttbr_b;
+        a64.x[6] = ttbr_a;
+        map_l3_page(
+            &mut sys_mem,
+            a64.ttbr1_el1,
+            0x11_000,
+            0x12_000,
+            kernel_va,
+            kernel_pa,
+            AF,
+        );
+        map_l3_leaf(&mut sys_mem, 0x12_000, data_va, 0x200_000, AF);
+        let program = [
+            0xF900_0020u32, // STR X0, [X1]          regime A: walked
+            0xD518_2005,    // MSR TTBR0_EL1, X5
+            0xF900_0020,    // STR X0, [X1]          regime B: walked
+            0xD518_2006,    // MSR TTBR0_EL1, X6
+            0xF900_0020,    // STR X0, [X1]          regime A again: known
+            0xD508_871F,    // TLBI VMALLE1
+            0xF900_0020,    // STR X0, [X1]          forgotten: walked
+        ];
+        for (idx, insn) in program.iter().enumerate() {
+            sys_mem
+                .ram
+                .load_bytes(kernel_pa + idx as u64 * 4, &insn.to_le_bytes());
+        }
+        for _ in 0..5 {
+            assert!(step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins).is_ok());
+        }
+        assert_eq!(
+            fs.page_table_tracker.walks, 2,
+            "walks after two regimes and a switch back"
+        );
+        for _ in 0..2 {
+            assert!(step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins).is_ok());
+        }
+        assert_eq!(
+            fs.page_table_tracker.walks, 3,
+            "a TLBI of everything must still forget"
+        );
+    }
+
     #[test]
     fn irq_delivered_when_unmasked() {
         let (mut a64, mut sys_mem, mut fs, probes, plugins) = make_fs_env();
