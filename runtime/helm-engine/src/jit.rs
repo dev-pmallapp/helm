@@ -20,6 +20,15 @@ use helm_timing::TimingModel;
 use crate::{session::Aarch64Core, ExecMode, FlatMem, HelmEngine, HelmSim, Isa, StopReason};
 use helm_core::HartException;
 
+#[cfg(test)]
+thread_local! {
+    /// How many times an FS dispatch rebuilt its register image and helper
+    /// context from architectural state on this thread. Lets a test tell a
+    /// dispatch loop that re-derives everything per block from one that
+    /// carries it across plain block exits (#10).
+    pub(crate) static FS_JIT_CONTEXT_REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
     type StopReason = StopReason;
 
@@ -225,11 +234,53 @@ impl<T: TimingModel> HelmEngine<T> {
     ///
     /// In FS mode the context is `*fs_mem`, which the caller keeps in a local
     /// that outlives every block run with the returned pointer.
+    ///
+    /// `resumed`: an FS dispatch that carries on from a plain block exit of
+    /// the same vCPU (see `run_jit`). Its `*fs_mem` and the helper slots of
+    /// `flat_regs` are still exact: the board, the vCPU and its inline TLB
+    /// cannot have moved, and its MMU configuration cannot have changed,
+    /// since only engine bookkeeping ran. What compiled code itself can
+    /// change -- the TLB generation (a store to a page table) and the
+    /// exclusive monitor (a store) -- is checked as on every dispatch.
     fn build_aarch64_jit_dispatch_context(
         &mut self,
         flat_regs: &mut [u64; regs::REG_COUNT],
         fs_mem: &mut Option<crate::fs::JitFsMem>,
+        resumed: bool,
     ) -> Option<*mut u8> {
+        if let (true, Some(ctx)) = (resumed, fs_mem.as_mut()) {
+            let board = self
+                .session
+                .aarch64_mut()
+                .and_then(Aarch64Core::machine_mut)?;
+            debug_assert!(std::ptr::eq(board as *const _, ctx.board));
+            let vcpu = &mut board.vcpus[ctx.vcpu_idx];
+            debug_assert!(
+                MmuConfig::from_arch(&vcpu.arch) == ctx.mmu_cfg,
+                "FS JIT: the MMU configuration changed between blocks without a rebuild"
+            );
+            debug_assert_eq!(
+                flat_regs[regs::REG_JIT_ARCH_STATE],
+                &vcpu.arch as *const _ as u64
+            );
+            let tlb_generation = vcpu.fs.tlb.generation();
+            let exclusive_active = vcpu.arch.exclusive_addr.is_some();
+            let current = vcpu.fs.jit_tlb_key.is_some_and(|k| {
+                k.tlb_generation == tlb_generation && k.exclusive_active == exclusive_active
+            });
+            if !current {
+                vcpu.fs.jit_tlb.clear();
+                vcpu.fs.jit_tlb_key = Some(crate::fs::JitTlbKey {
+                    mmu: ctx.mmu_cfg,
+                    tlb_generation,
+                    exclusive_active,
+                });
+            } else {
+                #[cfg(feature = "jit-tlb-verify")]
+                crate::fs::audit_jit_tlb(&ctx.mmu_cfg, &vcpu.fs.jit_tlb, &mut board.sys_mem);
+            }
+            return Some(ctx as *mut crate::fs::JitFsMem as *mut u8);
+        }
         if self.active_mode() == ExecMode::System {
             let a64_ref = self.aarch64_state_for_current_context()?;
             let mmu_cfg = helm_arch::aarch64::mmu::MmuConfig::from_arch(a64_ref);
@@ -372,7 +423,10 @@ impl<T: TimingModel> HelmEngine<T> {
     /// event queue (which hosts UART receive polling). The architectural state
     /// must already be committed. Interrupt polling and delivery are done by
     /// the dispatcher, which picks the vCPU before every block.
-    fn jit_fs_bookkeeping(&mut self, block_retired: u64) {
+    ///
+    /// Returns whether an event callback or handler ran; see
+    /// [`Self::drain_ready_events`].
+    fn jit_fs_bookkeeping(&mut self, block_retired: u64) -> bool {
         let active_fs_vcpu = self.active_fs_vcpu;
         if let Some(board) = self
             .session
@@ -414,12 +468,22 @@ impl<T: TimingModel> HelmEngine<T> {
         // The interpreter charges the timing model per instruction and lets
         // due events run after each one; compiled code does both per block.
         self.timing.on_insns(block_retired);
-        self.drain_ready_events();
+        self.drain_ready_events()
     }
 
     /// Pick the vCPU the next FS dispatch runs and make it the active one,
     /// exactly as the interpreter's step does. `Ok(None)`: every vCPU is idle.
-    fn pick_and_activate_fs_vcpu(&mut self) -> Result<Option<usize>, StopReason> {
+    ///
+    /// `resume` is the vCPU whose last block ended in a plain exit with
+    /// nothing but engine bookkeeping run since (see `run_jit`). If it is
+    /// picked again, only its view of the counter needs refreshing: it is
+    /// already active, the GIC already points at it, its security state
+    /// cannot have changed (that needs an EL change or an `MSR SCR_EL3`,
+    /// neither of which ends a block plainly) and it is not in WFI.
+    fn pick_and_activate_fs_vcpu(
+        &mut self,
+        resume: Option<usize>,
+    ) -> Result<Option<usize>, StopReason> {
         let HelmEngine {
             ref mut session,
             ref mut active_fs_vcpu,
@@ -430,7 +494,12 @@ impl<T: TimingModel> HelmEngine<T> {
             .and_then(Aarch64Core::machine_mut)
             .ok_or(StopReason::Unsupported)?;
         Ok(Self::pick_next_fs_vcpu(machine).inspect(|&idx| {
-            Self::activate_fs_vcpu(machine, active_fs_vcpu, idx);
+            if resume == Some(idx) {
+                debug_assert_eq!(*active_fs_vcpu, idx);
+                machine.refresh_view(idx);
+            } else {
+                Self::activate_fs_vcpu(machine, active_fs_vcpu, idx);
+            }
         }))
     }
 
@@ -1068,6 +1137,16 @@ impl<T: TimingModel> HelmEngine<T> {
         // Memory context compiled FS code reaches through `mem_ptr`; it must
         // outlive every block run in this loop.
         let mut fs_mem: Option<crate::fs::JitFsMem> = None;
+        // FS: the vCPU whose state `flat_regs` still is, exactly (#10). Set
+        // only where a block ended in a plain exit (`EXIT_END_OF_BLOCK`), was
+        // committed, and the bookkeeping after it ran no event. Between that
+        // commit and the next dispatch only engine code runs -- the shared
+        // clock, timer injection (GIC and timer state only), the timing model
+        // and the scheduler -- and none of it writes a register the flat
+        // image holds. Every other path back to the top of the loop (the
+        // interpreter, an EL change, a fault, an event) leaves it `None`, so
+        // the next dispatch rebuilds everything as before.
+        let mut fs_resume: Option<usize> = None;
 
         while budget_remaining > 0 {
             // SE has no address spaces to tell when the guest wrote code:
@@ -1078,12 +1157,14 @@ impl<T: TimingModel> HelmEngine<T> {
                 self.apply_se_icache_flush();
             }
 
+            let mut resumed = false;
             if fs_mode {
                 // Architectural state is committed at the top of every FS
                 // dispatch, so the flat registers may still belong to a vCPU
                 // that is no longer the one to run: pick first, then rebuild.
                 debug_assert_eq!(retired, 0, "FS dispatch must start with nothing retired");
-                match self.pick_and_activate_fs_vcpu() {
+                let resume = fs_resume.take();
+                match self.pick_and_activate_fs_vcpu(resume) {
                     Err(stop) => return stop,
                     Ok(None) => {
                         // Every vCPU is idle in WFI: only the interpreter
@@ -1102,34 +1183,53 @@ impl<T: TimingModel> HelmEngine<T> {
                         Err(stop) => return stop,
                     }
                 }
-                flat_regs = match self.rebuild_aarch64_jit_flat_state() {
-                    Some(r) => r,
-                    None => return StopReason::Unsupported,
-                };
+                if resume == Some(self.active_fs_vcpu) {
+                    // The image is the state just committed; only the scratch
+                    // slots a rebuild would zero need resetting.
+                    regs::reset_dispatch_scratch(&mut flat_regs);
+                    debug_assert!(
+                        self.aarch64_state_for_current_context()
+                            .is_some_and(|a64| regs::arch_slots_match(a64, &flat_regs)),
+                        "FS JIT: the vCPU changed between blocks without a rebuild"
+                    );
+                } else {
+                    flat_regs = match self.rebuild_aarch64_jit_flat_state() {
+                        Some(r) => r,
+                        None => return StopReason::Unsupported,
+                    };
+                    #[cfg(test)]
+                    FS_JIT_CONTEXT_REBUILDS.with(|n| n.set(n.get() + 1));
+                }
+                resumed = resume.is_some_and(|idx| idx == self.active_fs_vcpu);
             }
 
             // FS-mode helpers carry a snapshotted MMU/EL view, so rebuild the
             // helper context each dispatch iteration before executing compiled
             // code or re-entering after interpreter fallback.
-            let mem_ptr = match self.build_aarch64_jit_dispatch_context(&mut flat_regs, &mut fs_mem)
-            {
-                Some(ptr) => ptr,
-                None => return StopReason::Unsupported,
-            };
+            let mem_ptr =
+                match self.build_aarch64_jit_dispatch_context(&mut flat_regs, &mut fs_mem, resumed)
+                {
+                    Some(ptr) => ptr,
+                    None => return StopReason::Unsupported,
+                };
 
             // Propagate runtime-selected helper addresses to backends so
             // stencil-compiled blocks call the correct helpers (SE vs FS).
-            let (mr, mw) = (
-                flat_regs[regs::REG_JIT_MEM_READ],
-                flat_regs[regs::REG_JIT_MEM_WRITE],
-            );
-            if let Some(b) = self.jit_backend.as_mut() {
-                b.set_mem_helpers(mr, mw);
-                b.set_system_mode(fs_mode);
-            }
-            if let Some(b) = self.jit_hot_backend.as_mut() {
-                b.set_mem_helpers(mr, mw);
-                b.set_system_mode(fs_mode);
+            // They depend only on the mode, so a resumed FS dispatch already
+            // pushed the same ones.
+            if !resumed {
+                let (mr, mw) = (
+                    flat_regs[regs::REG_JIT_MEM_READ],
+                    flat_regs[regs::REG_JIT_MEM_WRITE],
+                );
+                if let Some(b) = self.jit_backend.as_mut() {
+                    b.set_mem_helpers(mr, mw);
+                    b.set_system_mode(fs_mode);
+                }
+                if let Some(b) = self.jit_hot_backend.as_mut() {
+                    b.set_mem_helpers(mr, mw);
+                    b.set_system_mode(fs_mode);
+                }
             }
 
             let pc = flat_regs[regs::REG_PC];
@@ -1434,9 +1534,12 @@ impl<T: TimingModel> HelmEngine<T> {
                         }
                         let block_retired = retired;
                         retired = 0;
-                        self.jit_fs_bookkeeping(block_retired);
+                        let events_ran = self.jit_fs_bookkeeping(block_retired);
                         if matches!(exit_code, EXIT_END_OF_BLOCK | EXIT_EL_CHANGE) {
                             self.drain_pending_aarch64_exception_event();
+                            if exit_code == EXIT_END_OF_BLOCK && !events_ran {
+                                fs_resume = Some(self.active_fs_vcpu);
+                            }
                             continue;
                         }
                     }

@@ -5184,3 +5184,141 @@ fn toggling_split_wx_after_the_jit_ran_rebuilds_the_arena() {
         .expect("state");
     assert_eq!((a.read_x(0), a.read_x(1)), (0, 150));
 }
+
+// ── Issue #10: FS dispatch context per block ─────────────────────────────
+
+/// `ADD X0, X0, #1` `n` times, then `BR X5`. An indirect branch is never
+/// chained, so every block returns to the dispatcher: one dispatch per block.
+#[cfg(feature = "jit")]
+fn fs_dispatch_per_block_loop(adds: usize) -> Vec<u32> {
+    let mut code: Vec<u32> = (0..adds).map(|_| encode_add_imm(1, 0, 1, 0, 0)).collect();
+    code.push(0xD61F_00A0); // BR X5
+    code
+}
+
+/// Issue #10: every FS dispatch re-derived the whole JIT context from
+/// architectural state -- the flat register image (all X, SP, NZCV and 32 V
+/// registers), the vCPU activation (two GIC lock round trips) and the helper
+/// addresses pushed into both backends -- although after a plain block exit
+/// the flat image *is* the state that was just committed, and nothing but
+/// engine bookkeeping ran in between. A two-instruction block paid ~147 ns
+/// of host time for that. Name kept for the issue's acceptance command
+/// (`cargo test -p helm-engine --features jit-tiered,stats fs_block_overhead`).
+#[cfg(feature = "jit")]
+#[test]
+fn fs_block_overhead_one_vcpu_does_not_rebuild_the_context_per_block() {
+    const BLOCKS: u64 = 2_000;
+    let code = fs_dispatch_per_block_loop(1);
+    let mut engine = smp_engine(&[&code]);
+    fs_board(&mut engine).vcpus[0].arch.write_x(5, 0x1000);
+    engine.set_jit(true).unwrap();
+    crate::jit::FS_JIT_CONTEXT_REBUILDS.with(|n| n.set(0));
+
+    assert_eq!(engine.run_jit(2 * BLOCKS), crate::StopReason::Quantum);
+
+    let ran = fs_board(&mut engine).vcpus[0].arch.read_x(0);
+    assert!(ran >= BLOCKS - 2, "the loop ran only {ran} blocks");
+    let rebuilds = crate::jit::FS_JIT_CONTEXT_REBUILDS.with(|n| n.get());
+    assert!(
+        rebuilds * 10 < ran,
+        "{rebuilds} context rebuilds for {ran} dispatched blocks on one vCPU"
+    );
+}
+
+/// The neighbour of the test above, issue #10: what lets a dispatch keep its
+/// context is that nothing but compiled code touched the vCPU since the last
+/// block. An engine event that runs between two blocks may change anything --
+/// here it moves TTBR0_EL1 to page tables that map the data page to another
+/// frame -- and the very next block must see it, as the interpreter does.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_jit_mmu_change_made_between_blocks_is_honoured_by_the_next_block() {
+    const L1B: u64 = 0x14000;
+    const L2B: u64 = 0x15000;
+    const L3B: u64 = 0x16000;
+    let code = [
+        0xF940_0022, // LDR X2, [X1]
+        0xD61F_00A0, // BR X5
+    ];
+    let run = |jit: bool| {
+        let mut engine = build_fs_mmu_engine(jit, &code, |m, a| {
+            fs_test_map(m, 0x20000, 0x30000);
+            m.ram.load_bytes(0x30000, &0xAAAAu64.to_le_bytes());
+            m.ram.load_bytes(0x40000, &0xBBBBu64.to_le_bytes());
+            // A second set of tables: same code mapping, data at 0x40000.
+            m.ram.load_bytes(L1B, &(L2B | 0x3).to_le_bytes());
+            m.ram.load_bytes(L2B, &(L3B | 0x3).to_le_bytes());
+            let l3 = |va: u64| L3B + ((va >> 12) & 0x1FF) * 8;
+            m.ram
+                .load_bytes(l3(0x1000), &fs_test_leaf(0x1000).to_le_bytes());
+            m.ram
+                .load_bytes(l3(0x20000), &fs_test_leaf(0x40000).to_le_bytes());
+            a.write_x(1, 0x20000);
+            a.write_x(5, 0x1000);
+        });
+        engine.post_callback_after(1_000, |e: &mut HelmEngine<VirtualTiming>| {
+            let board = fs_board(e);
+            board.vcpus[0].arch.ttbr0_el1 = L1B;
+            board.vcpus[0].fs.tlb.flush();
+        });
+        let stop = if jit {
+            engine.run_jit(4_000)
+        } else {
+            engine.run(4_000)
+        };
+        assert_eq!(stop, crate::StopReason::Quantum);
+        fs_board(&mut engine).vcpus[0].arch.read_x(2)
+    };
+    assert_eq!(
+        run(false),
+        0xBBBB,
+        "the interpreter must see the new mapping"
+    );
+    assert_eq!(
+        run(true),
+        0xBBBB,
+        "a block after the change read the old frame"
+    );
+}
+
+/// The other neighbour, issue #10: with two vCPUs the scheduler alternates
+/// between them every dispatch, and each block must run on the registers and
+/// memory view of the vCPU it was dispatched for -- never on the image the
+/// previous block (another vCPU's) left behind.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_jit_alternating_vcpus_each_run_on_their_own_registers() {
+    const BLOCKS: u64 = 2_000;
+    let code = [
+        encode_add_imm(1, 0, 1, 0, 0), // ADD X0, X0, #1
+        0xF900_00C0,                   // STR X0, [X6]
+        0xD61F_00A0,                   // BR X5
+    ];
+    let mut engine = smp_engine(&[&code, &code]);
+    const SLOT: [u64; 2] = [0x4000_8000, 0x4000_9000];
+    const MARK: [u64; 2] = [0x1111, 0x2222];
+    for (i, vcpu) in fs_board(&mut engine).vcpus.iter_mut().enumerate() {
+        vcpu.arch.write_x(0, 0);
+        vcpu.arch.write_x(5, 0x1000 * (i as u64 + 1));
+        vcpu.arch.write_x(6, SLOT[i]);
+        vcpu.arch.write_x(7, MARK[i]);
+    }
+    engine.set_jit(true).unwrap();
+
+    assert_eq!(engine.run_jit(3 * BLOCKS), crate::StopReason::Quantum);
+
+    let mut total = 0;
+    for i in 0..2 {
+        let x0 = fs_board(&mut engine).vcpus[i].arch.read_x(0);
+        let x7 = fs_board(&mut engine).vcpus[i].arch.read_x(7);
+        let stored = peek_u64(&mut engine, SLOT[i]);
+        assert!(x0 > BLOCKS / 4, "vCPU {i} ran only {x0} blocks");
+        assert_eq!(x7, MARK[i], "vCPU {i} ran on another vCPU's registers");
+        assert!(
+            stored == x0 || stored + 1 == x0,
+            "vCPU {i} stored {stored} but counted {x0}: its store went elsewhere"
+        );
+        total += x0;
+    }
+    assert!(total >= BLOCKS - 4, "{total} blocks in all");
+}

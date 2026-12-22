@@ -2065,11 +2065,14 @@ impl<T: TimingModel> HelmEngine<T> {
         )
     }
 
-    fn drain_ready_events(&mut self) {
+    /// Run every event due by now. Returns whether any callback or handler
+    /// ran: those get the whole engine and may change anything, which the
+    /// FS JIT dispatcher must know (#10).
+    fn drain_ready_events(&mut self) -> bool {
         let target_tick = self.timing.current_cycles();
         if self.events.is_empty() {
             self.events.advance_to(target_tick);
-            return;
+            return false;
         }
         if self
             .events
@@ -2077,7 +2080,7 @@ impl<T: TimingModel> HelmEngine<T> {
             .is_some_and(|next_tick| next_tick > target_tick)
         {
             self.events.advance_to(target_tick);
-            return;
+            return false;
         }
 
         let mut queue = std::mem::take(&mut self.events);
@@ -2098,6 +2101,7 @@ impl<T: TimingModel> HelmEngine<T> {
         });
 
         self.events = queue;
+        let ran = !callbacks.is_empty() || !pending_events.is_empty();
         for callback in callbacks {
             callback(self);
         }
@@ -2111,12 +2115,13 @@ impl<T: TimingModel> HelmEngine<T> {
                 );
             }
         }
+        ran
     }
 
     #[inline(always)]
     fn advance_timing_boundary(&mut self) {
         self.timing.on_boundary(&mut self.events);
-        self.drain_ready_events();
+        let _ = self.drain_ready_events();
     }
 
     #[inline(always)]
