@@ -492,6 +492,9 @@ impl JitCache {
         }
     }
 
+    /// Link the exits of the block just inserted at `new_block` to cached targets.
+    pub fn link_exits(&mut self, _new_block: impl Into<BlockKey>) {}
+
     /// Unlink all blocks that have a `jmp rel32` pointing at `evicted`.
     ///
     /// Called before evicting a block to restore `ret+nop×4` at all callers.
@@ -827,6 +830,78 @@ mod tests {
         let exit = unsafe { (source.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
         assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK);
         regs[2]
+    }
+
+    /// Insert the target at 0x1010 first, then the source at 0x1000 whose taken
+    /// exit goes there, the order the runtime sees for a second call site of an
+    /// already compiled function, and run the runtime's post-insert linking.
+    fn cache_with_target_compiled_first(page: u64, target_page: u64) -> JitCache {
+        let source = compile_dynasm_block(0x1000, &[make_cbnz(0x1000, 0, 0x10)]).unwrap();
+        let target = compile_dynasm_block(0x1010, &[make_add_imm(0x1010, 2, 2, 1)]).unwrap();
+        let mut cache = JitCache::new();
+        cache.insert_tagged(target, JitTier::Dynasm, target_page);
+        cache.link_waiters(BlockKey::tagged(0x1010, target_page));
+        cache.insert_tagged(source, JitTier::Dynasm, page);
+        let key = BlockKey::tagged(0x1000, page);
+        cache.link_waiters(key);
+        cache.link_exits(key);
+        cache
+    }
+
+    /// Issue #104: only `link_waiters` patched sites, so a block's own exits to
+    /// targets compiled before it kept returning to the dispatcher.
+    #[test]
+    fn block_inserted_after_its_exit_target_is_linked_to_it() {
+        let cache = cache_with_target_compiled_first(BlockKey::UNTAGGED, BlockKey::UNTAGGED);
+        let source = cache.lookup(0x1000).unwrap();
+        assert!(
+            source
+                .patch_sites
+                .iter()
+                .any(|s| s.target_pc == 0x1010 && s.linked),
+            "exit to an already cached target must be chained"
+        );
+        assert_eq!(run_chained_pair(&cache), 1, "the chained target must run");
+    }
+
+    /// The neighbouring order, target compiled last, keeps working. Issue #104.
+    #[test]
+    fn block_inserted_before_its_exit_target_is_still_linked() {
+        let cache = cache_with_chained_pair(1);
+        let source = cache.lookup(0x1000).unwrap();
+        assert!(source
+            .patch_sites
+            .iter()
+            .any(|s| s.target_pc == 0x1010 && s.linked));
+        assert_eq!(run_chained_pair(&cache), 1);
+    }
+
+    /// A jump patched in at insert time must still be undone when its target
+    /// is evicted, or the caller jumps into freed code. Issue #104.
+    #[test]
+    fn evicting_a_target_unlinks_a_caller_that_was_linked_on_insert() {
+        let mut cache = cache_with_target_compiled_first(BlockKey::UNTAGGED, BlockKey::UNTAGGED);
+        assert_eq!(run_chained_pair(&cache), 1);
+
+        let _old = cache.lookup(0x1010).unwrap();
+        assert_eq!(cache.invalidate_range(0x1010, 4), 1);
+
+        let source = cache.lookup(0x1000).unwrap();
+        assert!(
+            source.patch_sites.iter().all(|s| !s.linked),
+            "site must be unlinked"
+        );
+        drop(source);
+        assert_eq!(run_chained_pair(&cache), 0, "must return to the dispatcher");
+    }
+
+    /// A chained jump skips the page check, so an exit whose cached target is
+    /// on another physical page stays unlinked. Issue #104.
+    #[test]
+    fn exit_to_a_cached_target_on_another_page_is_not_linked() {
+        let cache = cache_with_target_compiled_first(0x80, 0x90);
+        let source = cache.lookup(BlockKey::tagged(0x1000, 0x80)).unwrap();
+        assert!(source.patch_sites.iter().all(|s| !s.linked));
     }
 
     /// A Linux boot runs tens of thousands of distinct blocks. The cache held
