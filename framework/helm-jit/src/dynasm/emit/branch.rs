@@ -15,8 +15,9 @@ use crate::regs::{reg_offset, REG_JIT_RETIRED, REG_PC, REG_X0, REG_XZR};
 /// Slot for X30 (link register) — pinned to r14.
 const X30_SLOT: usize = REG_X0 + 30;
 
+use crate::dynasm::Assembler;
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 use helm_arch::aarch64::insn::Instruction;
 
 /// Register slot: reg 31 = XZR for data operations.

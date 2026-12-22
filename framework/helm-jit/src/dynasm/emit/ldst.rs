@@ -27,8 +27,9 @@ use crate::regs::{
     REG_PC, REG_SP, REG_XZR,
 };
 // REG_SP and REG_XZR are used to resolve reg 31 in base/data slots.
+use crate::dynasm::Assembler;
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 use helm_arch::aarch64::insn::{Instruction, Opcode};
 
 /// Add a 64-bit immediate to `rax`.

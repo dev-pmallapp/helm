@@ -556,7 +556,7 @@ pub fn plan_aarch64_trace_recording(
 /// completed trace when the recording closes.
 pub fn record_aarch64_trace_candidate(
     recorder: &mut TraceRecorder,
-    cache: Option<&mut TraceCache>,
+    mut cache: Option<&mut TraceCache>,
     stats: &JitPerfStats,
     decoded_insns: &[Aarch64Insn],
 ) -> TraceRecordResult {
@@ -564,7 +564,13 @@ pub fn record_aarch64_trace_candidate(
         return TraceRecordResult::Pending;
     };
 
-    let Some(trace) = crate::trace::compiler::compile_trace(&trace_insns, trace_start) else {
+    let arena = match cache.as_deref_mut() {
+        Some(cache) => std::sync::Arc::clone(cache.arena()),
+        // No cache to keep the trace: compile into a scratch arena.
+        None => crate::dynasm::private_arena(1024 * 1024),
+    };
+    let Some(trace) = crate::trace::compiler::compile_trace(&arena, &trace_insns, trace_start)
+    else {
         return TraceRecordResult::CompileMiss;
     };
 

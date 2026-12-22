@@ -15,9 +15,12 @@
 #![allow(unsafe_code)]
 
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 use helm_arch::aarch64::insn::{Instruction, Opcode};
 
+use std::sync::Arc;
+
+use crate::arena::CodeArena;
 use crate::backend::JitBackend;
 use crate::block::{CompiledBlock, EXIT_END_OF_BLOCK};
 use crate::regs::{reg_offset, REG_PC};
@@ -31,6 +34,19 @@ pub mod rv64;
 use emit::fused::emit_fused_pair;
 use fusion::try_fuse;
 use pinned::{emit_pinned_epilogue, emit_pinned_prologue};
+
+/// The assembler every emitter writes through: it assembles into a `Vec<u8>`
+/// for a known base address, and the result is then copied into the
+/// [`CodeArena`] at that address.
+pub type Assembler = dynasmrt::VecAssembler<dynasmrt::x64::X64Relocation>;
+
+/// Arena size for the free `compile_block*` helpers, which make their own.
+const HELPER_ARENA_CAPACITY: usize = 1024 * 1024;
+
+/// A private arena for the convenience helpers and zero-argument constructors.
+pub(crate) fn private_arena(capacity: usize) -> Arc<CodeArena> {
+    CodeArena::new(capacity).expect("CodeArena: mmap failed")
+}
 
 /// Maximum number of guest instructions per compiled block.
 const MAX_BLOCK_INSNS: usize = 64;
@@ -91,8 +107,9 @@ fn interpreter_only_in_fs(opcode: Opcode) -> bool {
 }
 
 /// Dynasm-rs JIT backend.
-#[derive(Default)]
 pub struct DynasmBackend {
+    /// Arena the compiled blocks live in.
+    arena: Arc<CodeArena>,
     /// Whether the engine runs in FS (System) mode.
     fs_mode: bool,
     /// Why the most recent `compile_block` refused the first instruction.
@@ -101,8 +118,26 @@ pub struct DynasmBackend {
 
 impl DynasmBackend {
     /// Create a new dynasm backend instance.
+    ///
+    /// Blocks go into a private default-capacity arena. Runtimes that share
+    /// one arena use [`DynasmBackend::with_arena`].
     pub fn new() -> Self {
-        Self::default()
+        Self::with_arena(private_arena(crate::arena::DEFAULT_ARENA_CAPACITY))
+    }
+
+    /// Create a backend that compiles into `arena`.
+    pub fn with_arena(arena: Arc<CodeArena>) -> Self {
+        Self {
+            arena,
+            fs_mode: false,
+            last_reject_reason: None,
+        }
+    }
+}
+
+impl Default for DynasmBackend {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -125,7 +160,7 @@ impl JitBackend for DynasmBackend {
             }
             insns = &insns[..stop];
         }
-        compile_block_for(pc, insns, self.fs_mode)
+        compile_block_in(&self.arena, pc, insns, self.fs_mode)
     }
 
     fn name(&self) -> &str {
@@ -155,14 +190,28 @@ pub fn compile_block(pc: u64, insns: &[Instruction]) -> Option<CompiledBlock> {
     compile_block_for(pc, insns, false)
 }
 
+/// [`compile_block_in`] with a private arena, for callers that only need one block.
+pub fn compile_block_for(pc: u64, insns: &[Instruction], fs: bool) -> Option<CompiledBlock> {
+    compile_block_in(&private_arena(HELPER_ARENA_CAPACITY), pc, insns, fs)
+}
+
 /// [`compile_block`] for a given memory regime: `fs` makes loads and stores use
 /// the FS inline TLB (`JitFsTlb`) instead of the SE one (`JitSeTlb`).
-pub fn compile_block_for(pc: u64, insns: &[Instruction], fs: bool) -> Option<CompiledBlock> {
+///
+/// The code is placed in `arena`. `None` if the block cannot be compiled or the
+/// arena is full.
+pub fn compile_block_in(
+    arena: &Arc<CodeArena>,
+    pc: u64,
+    insns: &[Instruction],
+    fs: bool,
+) -> Option<CompiledBlock> {
     if insns.is_empty() {
         return None;
     }
 
-    let mut ops = Assembler::new().ok()?;
+    let base = arena.next_alloc_addr();
+    let mut ops = Assembler::new(base as usize);
     let mut insn_count: u32 = 0;
     let mut patch_sites = Vec::new();
 
@@ -250,8 +299,11 @@ pub fn compile_block_for(pc: u64, insns: &[Instruction], fs: bool) -> Option<Com
         ; ret
     );
 
-    let buf = ops.finalize().ok()?;
-    let mut block = unsafe { CompiledBlock::new_patchable(buf, 0, pc, insn_count) };
+    let bytes = ops.finalize().ok()?;
+    let rx = arena.install(base, &bytes)?;
+    let mut block = unsafe {
+        CompiledBlock::new_in_arena(Arc::clone(arena), rx, bytes.len(), 0, pc, insn_count)
+    };
 
     patch_sites.push(crate::block::PatchSite {
         byte_offset: patch_offset,

@@ -80,12 +80,33 @@ pub fn handle_guard_exit_with_stats(
 /// when capacity is full).
 pub struct TraceCache {
     traces: Vec<CompiledTrace>,
+    /// Arena new traces are compiled into; created on first use unless given.
+    arena: Option<std::sync::Arc<crate::arena::CodeArena>>,
 }
 
 impl TraceCache {
     /// Create an empty `TraceCache`.
     pub fn new() -> Self {
-        Self { traces: Vec::new() }
+        Self {
+            traces: Vec::new(),
+            arena: None,
+        }
+    }
+
+    /// An empty cache that compiles traces into `arena`.
+    pub fn with_arena(arena: std::sync::Arc<crate::arena::CodeArena>) -> Self {
+        Self {
+            traces: Vec::new(),
+            arena: Some(arena),
+        }
+    }
+
+    /// The arena traces are compiled into. Without one given at construction
+    /// a default-capacity arena is created on first use.
+    pub fn arena(&mut self) -> &std::sync::Arc<crate::arena::CodeArena> {
+        self.arena.get_or_insert_with(|| {
+            crate::dynasm::private_arena(crate::arena::DEFAULT_ARENA_CAPACITY)
+        })
     }
 
     /// Look up a trace by its `start_pc`.
@@ -208,12 +229,15 @@ mod tests {
             // Use a placeholder block — we won't execute it in this test.
             block: {
                 use dynasm::dynasm;
-                let mut ops = dynasmrt::x64::Assembler::new().unwrap();
+                let arena = crate::dynasm::private_arena(4096);
+                let base = arena.next_alloc_addr();
+                let mut ops = crate::dynasm::Assembler::new(base as usize);
                 dynasm!(ops ; xor rax, rax ; ret);
-                let buf = ops.finalize().unwrap();
+                let bytes = ops.finalize().unwrap();
+                let rx = arena.install(base, &bytes).unwrap();
                 #[allow(unsafe_code)]
                 unsafe {
-                    CompiledBlock::new_patchable(buf, 0, start_pc, 1)
+                    CompiledBlock::new_in_arena(arena, rx, bytes.len(), 0, start_pc, 1)
                 }
             },
             start_pc,

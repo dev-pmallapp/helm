@@ -514,7 +514,7 @@ impl JitCache {
         match self.entries[idx].as_ref() {
             // A chained-to block must count its own retired instructions,
             // which only patchable (dynasm) blocks do on every exit.
-            Some(e) if e.block.executable_buffer().is_some() => Some(e.block.entry as *const u8),
+            Some(e) if e.block.is_patchable() => Some(e.block.entry as *const u8),
             _ => None,
         }
     }
@@ -529,17 +529,16 @@ impl JitCache {
         let Some(block_mut) = Arc::get_mut(&mut entry.block) else {
             return; // block is shared — skip
         };
-        // The entry is at offset 0 of the buffer.
-        let site_rx = (block_mut.entry as *const u8).wrapping_add(byte_offset);
+        let (Some(arena), Some(code)) = (block_mut.arena().cloned(), block_mut.code_rx()) else {
+            return; // not in an arena — cannot be patched
+        };
+        let site_rx = code.wrapping_add(byte_offset);
         // Out of reach: leave the exit returning to the dispatcher.
         let Some(rel) = CodeArena::jmp_rel32(site_rx, target_rx) else {
             return;
         };
-        if let Some((buf, entry_offset)) = block_mut.take_buffer() {
-            let patched = CodeArena::write_jmp_rel32(buf, byte_offset, rel);
-            block_mut.restore_buffer(patched, entry_offset);
-            block_mut.patch_sites[site_idx].linked = true;
-        }
+        arena.write_jmp_rel32(site_rx, rel);
+        block_mut.patch_sites[site_idx].linked = true;
     }
 
     /// Unlink all blocks that have a `jmp rel32` pointing at `evicted`.
@@ -547,8 +546,6 @@ impl JitCache {
     /// Called before evicting a block to restore `ret+nop×4` at all callers.
     #[allow(unsafe_code)]
     pub fn unlink_block(&mut self, evicted: impl Into<BlockKey>) {
-        use crate::arena::CodeArena;
-
         let evicted = evicted.into();
         for idx in self.callers.get(&evicted.pc).cloned().unwrap_or_default() {
             let Some(entry) = &mut self.entries[idx] else {
@@ -572,9 +569,9 @@ impl JitCache {
                     Some(b) => b,
                     None => continue,
                 };
-                if let Some((buf, entry_offset)) = block_mut.take_buffer() {
-                    let restored = CodeArena::write_ret_nop4(buf, byte_offset);
-                    block_mut.restore_buffer(restored, entry_offset);
+                if let (Some(arena), Some(code)) = (block_mut.arena().cloned(), block_mut.code_rx())
+                {
+                    arena.write_ret_nop4(code.wrapping_add(byte_offset));
                     block_mut.patch_sites[site_idx].linked = false;
                 }
             }
@@ -599,16 +596,21 @@ mod tests {
 
     /// Create a minimal compiled block (just a `ret`) for testing.
     fn make_test_block(pc: u64) -> CompiledBlock {
-        let mut ops = dynasmrt::x64::Assembler::new().unwrap();
+        let arena = crate::dynasm::private_arena(4096);
+        let base = arena.next_alloc_addr();
+        let mut ops = crate::dynasm::Assembler::new(base as usize);
         dynasm!(ops
             ; xor rax, rax
             ; ret
         );
-        let buf = ops.finalize().unwrap();
+        let bytes = ops.finalize().unwrap();
+        let rx = arena.install(base, &bytes).unwrap();
+        // Opaque on purpose: most tests use it as a non-patchable (stencil
+        // style) block. The arena is its "buffer", keeping the code mapped.
         #[allow(unsafe_code)]
         unsafe {
-            let entry: JitBlockFn = std::mem::transmute(buf.ptr(dynasmrt::AssemblyOffset(0)));
-            CompiledBlock::new(buf, entry, pc, 1)
+            let entry: JitBlockFn = std::mem::transmute(rx);
+            CompiledBlock::new(arena, entry, pc, 1)
         }
     }
 

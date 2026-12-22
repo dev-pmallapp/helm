@@ -18,8 +18,9 @@
 #![allow(missing_docs)]
 
 use crate::block::EXIT_EXCEPTION;
+use crate::dynasm::Assembler;
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 
 /// Byte offset of register `r` in the flat register array.
 #[inline]

@@ -40,9 +40,10 @@
 
 #![allow(missing_docs)]
 
+use crate::dynasm::Assembler;
 use crate::regs::{reg_offset, FlagOp, REG_FLAG_LHS, REG_FLAG_OP, REG_FLAG_RHS};
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 
 // ── Defer NZCV computation ──────────────────────────────────────────────────
 

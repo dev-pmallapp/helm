@@ -29,9 +29,10 @@ use crate::dynasm::pinned::{
     load_guest_to_eax, load_guest_to_rax, load_guest_to_rcx, store_eax_to_guest_32,
     store_rax_to_guest,
 };
+use crate::dynasm::Assembler;
 use crate::regs::{reg_offset, FlagOp, REG_FLAG_OP, REG_SP, REG_XZR};
 use dynasm::dynasm;
-use dynasmrt::{x64::Assembler, DynasmApi, DynasmLabelApi};
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 use helm_arch::aarch64::insn::{Instruction, Opcode};
 
 /// Guest slot for data-processing source: reg 31 = XZR (zero).
