@@ -51,6 +51,10 @@ pub struct Tlb {
     /// `TLB_IPA_NONE` for non-stage-2 entries so per-IPA invalidations skip
     /// them.
     ipas: Box<[u64; TLB_ENTRIES]>,
+    /// Bumped by every invalidation (even one that finds nothing to drop), so
+    /// that a cache of translations derived from this TLB, such as the JIT's
+    /// inline FS TLB, can tell that it may hold a stale one.
+    generation: u64,
     /// Per-counter `PerfCounter` slots. `Clone`-cheap (Arc bump),
     /// interior-mutable, ZST when `helm-stats/stats` is off so the
     /// release build pays nothing per lookup / walk.
@@ -98,11 +102,19 @@ impl Tlb {
             tags: Box::new([u64::MAX; TLB_ENTRIES]),
             vmids: Box::new([TLB_VMID_NONE; TLB_ENTRIES]),
             ipas: Box::new([TLB_IPA_NONE; TLB_ENTRIES]),
+            generation: 0,
             hits: helm_stats::PerfCounter::new(),
             misses: helm_stats::PerfCounter::new(),
             stage1_walks: helm_stats::PerfCounter::new(),
             stage2_walks: helm_stats::PerfCounter::new(),
         }
+    }
+
+    /// Number of invalidations so far (wrapping). Changes whenever a
+    /// translation this TLB handed out may no longer be valid.
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     #[inline]
@@ -176,6 +188,7 @@ impl Tlb {
     /// Invalidate all TLB entries.
     #[inline]
     pub fn flush(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         for ((tag, vmid), ipa) in self
             .tags
             .iter_mut()
@@ -194,6 +207,7 @@ impl Tlb {
     /// instead of a full flush.
     #[inline]
     pub fn invalidate_va(&mut self, va: u64) {
+        self.generation = self.generation.wrapping_add(1);
         let i = Self::idx(va);
         let va_page = va & !0xFFF;
         if self.entries[i].va_page == va_page {
@@ -206,6 +220,7 @@ impl Tlb {
     /// Invalidate entries matching a specific EL1 ASID.
     #[inline]
     pub fn flush_asid(&mut self, asid: u16) {
+        self.generation = self.generation.wrapping_add(1);
         let asid_bits = (asid as u64) << TTBR_ASID_SHIFT;
         for ((tag, vmid), ipa) in self
             .tags
@@ -228,6 +243,7 @@ impl Tlb {
     /// retiring a guest virtual machine context.
     #[inline]
     pub fn flush_vmid(&mut self, vmid: u16) {
+        self.generation = self.generation.wrapping_add(1);
         let target = vmid as u32;
         for ((tag, slot_vmid), ipa) in self
             .tags
@@ -251,6 +267,7 @@ impl Tlb {
     /// IPA sentinel is `TLB_IPA_NONE`, which can never match a real IPA).
     #[inline]
     pub fn flush_ipa(&mut self, vmid: u16, ipa_page: u64) {
+        self.generation = self.generation.wrapping_add(1);
         let target_vmid = vmid as u32;
         let target_ipa = ipa_page & !0xFFF;
         for ((tag, slot_vmid), slot_ipa) in self
@@ -330,7 +347,7 @@ impl Default for Tlb {
 
 /// Minimal snapshot of MMU configuration registers needed for VA→PA translation.
 /// Used by `translate_cfg()` to avoid passing a full `Aarch64ArchState`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MmuConfig {
     pub sctlr_el1: u64,
     pub sctlr_el2: u64,
@@ -1661,6 +1678,45 @@ mod tests {
                 (1 << 10) | (0b11 << 6),
             );
         }
+    }
+
+    /// Issue #33: the JIT keeps an inline copy of translations and drops it
+    /// when this counter moves, so an invalidation that forgot to bump it
+    /// would leave compiled code reading through a stale mapping.
+    #[test]
+    fn every_tlb_invalidation_bumps_the_generation() {
+        let mut tlb = Tlb::new();
+        let mut last = tlb.generation();
+        let mut bumped = |tlb: &Tlb, what: &str| {
+            assert_ne!(tlb.generation(), last, "{what} did not bump the generation");
+            last = tlb.generation();
+        };
+        tlb.flush();
+        bumped(&tlb, "flush");
+        tlb.invalidate_va(0x1000);
+        bumped(&tlb, "invalidate_va");
+        tlb.flush_asid(3);
+        bumped(&tlb, "flush_asid");
+        tlb.flush_vmid(3);
+        bumped(&tlb, "flush_vmid");
+        tlb.flush_ipa(3, 0x2000);
+        bumped(&tlb, "flush_ipa");
+    }
+
+    #[test]
+    fn filling_the_tlb_does_not_bump_the_generation() {
+        let mut tlb = Tlb::new();
+        let before = tlb.generation();
+        let result = TranslateResult {
+            pa: 0x2000,
+            attr_idx: 0,
+            ap: 0,
+            pxn: false,
+            uxn: false,
+        };
+        tlb.insert(0x1000, result, 7);
+        assert!(tlb.lookup(0x1000, 7).is_some());
+        assert_eq!(tlb.generation(), before);
     }
 
     #[test]

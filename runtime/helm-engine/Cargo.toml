@@ -40,6 +40,9 @@ haj = ["jit-tiered"]
 jit-dynasm = ["jit", "helm-jit/backend-dynasm"]
 jit-stencil = ["jit", "helm-jit/backend-stencil"]
 jit-tiered = ["jit-stencil", "jit-dynasm"]
+# Re-derive every entry of the JIT's inline FS TLB from the page tables on
+# each dispatch and panic on a stale one. Slow; for boot runs and CI.
+jit-tlb-verify = ["jit"]
 # Enable live stats storage via `helm-stats`. Off by default so a plain
 # release build carries no stats. Tests in this crate that assert on
 # counter values must opt in via a dev-dependency feature override.

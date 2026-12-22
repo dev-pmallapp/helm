@@ -19,6 +19,9 @@ pub mod system;
 /// used by conditional branches to write the correct retired count on
 /// their taken-path exit.
 ///
+/// `fs` selects the full-system inline-TLB sequence for loads and stores: the
+/// slot at `REG_JIT_SE_TLB` then holds a `JitFsTlb` (or 0), not a `JitSeTlb`.
+///
 /// # Returns
 /// - `Some(false)` — instruction emitted, block continues
 /// - `Some(true)`  — instruction emitted, block terminates (branch)
@@ -29,6 +32,7 @@ pub fn emit_insn(
     insn: &Instruction,
     patch_sites: &mut Vec<crate::block::PatchSite>,
     insn_idx: u32,
+    fs: bool,
 ) -> Option<bool> {
     match insn.opcode {
         // ── Data processing — immediate ─────────────────────────────────────
@@ -194,19 +198,19 @@ pub fn emit_insn(
         | Opcode::Ldrsb
         | Opcode::Ldrsh
         | Opcode::Ldrsw => {
-            ldst::emit_ldr_imm(ops, insn, insn_idx);
+            ldst::emit_ldr_imm(ops, insn, insn_idx, fs);
             Some(false)
         }
         Opcode::Str | Opcode::Strb | Opcode::Strh => {
-            ldst::emit_str_imm(ops, insn, insn_idx);
+            ldst::emit_str_imm(ops, insn, insn_idx, fs);
             Some(false)
         }
         Opcode::Ldp => {
-            ldst::emit_ldp(ops, insn, insn_idx);
+            ldst::emit_ldp(ops, insn, insn_idx, fs);
             Some(false)
         }
         Opcode::Stp => {
-            ldst::emit_stp(ops, insn, insn_idx);
+            ldst::emit_stp(ops, insn, insn_idx, fs);
             Some(false)
         }
         Opcode::Ldur
@@ -215,23 +219,23 @@ pub fn emit_insn(
         | Opcode::Ldursb
         | Opcode::Ldursh
         | Opcode::Ldursw => {
-            ldst::emit_ldr_imm(ops, insn, insn_idx);
+            ldst::emit_ldr_imm(ops, insn, insn_idx, fs);
             Some(false)
         }
         Opcode::Stur | Opcode::Sturb | Opcode::Sturh => {
-            ldst::emit_str_imm(ops, insn, insn_idx);
+            ldst::emit_str_imm(ops, insn, insn_idx, fs);
             Some(false)
         }
         Opcode::Ldar => {
-            ldst::emit_ldr_imm(ops, insn, insn_idx);
+            ldst::emit_ldr_imm(ops, insn, insn_idx, fs);
             Some(false)
         }
         Opcode::Stlr => {
-            ldst::emit_str_imm(ops, insn, insn_idx);
+            ldst::emit_str_imm(ops, insn, insn_idx, fs);
             Some(false)
         }
         Opcode::Ldapr | Opcode::Ldaprh | Opcode::Ldaprb => {
-            ldst::emit_ldr_imm(ops, insn, insn_idx);
+            ldst::emit_ldr_imm(ops, insn, insn_idx, fs);
             Some(false)
         }
         Opcode::Prfm => Some(false), // prefetch hint = NOP

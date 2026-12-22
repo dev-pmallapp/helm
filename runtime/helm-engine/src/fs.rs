@@ -46,6 +46,15 @@ pub struct FsState {
     pub tlb: Tlb,
     /// Small direct-mapped decode cache keyed by physical address + raw word.
     pub(crate) decode_cache: Aarch64DecodeCache,
+    /// The JIT's inline TLB for this vCPU: which RAM pages compiled loads and
+    /// stores may reach directly. A cache, not architectural state, so it is
+    /// not checkpointed; it is rebuilt from `tlb` and the page tables as the
+    /// guest runs.
+    #[cfg(feature = "jit")]
+    pub(crate) jit_tlb: helm_jit::helpers::JitFsTlb,
+    /// What `jit_tlb` was filled under; see [`JitTlbKey`].
+    #[cfg(feature = "jit")]
+    pub(crate) jit_tlb_key: Option<JitTlbKey>,
     /// Cached set of currently reachable page-table pages for conservative
     /// TLB invalidation on guest page-table writes.
     page_table_tracker: PageTableTracker,
@@ -68,6 +77,10 @@ impl FsState {
             tick_scale: 1,
             tlb: Tlb::new(),
             decode_cache: Aarch64DecodeCache::new(),
+            #[cfg(feature = "jit")]
+            jit_tlb: helm_jit::helpers::JitFsTlb::new(),
+            #[cfg(feature = "jit")]
+            jit_tlb_key: None,
             page_table_tracker: PageTableTracker::default(),
             timing_mem_model: crate::TimingMemModel::new(crate::TimingMemModelConfig::default()),
             user_stage2_insn_abort_events: 0,
@@ -423,6 +436,21 @@ impl PageTableTracker {
                 self.pages[(bit / 64) as usize] |= 1 << (bit % 64);
             }
         }
+    }
+
+    /// Whether a store to the page containing `pa` may skip the helper, as far
+    /// as page tables go: the page must not hold one that is reachable. With
+    /// the MMU off there are no reachable tables to protect. Only meaningful
+    /// right after a write through [`Self::note_write`], which brings the
+    /// tracker up to date with `mmu_cfg`.
+    #[cfg(feature = "jit")]
+    fn may_inline_store(&self, mmu_cfg: &MmuConfig, pa: u64) -> bool {
+        if !mmu_cfg.mmu_enabled() {
+            return true;
+        }
+        self.valid
+            && self.signature == page_table_tracker_signature(mmu_cfg)
+            && !self.is_table(pa & !0xFFF, 0x1000)
     }
 
     fn note_write(
@@ -820,14 +848,69 @@ impl<'a> MemInterface for TranslatingMem<'a> {
     }
 }
 
+/// What a compiled FS block's inline TLB was filled under. Everything that can
+/// make an entry wrong is either a field of the key or bumps one of them:
+///
+/// - the translation regime: EL, SCTLR, TCR, TTBR (so the ASID), VTTBR/VTCR
+///   (so the VMID) and HCR are all in `mmu`;
+/// - every TLBI, the cross-vCPU broadcast and the page-table tracker's flush
+///   on a store to a table: they all go through [`Tlb`], which counts them in
+///   `tlb_generation`;
+/// - an exclusive reservation being taken (`LDXR` runs in the interpreter, so
+///   this changes between blocks, never inside one): a store must then reach
+///   the helper to be able to drop it.
+#[cfg(feature = "jit")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct JitTlbKey {
+    pub(crate) mmu: MmuConfig,
+    pub(crate) tlb_generation: u64,
+    pub(crate) exclusive_active: bool,
+}
+
+/// Re-derive every valid entry of `tlb` from the page tables and panic on any
+/// that no longer describes where its page lives. For `jit-tlb-verify` runs
+/// and tests: a wrong entry is a silent miscompare, this makes it a crash.
+#[cfg(all(feature = "jit", any(test, feature = "jit-tlb-verify")))]
+pub(crate) fn audit_jit_tlb(
+    cfg: &MmuConfig,
+    tlb: &helm_jit::helpers::JitFsTlb,
+    sys_mem: &mut HelmAddressSpace,
+) {
+    use helm_jit::helpers::JIT_FS_TLB_INVALID;
+    for entry in tlb.entries.iter() {
+        for (tag, access) in [
+            (entry.read_tag, MmuAccess::Read),
+            (entry.write_tag, MmuAccess::Write),
+        ] {
+            if tag == JIT_FS_TLB_INVALID {
+                continue;
+            }
+            let pa = if cfg.mmu_enabled() {
+                mmu::translate_cfg(cfg, tag, access, sys_mem, None)
+                    .unwrap_or_else(|_| panic!("JIT TLB: {access:?} entry for {tag:#x} now faults"))
+            } else {
+                tag
+            };
+            let host = sys_mem
+                .ram_host_page(pa)
+                .unwrap_or_else(|| panic!("JIT TLB: {tag:#x} maps to {pa:#x}, not plain RAM"));
+            assert_eq!(
+                tag.wrapping_add(entry.addend),
+                host as u64,
+                "JIT TLB: stale {access:?} entry for {tag:#x} (now PA {pa:#x})"
+            );
+        }
+    }
+}
+
 /// What compiled full-system loads and stores need to reach guest memory
 /// through the interpreter's own [`TranslatingMem`], so that page-crossing
 /// accesses, device-write drains, decode-cache invalidation and TLB flushes on
 /// page-table writes are the same for compiled and interpreted code.
 ///
 /// The JIT hands the address of one of these back to [`jit_fs_mem_read`] and
-/// [`jit_fs_mem_write`] on every access. The owner keeps it alive for as long
-/// as a compiled block can run.
+/// [`jit_fs_mem_write`] on every access that misses the inline TLB. The owner
+/// keeps it alive for as long as a compiled block can run.
 ///
 /// SAFETY of the raw pointers: `board` and `probes` point at the engine's
 /// board and probe set. They are valid because the engine owns both and does
@@ -845,16 +928,28 @@ pub(crate) struct JitFsMem {
     pub(crate) probes: *const CpuProbes,
 }
 
+/// The vCPU's inline TLB, as a miss helper sees it.
+#[cfg(feature = "jit")]
+struct JitInlineTlb<'a> {
+    tlb: &'a mut helm_jit::helpers::JitFsTlb,
+    key: &'a mut Option<JitTlbKey>,
+    mmu_cfg: MmuConfig,
+    /// An MMU probe is attached: it must see every translation, so nothing is
+    /// served inline and nothing is filled.
+    mmu_probed: bool,
+}
+
 #[cfg(feature = "jit")]
 impl JitFsMem {
-    /// Run `f` with a `TranslatingMem` for this vCPU, plus its arch state.
+    /// Run `f` with a `TranslatingMem` for this vCPU, plus its arch state and
+    /// inline TLB.
     ///
     /// # Safety
     /// `self.board` and `self.probes` must satisfy the contract on the type.
     #[allow(unsafe_code)]
     unsafe fn with_mem<R>(
         &self,
-        f: impl FnOnce(&mut TranslatingMem<'_>, &mut Aarch64ArchState) -> R,
+        f: impl FnOnce(&mut TranslatingMem<'_>, &mut Aarch64ArchState, &mut JitInlineTlb<'_>) -> R,
     ) -> R {
         let board = &mut *self.board;
         let crate::session::HelmBoard {
@@ -868,18 +963,27 @@ impl JitFsMem {
             tlb,
             decode_cache,
             page_table_tracker,
+            jit_tlb,
+            jit_tlb_key,
             ..
         } = fs;
+        let probes = &*self.probes;
+        let mut inline = JitInlineTlb {
+            tlb: jit_tlb,
+            key: jit_tlb_key,
+            mmu_cfg: self.mmu_cfg,
+            mmu_probed: probes.mmu.has_listeners(),
+        };
         let mut mem = TranslatingMem::new(
             sys_mem,
             self.mmu_cfg,
             tlb,
             decode_cache,
             page_table_tracker,
-            Some(&*self.probes),
+            Some(probes),
             pci_msi.as_ref(),
         );
-        f(&mut mem, arch)
+        f(&mut mem, arch, &mut inline)
     }
 }
 
@@ -896,9 +1000,73 @@ fn count_fs_jit_helper_call() {
     FS_JIT_HELPER_CALLS.with(|calls| calls.set(calls.get() + 1));
 }
 
+/// After a successful helper access, let later accesses of the same kind to
+/// the same page skip the helper, if that is safe.
+///
+/// An inline *load* does everything the helper's load does, so a RAM page can
+/// always be tagged for reads. An inline *store* skips four things the helper
+/// does: dropping an exclusive reservation, the page-table tracker's TLB
+/// flush, MMIO side effects, and decode-cache invalidation. The first three
+/// are why a page is tagged for writes only if it is plain RAM, holds no
+/// reachable page table, and no reservation is held. The decode cache is keyed
+/// by `(pa, raw word)`, so a stale entry cannot be hit, and compiled code is
+/// dropped by `IC` (issue #26), so skipping that is safe.
+///
+/// Issue #33.
+#[cfg(feature = "jit")]
+fn fill_jit_inline_tlb(
+    mem: &mut TranslatingMem<'_>,
+    arch: &Aarch64ArchState,
+    inline: &mut JitInlineTlb<'_>,
+    addr: u64,
+    size: usize,
+    write: bool,
+) {
+    let Some(key) = inline.key.as_mut() else {
+        return;
+    };
+    // The access may have been a store to a page table, which flushes `tlb`:
+    // translations the inline TLB took from it are stale too. Drop them before
+    // adding this one.
+    let generation = mem.tlb.generation();
+    if generation != key.tlb_generation {
+        inline.tlb.clear();
+        key.tlb_generation = generation;
+    }
+    if inline.mmu_probed
+        || !matches!(size, 1 | 2 | 4 | 8)
+        || (addr & 0xFFF) + size as u64 > 0x1000
+        || (write && arch.exclusive_addr.is_some())
+    {
+        return;
+    }
+    let access = if write {
+        MmuAccess::Write
+    } else {
+        MmuAccess::Read
+    };
+    // The access just succeeded, so this hits the TLB (or is the identity).
+    let Ok(pa) = mem.translate_va(addr, access) else {
+        return;
+    };
+    if write && !mem.page_table_tracker.may_inline_store(&inline.mmu_cfg, pa) {
+        return;
+    }
+    let Some(host_page) = mem.sys_mem.ram_host_page(pa) else {
+        return;
+    };
+    if write {
+        inline.tlb.fill_write(addr, host_page);
+    } else {
+        inline.tlb.fill_read(addr, host_page);
+    }
+}
+
 /// Load `size` bytes at guest address `addr`; returns 0 and stores the value
 /// in `*out`, or 1 on a fault. The engine then re-runs the instruction in the
 /// interpreter, which raises the fault.
+///
+/// Compiled code calls this only when the inline TLB does not serve the load.
 #[cfg(feature = "jit")]
 #[allow(unsafe_code)]
 pub(crate) extern "C" fn jit_fs_mem_read(ctx: *mut u8, addr: u64, size: u32, out: *mut u64) -> u64 {
@@ -908,13 +1076,16 @@ pub(crate) extern "C" fn jit_fs_mem_read(ctx: *mut u8, addr: u64, size: u32, out
     // the block's own result slot.
     unsafe {
         let ctx = &*(ctx as *const JitFsMem);
-        match ctx.with_mem(|mem, _| mem.read(addr, size as usize, AccessType::Load)) {
-            Ok(value) => {
-                *out = value;
-                0
-            }
-            Err(_) => 1,
-        }
+        ctx.with_mem(
+            |mem, arch, inline| match mem.read(addr, size as usize, AccessType::Load) {
+                Ok(value) => {
+                    *out = value;
+                    fill_jit_inline_tlb(mem, arch, inline, addr, size as usize, false);
+                    0
+                }
+                Err(_) => 1,
+            },
+        )
     }
 }
 
@@ -929,15 +1100,16 @@ pub(crate) extern "C" fn jit_fs_mem_write(ctx: *mut u8, addr: u64, value: u64, s
     // SAFETY: see `jit_fs_mem_read`.
     unsafe {
         let ctx = &*(ctx as *const JitFsMem);
-        ctx.with_mem(
-            |mem, arch| match mem.write(addr, size as usize, value, AccessType::Store) {
+        ctx.with_mem(|mem, arch, inline| {
+            match mem.write(addr, size as usize, value, AccessType::Store) {
                 Ok(()) => {
                     arch.clear_exclusive_on_store(addr, size as usize);
+                    fill_jit_inline_tlb(mem, arch, inline, addr, size as usize, true);
                     0
                 }
                 Err(_) => 1,
-            },
-        )
+            }
+        })
     }
 }
 

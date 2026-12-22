@@ -236,13 +236,36 @@ impl<T: TimingModel> HelmEngine<T> {
             // Store arch state pointer for MRS/MSR helper access.
             flat_regs[regs::REG_JIT_ARCH_STATE] =
                 a64_ref as *const _ as *mut helm_arch::aarch64::Aarch64ArchState as u64;
+            let exclusive_active = a64_ref.exclusive_addr.is_some();
             let active_fs_vcpu = self.active_fs_vcpu;
             let probes = &self.probes as *const helm_probe::CpuProbes;
+            // An MMU probe must see every translation, which inline accesses
+            // would skip.
+            let mmu_probed = self.probes.mmu.has_listeners();
             let board = self
                 .session
                 .aarch64_mut()
                 .and_then(Aarch64Core::machine_mut)?;
             let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
+            // The inline TLB is valid for as long as nothing it was derived
+            // from changed; see `JitTlbKey` for what that covers.
+            #[cfg(feature = "jit-tlb-verify")]
+            let sys_mem = &mut board.sys_mem;
+            let fs = &mut board.vcpus[vcpu_idx].fs;
+            let key = crate::fs::JitTlbKey {
+                mmu: mmu_cfg,
+                tlb_generation: fs.tlb.generation(),
+                exclusive_active,
+            };
+            if fs.jit_tlb_key != Some(key) {
+                fs.jit_tlb.clear();
+                fs.jit_tlb_key = Some(key);
+            } else {
+                // The entries claim to be current: check that they are.
+                #[cfg(feature = "jit-tlb-verify")]
+                crate::fs::audit_jit_tlb(&mmu_cfg, &fs.jit_tlb, sys_mem);
+            }
+            let fs_tlb = (!mmu_probed).then_some(fs.jit_tlb.entries.as_mut_ptr());
             let ctx = fs_mem.insert(crate::fs::JitFsMem {
                 board: board as *mut _,
                 vcpu_idx,
@@ -255,6 +278,7 @@ impl<T: TimingModel> HelmEngine<T> {
                     mem_ptr: ctx as *mut crate::fs::JitFsMem as *mut u8,
                     read_fn: crate::fs::jit_fs_mem_read,
                     write_fn: crate::fs::jit_fs_mem_write,
+                    fs_tlb,
                 },
             ))
         } else {
