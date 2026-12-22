@@ -1,11 +1,20 @@
 //! Shared code arena for JIT-compiled blocks.
 //!
-//! One anonymous mapping, readable, writable and executable, holds every block
-//! and trace the dynasm backends emit. Blocks are bump-allocated; nothing is
+//! One mapping holds every block and trace the dynasm backends emit. Blocks are bump-allocated; nothing is
 //! freed individually. When the arena fills, the runtime drops every block and
 //! calls [`CodeArena::reset`] (QEMU's policy).
 //!
-//! # Why one RWX mapping
+//! # Memory modes
+//!
+//! [`CodeMemory::Rwx`] (the default) is one anonymous mapping that is readable,
+//! writable and executable. [`CodeMemory::SplitWx`] maps one `memfd` twice, a
+//! read+write view and a read+execute view, so no address is ever writable and
+//! executable at once (QEMU's `-accel tcg,split-wx=on`, issue #107). It works
+//! under SELinux `deny_execmem`, and fails where `vm.memfd_noexec=2`. A
+//! split-wx arena that cannot be set up is an error: it never falls back to
+//! RWX silently.
+//!
+//! # Why RWX is the default
 //!
 //! This is QEMU's default and the decision taken in issue #105. Mapping every
 //! block separately and toggling its protection around each chain patch cost
@@ -18,9 +27,9 @@
 //! [`CodeArena::writable`] is the only way any code writes into the arena:
 //! block install, stencil hole patching, chain patches and unlinks all go
 //! through it (directly or via [`CodeArena::write`]). Here it returns its
-//! argument unchanged. Split-wx (issue #107: the same memory mapped twice via
-//! `memfd`, once writable and once executable) will make it return
-//! `rx + (rw_base - rx_base)` without touching any emitter.
+//! argument unchanged in RWX mode and `rx + (rw_base - rx_base)` in split-wx
+//! mode. Everything that executes, reads or computes addresses (entries,
+//! `jmp rel32` offsets, [`CodeArena::contains`]) uses the RX address.
 //!
 //! x86-64 keeps instruction fetch coherent with stores, so no cache flush is
 //! needed after a write.
@@ -54,9 +63,22 @@ pub const ARENA_FLUSH_MARGIN: usize = 1024 * 1024;
 /// Alignment of every allocation.
 const ALLOC_ALIGN: usize = 16;
 
+/// How the arena's memory is mapped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodeMemory {
+    /// One mapping that is readable, writable and executable (QEMU's default).
+    #[default]
+    Rwx,
+    /// Two views of one memfd: read+write and read+execute (QEMU's split-wx).
+    SplitWx,
+}
+
 /// A bump-allocated region of executable memory shared by every compiled block.
 pub struct CodeArena {
     rx_base: *mut u8,
+    /// Base of the writable view; equals `rx_base` in [`CodeMemory::Rwx`].
+    rw_base: *mut u8,
+    mode: CodeMemory,
     capacity: usize,
     cursor: AtomicUsize,
     generation: AtomicU64,
@@ -68,9 +90,18 @@ unsafe impl Send for CodeArena {}
 unsafe impl Sync for CodeArena {}
 
 impl CodeArena {
-    /// Map a new arena of `capacity` bytes (rounded up to a multiple of 16).
+    /// Map a new RWX arena of `capacity` bytes (rounded up to a multiple of 16).
     pub fn new(capacity: usize) -> io::Result<Arc<Self>> {
+        Self::with_mode(capacity, CodeMemory::Rwx)
+    }
+
+    /// Map a new arena of `capacity` bytes (rounded up to a multiple of 16)
+    /// with the given memory `mode`.
+    pub fn with_mode(capacity: usize, mode: CodeMemory) -> io::Result<Arc<Self>> {
         let capacity = capacity.max(ALLOC_ALIGN).next_multiple_of(ALLOC_ALIGN);
+        if mode == CodeMemory::SplitWx {
+            return Self::new_split(capacity);
+        }
         // SAFETY: anonymous private mapping; the result is checked below.
         let ptr = unsafe {
             libc::mmap(
@@ -87,10 +118,75 @@ impl CodeArena {
         }
         Ok(Arc::new(Self {
             rx_base: ptr.cast(),
+            rw_base: ptr.cast(),
+            mode: CodeMemory::Rwx,
             capacity,
             cursor: AtomicUsize::new(0),
             generation: AtomicU64::new(0),
         }))
+    }
+
+    /// Map one memfd twice: read+write and read+execute.
+    fn new_split(capacity: usize) -> io::Result<Arc<Self>> {
+        fn step(what: &str) -> io::Error {
+            let e = io::Error::last_os_error();
+            io::Error::new(e.kind(), format!("split-wx: {what} failed: {e}"))
+        }
+        // SAFETY: plain syscalls; every result is checked, and everything
+        // mapped on the way is released on each error path.
+        unsafe {
+            let fd = libc::memfd_create(c"helm-jit".as_ptr(), libc::MFD_CLOEXEC);
+            if fd < 0 {
+                return Err(step("memfd_create"));
+            }
+            if libc::ftruncate(fd, capacity as libc::off_t) != 0 {
+                let e = step("ftruncate");
+                libc::close(fd);
+                return Err(e);
+            }
+            let rw = libc::mmap(
+                std::ptr::null_mut(),
+                capacity,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            );
+            if rw == libc::MAP_FAILED {
+                let e = step("mmap RW view");
+                libc::close(fd);
+                return Err(e);
+            }
+            let rx = libc::mmap(
+                std::ptr::null_mut(),
+                capacity,
+                libc::PROT_READ | libc::PROT_EXEC,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            );
+            if rx == libc::MAP_FAILED {
+                let e = step("mmap RX view (vm.memfd_noexec?)");
+                libc::munmap(rw, capacity);
+                libc::close(fd);
+                return Err(e);
+            }
+            // The mappings keep the file alive.
+            libc::close(fd);
+            Ok(Arc::new(Self {
+                rx_base: rx.cast(),
+                rw_base: rw.cast(),
+                mode: CodeMemory::SplitWx,
+                capacity,
+                cursor: AtomicUsize::new(0),
+                generation: AtomicU64::new(0),
+            }))
+        }
+    }
+
+    /// How this arena's memory is mapped.
+    pub fn mode(&self) -> CodeMemory {
+        self.mode
     }
 
     /// An arena of [`DEFAULT_ARENA_CAPACITY`] bytes.
@@ -138,12 +234,12 @@ impl CodeArena {
 
     /// The address to store through in order to change the byte at `rx`.
     ///
-    /// The only way code writes into the arena. Returns `rx` unchanged while
-    /// the arena is a single RWX mapping; split-wx (#107) will return the
-    /// writable alias instead.
+    /// The only way code writes into the arena. Returns `rx` unchanged for an
+    /// RWX arena and the address in the writable view for a split-wx one.
     #[inline]
     pub fn writable(&self, rx: *const u8) -> *mut u8 {
-        rx.cast_mut()
+        let delta = (self.rw_base as usize).wrapping_sub(self.rx_base as usize);
+        rx.cast_mut().wrapping_add(delta)
     }
 
     /// Copy `bytes` to `rx`.
@@ -247,9 +343,12 @@ impl CodeArena {
 
 impl Drop for CodeArena {
     fn drop(&mut self) {
-        // SAFETY: `rx_base`/`capacity` are exactly what `mmap` returned.
+        // SAFETY: the bases/capacity are exactly what `mmap` returned.
         unsafe {
             libc::munmap(self.rx_base.cast(), self.capacity);
+            if self.mode == CodeMemory::SplitWx {
+                libc::munmap(self.rw_base.cast(), self.capacity);
+            }
         }
     }
 }
@@ -300,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn writable_returns_the_executable_address_unchanged() {
+    fn rwx_writable_is_identity() {
         let arena = CodeArena::new(4096).unwrap();
         let p = arena.alloc(8).unwrap();
         assert_eq!(arena.writable(p), p);
@@ -328,6 +427,79 @@ mod tests {
         arena.write_ret_nop4(rx);
         let bytes = unsafe { std::slice::from_raw_parts(rx, 5) };
         assert_eq!(bytes, [X86_RET_OPCODE, 0x90, 0x90, 0x90, 0x90]);
+    }
+
+    /// Permissions of the mapping containing `addr`, from /proc/self/maps.
+    fn perms_of(addr: usize) -> String {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        for line in maps.lines() {
+            let mut it = line.split_whitespace();
+            let range = it.next().unwrap();
+            let perms = it.next().unwrap();
+            let (lo, hi) = range.split_once('-').unwrap();
+            let lo = usize::from_str_radix(lo, 16).unwrap();
+            let hi = usize::from_str_radix(hi, 16).unwrap();
+            if (lo..hi).contains(&addr) {
+                return perms.to_string();
+            }
+        }
+        panic!("{addr:#x} is not mapped");
+    }
+
+    /// Issue #107: the point of split-wx is that no address is writable and
+    /// executable at once, so a stray store cannot rewrite running code.
+    #[test]
+    fn split_wx_code_is_never_writable_where_it_executes() {
+        let arena = CodeArena::with_mode(4096, CodeMemory::SplitWx).unwrap();
+        assert_eq!(arena.mode(), CodeMemory::SplitWx);
+        let rx = arena.alloc(8).unwrap();
+        let rw = arena.writable(rx);
+        assert_ne!(rw.cast_const(), rx.cast_const());
+        let rx_perms = perms_of(rx as usize);
+        assert!(rx_perms.starts_with("r-x"), "RX view has {rx_perms}");
+        let rw_perms = perms_of(rw as usize);
+        assert!(rw_perms.starts_with("rw-"), "RW view has {rw_perms}");
+    }
+
+    /// Issue #107: both views must show the same bytes at once, or a chain
+    /// patch would leave the CPU running the old jump.
+    #[test]
+    fn split_wx_writes_are_visible_through_the_executable_view() {
+        let arena = CodeArena::with_mode(4096, CodeMemory::SplitWx).unwrap();
+        let rx = arena.alloc(6).unwrap();
+        // mov eax, 42; ret
+        arena.write(rx, &[0xB8, 42, 0, 0, 0, 0xC3]);
+        let f: extern "C" fn() -> u32 = unsafe { std::mem::transmute(rx) };
+        assert_eq!(f(), 42);
+        arena.write(rx.wrapping_add(1), &[7]);
+        assert_eq!(f(), 7);
+    }
+
+    /// Issue #107: bounds, reset and patch helpers must not depend on the mode.
+    #[test]
+    fn split_wx_reset_and_bounds_behave_like_rwx() {
+        let arena = CodeArena::with_mode(64, CodeMemory::SplitWx).unwrap();
+        assert!(arena.alloc(48).is_some());
+        let before = arena.remaining();
+        assert!(arena.alloc(17).is_none());
+        assert_eq!(arena.remaining(), before);
+        let rx = arena.alloc(16).unwrap();
+        assert!(arena.contains(rx));
+        assert!(arena.alloc(1).is_none());
+        arena.write_jmp_rel32(rx, 0x0102_0304);
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(rx, 5) },
+            [0xE9, 4, 3, 2, 1]
+        );
+        arena.write_ret_nop4(rx);
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(rx, 1) },
+            [X86_RET_OPCODE]
+        );
+        arena.reset();
+        assert_eq!(arena.generation(), 1);
+        assert_eq!(arena.remaining(), arena.capacity());
+        assert_eq!(arena.alloc(8).unwrap(), rx.wrapping_sub(48));
     }
 
     /// Issue #77: the offset was truncated to 32 bits instead of refused.
