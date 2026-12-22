@@ -146,6 +146,23 @@ fn build_single_vcpu_aarch64_system_board(
 /// If a timer is enabled and its compare value is in the future, the countdown is
 /// the distance to that deadline (clamped to `TIMER_CHECK_MAX`). If no timer is
 /// enabled or the deadline has already passed, falls back to `TIMER_CHECK_INTERVAL`.
+/// The guest's generic counter, as [`HelmEngine::guest_counter`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuestCounter {
+    /// The system counter, in ticks: what the guest reads as `CNTVCT_EL0`.
+    pub ticks: u64,
+    /// `CNTFRQ_EL0`: the counter frequency the guest is told, in Hz.
+    pub frequency_hz: u64,
+}
+
+impl GuestCounter {
+    /// Guest time in seconds: `ticks / frequency_hz`, or `None` if the
+    /// frequency is zero (no meaningful time).
+    pub fn seconds(&self) -> Option<f64> {
+        (self.frequency_hz != 0).then(|| self.ticks as f64 / self.frequency_hz as f64)
+    }
+}
+
 fn next_timer_countdown(a64: &helm_arch::Aarch64ArchState, fs: &fs::FsState) -> u32 {
     let mut nearest = u64::MAX;
 
@@ -1344,6 +1361,21 @@ impl<T: TimingModel> HelmEngine<T> {
 
     pub fn current_cycles(&self) -> Tick {
         self.timing.current_cycles()
+    }
+
+    /// The guest's generic counter: the board's system counter in ticks (what
+    /// every vCPU reads as `CNTVCT_EL0`) and the frequency the guest is told
+    /// it runs at (`CNTFRQ_EL0` of vCPU 0). `None` outside AArch64 FS.
+    ///
+    /// This, not [`Self::current_cycles`], is the time the guest's kernel
+    /// sees (#113).
+    pub fn guest_counter(&self) -> Option<GuestCounter> {
+        let board = self.session.aarch64().and_then(Aarch64Core::machine)?;
+        let frequency_hz = board.vcpus.first()?.arch.cntfrq_el0;
+        Some(GuestCounter {
+            ticks: board.clock,
+            frequency_hz,
+        })
     }
 
     /// Borrow the `CpuStats` slot for the active vCPU. Falls back
@@ -3636,6 +3668,15 @@ impl HelmSim {
             Self::VirtualTiming(e) => e.current_cycles(),
             Self::IntervalTiming(e) => e.current_cycles(),
             Self::AccurateTiming(e) => e.current_cycles(),
+        }
+    }
+
+    /// See [`HelmEngine::guest_counter`].
+    pub fn guest_counter(&self) -> Option<GuestCounter> {
+        match self {
+            Self::VirtualTiming(e) => e.guest_counter(),
+            Self::IntervalTiming(e) => e.guest_counter(),
+            Self::AccurateTiming(e) => e.guest_counter(),
         }
     }
 

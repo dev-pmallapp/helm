@@ -5557,3 +5557,39 @@ fn fs_jit_timer_cval_write_raises_its_interrupt_before_the_next_instruction() {
         );
     }
 }
+
+// ── Issue #113: guest time ───────────────────────────────────────────────
+
+/// Issue #113: virt.py divided the engine's ticks by a hard-coded 1 GHz,
+/// while the guest counts time with its generic counter at `CNTFRQ_EL0`
+/// (62.5 MHz on this board), so it reported 16x less time than the guest saw.
+/// The engine now reports the counter itself and the frequency the guest is
+/// told: 125M ticks at 62.5 MHz are 2 s, and a different CNTFRQ is honoured,
+/// not assumed.
+#[test]
+fn guest_seconds_are_the_counter_over_cntfrq() {
+    let mut engine = smp_engine(&[&[ADD_X0_X0_1, B_BACK_ONE]]);
+    fs_board(&mut engine).clock = 125_000_000;
+    let counter = engine.guest_counter().expect("FS has a guest counter");
+    assert_eq!(counter.ticks, 125_000_000);
+    assert_eq!(counter.frequency_hz, 62_500_000);
+    assert_eq!(counter.seconds(), Some(2.0));
+
+    fs_board(&mut engine).vcpus[0].arch.cntfrq_el0 = 25_000_000;
+    assert_eq!(engine.guest_counter().and_then(|c| c.seconds()), Some(5.0));
+
+    // The counter is what the guest reads as CNTVCT_EL0.
+    fs_board(&mut engine).vcpus[0].arch.cntfrq_el0 = 62_500_000;
+    assert_eq!(engine.run(1_000), crate::StopReason::Quantum);
+    let ticks = engine.guest_counter().expect("counter").ticks;
+    assert_eq!(ticks, fs_board(&mut engine).vcpus[0].arch.cntvct_el0);
+
+    let se = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::Functional,
+        VirtualTiming::new(1.0),
+        0,
+        0x2000,
+    );
+    assert_eq!(se.guest_counter(), None, "SE has no generic counter");
+}
