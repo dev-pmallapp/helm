@@ -539,6 +539,15 @@ pub fn read_sysreg(a: &mut Aarch64ArchState, encoded: u32) -> u64 {
         0b11_000_0111_0100_000 => a.par_el1,
         // AMAIR_EL1 (3, 0, 10, 3, 0)
         0b11_000_1010_0011_000 => a.amair_el1,
+        // AFSR0/AFSR1 at EL1 (3, 0, 5, 1, 0/1), EL2 (3, 4, ...), EL3 (3, 6, ...).
+        // IMPLEMENTATION DEFINED; modelled RAZ/WI as Cortex-A57 makes them
+        // RES0. No state, so nothing to checkpoint. Issue #93.
+        0b11_000_0101_0001_000
+        | 0b11_000_0101_0001_001
+        | 0b11_100_0101_0001_000
+        | 0b11_100_0101_0001_001
+        | 0b11_110_0101_0001_000
+        | 0b11_110_0101_0001_001 => 0,
         // MDSCR_EL1 (2, 0, 0, 2, 2) - note op0=2
         0b10_000_0000_0010_010 => a.mdscr_el1 as u64,
         // CNTKCTL_EL1 (3, 0, 14, 1, 0)
@@ -876,6 +885,13 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
         0b11_000_0111_0100_000 => a.par_el1 = val,
         // AMAIR_EL1
         0b11_000_1010_0011_000 => a.amair_el1 = val,
+        // AFSR0/AFSR1 at EL1, EL2, EL3: RAZ/WI (see read_sysreg). Issue #93.
+        0b11_000_0101_0001_000
+        | 0b11_000_0101_0001_001
+        | 0b11_100_0101_0001_000
+        | 0b11_100_0101_0001_001
+        | 0b11_110_0101_0001_000
+        | 0b11_110_0101_0001_001 => {}
         // MDSCR_EL1
         0b10_000_0000_0010_010 => a.mdscr_el1 = val as u32,
         // CNTKCTL_EL1
