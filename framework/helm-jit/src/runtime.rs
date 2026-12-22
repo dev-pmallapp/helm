@@ -998,7 +998,7 @@ pub fn resolve_aarch64_compile_miss<H: JitRuntimeHost, B: JitBackend + ?Sized>(
                 }
             }
 
-            let opcode = unsupported_opcode().map(String::into_boxed_str);
+            let opcode = unsupported_opcode().map(std::sync::Arc::<str>::from);
             cache.note_rejected(key, reason, opcode);
             match cache.rejected(key) {
                 Some(rejected) => CompileMissResolution::Refused(rejected.clone()),

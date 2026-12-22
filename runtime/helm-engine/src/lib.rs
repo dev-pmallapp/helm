@@ -608,6 +608,11 @@ pub struct HelmEngine<T: TimingModel> {
     timer_countdown: u32,
     /// Countdown for IRQ line polling (poll every 16 instructions instead of every instruction).
     irq_poll_countdown: u8,
+    /// How many times [`Self::drain_ready_events`] ran an event callback or
+    /// handler. Transient, not simulated state: the JIT compares it around an
+    /// interpreted instruction to tell whether anything but that instruction
+    /// touched the machine (#111).
+    events_drained: u64,
     /// Countdown for throttled SMP progress logging in FS mode.
     fs_status_countdown: u32,
     /// Index of the FS-mode vCPU selected by the most recent system-mode step.
@@ -1069,6 +1074,7 @@ impl<T: TimingModel> HelmEngine<T> {
             durable_producers: Vec::new(),
             timer_countdown: TIMER_CHECK_INTERVAL,
             irq_poll_countdown: IRQ_POLL_INTERVAL,
+            events_drained: 0,
             fs_status_countdown: 50_000_000,
             active_fs_vcpu: 0,
             debug_runtime: None,
@@ -2102,6 +2108,9 @@ impl<T: TimingModel> HelmEngine<T> {
 
         self.events = queue;
         let ran = !callbacks.is_empty() || !pending_events.is_empty();
+        if ran {
+            self.events_drained += 1;
+        }
         for callback in callbacks {
             callback(self);
         }
