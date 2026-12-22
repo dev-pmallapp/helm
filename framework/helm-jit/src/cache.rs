@@ -392,6 +392,7 @@ impl JitCache {
         self.promotions += 1;
 
         self.link_waiters(key);
+        self.link_exits(key);
         true
     }
 
@@ -435,21 +436,14 @@ impl JitCache {
     ///
     /// Called immediately after `insert` / `insert_with_tier` in `run_jit`.
     pub fn link_waiters(&mut self, new_block: impl Into<BlockKey>) {
-        use crate::arena::CodeArena;
-
         let new_block = new_block.into();
 
         // Resolve the target entry pointer first.
-        let target_rx: *const u8 = {
-            let Some(idx) = self.find_entry_index(new_block) else {
-                return;
-            };
-            match self.entries[idx].as_ref() {
-                // A chained-to block must count its own retired instructions,
-                // which only patchable (dynasm) blocks do on every exit.
-                Some(e) if e.block.executable_buffer().is_some() => e.block.entry as *const u8,
-                _ => return,
-            }
+        let Some(target_rx) = self
+            .find_entry_index(new_block)
+            .and_then(|idx| self.chain_target(idx))
+        else {
+            return;
         };
 
         // Patch all cached blocks that have an unlinked exit targeting new_block_pc.
@@ -471,24 +465,80 @@ impl JitCache {
                 .collect();
 
             for site_idx in sites_to_link {
-                let byte_offset = entry.block.patch_sites[site_idx].byte_offset;
-                // Only patchable blocks participate in chaining.
-                let block_mut = match Arc::get_mut(&mut entry.block) {
-                    Some(b) => b,
-                    None => continue, // block is shared — skip
-                };
-                // The entry is at offset 0 of the buffer.
-                let site_rx = (block_mut.entry as *const u8).wrapping_add(byte_offset);
-                // Out of reach: leave the exit returning to the dispatcher.
-                let Some(rel) = CodeArena::jmp_rel32(site_rx, target_rx) else {
-                    continue;
-                };
-                if let Some((buf, entry_offset)) = block_mut.take_buffer() {
-                    let patched = CodeArena::write_jmp_rel32(buf, byte_offset, rel);
-                    block_mut.restore_buffer(patched, entry_offset);
-                    block_mut.patch_sites[site_idx].linked = true;
-                }
+                Self::patch_site(entry, site_idx, target_rx);
             }
+        }
+    }
+
+    /// After inserting the block at `new_block`, patch each of its own unlinked
+    /// exits whose target is already cached: the direction `link_waiters`
+    /// does not cover. Eviction of the target still finds these jumps, because
+    /// `add_callers` indexed the new block under every exit's target PC.
+    ///
+    /// Called immediately after `link_waiters` in `compile_block_on_miss`.
+    pub fn link_exits(&mut self, new_block: impl Into<BlockKey>) {
+        let new_block = new_block.into();
+        let Some(idx) = self.find_entry_index(new_block) else {
+            return;
+        };
+        let targets: Vec<(usize, u64)> = match self.entries[idx].as_ref() {
+            Some(e) => e
+                .block
+                .patch_sites
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.linked)
+                .map(|(i, s)| (i, s.target_pc))
+                .collect(),
+            None => return,
+        };
+        for (site_idx, target_pc) in targets {
+            let target = BlockKey::tagged(target_pc, new_block.page);
+            if !new_block.may_chain_to(target) {
+                continue;
+            }
+            let Some(target_idx) = self.find_entry_index(target) else {
+                continue;
+            };
+            let Some(target_rx) = self.chain_target(target_idx) else {
+                continue;
+            };
+            if let Some(entry) = self.entries[idx].as_mut() {
+                Self::patch_site(entry, site_idx, target_rx);
+            }
+        }
+    }
+
+    /// Entry pointer of the block at `idx` if a chained jump may enter it.
+    fn chain_target(&self, idx: usize) -> Option<*const u8> {
+        match self.entries[idx].as_ref() {
+            // A chained-to block must count its own retired instructions,
+            // which only patchable (dynasm) blocks do on every exit.
+            Some(e) if e.block.executable_buffer().is_some() => Some(e.block.entry as *const u8),
+            _ => None,
+        }
+    }
+
+    /// Overwrite patch site `site_idx` of `entry` with a `jmp rel32` to
+    /// `target_rx`. Leaves the exit alone if the block is shared or the target
+    /// is out of `rel32` reach.
+    fn patch_site(entry: &mut CacheEntry, site_idx: usize, target_rx: *const u8) {
+        use crate::arena::CodeArena;
+
+        let byte_offset = entry.block.patch_sites[site_idx].byte_offset;
+        let Some(block_mut) = Arc::get_mut(&mut entry.block) else {
+            return; // block is shared — skip
+        };
+        // The entry is at offset 0 of the buffer.
+        let site_rx = (block_mut.entry as *const u8).wrapping_add(byte_offset);
+        // Out of reach: leave the exit returning to the dispatcher.
+        let Some(rel) = CodeArena::jmp_rel32(site_rx, target_rx) else {
+            return;
+        };
+        if let Some((buf, entry_offset)) = block_mut.take_buffer() {
+            let patched = CodeArena::write_jmp_rel32(buf, byte_offset, rel);
+            block_mut.restore_buffer(patched, entry_offset);
+            block_mut.patch_sites[site_idx].linked = true;
         }
     }
 
@@ -827,6 +877,78 @@ mod tests {
         let exit = unsafe { (source.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
         assert_eq!(exit, crate::block::EXIT_END_OF_BLOCK);
         regs[2]
+    }
+
+    /// Insert the target at 0x1010 first, then the source at 0x1000 whose taken
+    /// exit goes there, the order the runtime sees for a second call site of an
+    /// already compiled function, and run the runtime's post-insert linking.
+    fn cache_with_target_compiled_first(page: u64, target_page: u64) -> JitCache {
+        let source = compile_dynasm_block(0x1000, &[make_cbnz(0x1000, 0, 0x10)]).unwrap();
+        let target = compile_dynasm_block(0x1010, &[make_add_imm(0x1010, 2, 2, 1)]).unwrap();
+        let mut cache = JitCache::new();
+        cache.insert_tagged(target, JitTier::Dynasm, target_page);
+        cache.link_waiters(BlockKey::tagged(0x1010, target_page));
+        cache.insert_tagged(source, JitTier::Dynasm, page);
+        let key = BlockKey::tagged(0x1000, page);
+        cache.link_waiters(key);
+        cache.link_exits(key);
+        cache
+    }
+
+    /// Issue #104: only `link_waiters` patched sites, so a block's own exits to
+    /// targets compiled before it kept returning to the dispatcher.
+    #[test]
+    fn block_inserted_after_its_exit_target_is_linked_to_it() {
+        let cache = cache_with_target_compiled_first(BlockKey::UNTAGGED, BlockKey::UNTAGGED);
+        let source = cache.lookup(0x1000).unwrap();
+        assert!(
+            source
+                .patch_sites
+                .iter()
+                .any(|s| s.target_pc == 0x1010 && s.linked),
+            "exit to an already cached target must be chained"
+        );
+        assert_eq!(run_chained_pair(&cache), 1, "the chained target must run");
+    }
+
+    /// The neighbouring order, target compiled last, keeps working. Issue #104.
+    #[test]
+    fn block_inserted_before_its_exit_target_is_still_linked() {
+        let cache = cache_with_chained_pair(1);
+        let source = cache.lookup(0x1000).unwrap();
+        assert!(source
+            .patch_sites
+            .iter()
+            .any(|s| s.target_pc == 0x1010 && s.linked));
+        assert_eq!(run_chained_pair(&cache), 1);
+    }
+
+    /// A jump patched in at insert time must still be undone when its target
+    /// is evicted, or the caller jumps into freed code. Issue #104.
+    #[test]
+    fn evicting_a_target_unlinks_a_caller_that_was_linked_on_insert() {
+        let mut cache = cache_with_target_compiled_first(BlockKey::UNTAGGED, BlockKey::UNTAGGED);
+        assert_eq!(run_chained_pair(&cache), 1);
+
+        let _old = cache.lookup(0x1010).unwrap();
+        assert_eq!(cache.invalidate_range(0x1010, 4), 1);
+
+        let source = cache.lookup(0x1000).unwrap();
+        assert!(
+            source.patch_sites.iter().all(|s| !s.linked),
+            "site must be unlinked"
+        );
+        drop(source);
+        assert_eq!(run_chained_pair(&cache), 0, "must return to the dispatcher");
+    }
+
+    /// A chained jump skips the page check, so an exit whose cached target is
+    /// on another physical page stays unlinked. Issue #104.
+    #[test]
+    fn exit_to_a_cached_target_on_another_page_is_not_linked() {
+        let cache = cache_with_target_compiled_first(0x80, 0x90);
+        let source = cache.lookup(BlockKey::tagged(0x1000, 0x80)).unwrap();
+        assert!(source.patch_sites.iter().all(|s| !s.linked));
     }
 
     /// A Linux boot runs tens of thousands of distinct blocks. The cache held

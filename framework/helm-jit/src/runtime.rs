@@ -597,6 +597,7 @@ pub fn compile_block_on_miss<B: JitBackend + ?Sized>(
             stats.compiled_guest_insns.add(u64::from(insn_count));
             cache.insert_tagged(block, tier, key.page);
             cache.link_waiters(key);
+            cache.link_exits(key);
             CompileOnMiss::Cached { insn_count }
         }
         None => CompileOnMiss::UnsupportedStart {
