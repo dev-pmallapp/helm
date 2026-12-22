@@ -4565,3 +4565,77 @@ fn scaled_time_applies_while_no_vcpu_has_a_live_timer() {
         );
     }
 }
+
+const PPI_MAINTENANCE: u32 = 1 << 25;
+
+/// One vCPU on a GICv3 board about to run `insn` at `el`, with the virtual CPU
+/// interface on and list register 0 holding `lr0`. The next periodic timer
+/// check is thousands of instructions away.
+fn vgic_engine(insn: u32, el: u8, lr0: u64) -> HelmEngine<VirtualTiming> {
+    let mut engine = smp_engine(&[&[insn, B_BACK_ONE]]);
+    engine.timer_countdown = crate::TIMER_CHECK_MAX;
+    let arch = &mut fs_board(&mut engine).vcpus[0].arch;
+    arch.current_el = el;
+    arch.hcr_el2 = (1 << 31) | (1 << 4); // RW, IMO
+    arch.ich_hcr_el2 = 1; // En
+    arch.ich_vmcr_el2 = 0xF040_0002;
+    arch.ich_lr_el2[0] = lr0;
+    arch.ich_ap1r_el2[0] = 1 << 24;
+    arch.write_x(0, 27);
+    engine
+}
+
+fn maintenance_ppi(engine: &mut HelmEngine<VirtualTiming>) -> u32 {
+    let Some(HelmGic::V3(gic)) = &fs_board(engine).gic else {
+        panic!("the board must have a GICv3");
+    };
+    let pending = gic.lock().unwrap().redists[0].sgi_ppi_pending;
+    pending & PPI_MAINTENANCE
+}
+
+/// `MSR ICC_EOIR1_EL1, X0`.
+const MSR_EOIR1_X0: u32 = 0xD518_CC20;
+/// `MSR ICH_HCR_EL2, X1`.
+const MSR_ICH_HCR_X1: u32 = 0xD51C_CB01;
+/// Active, Group 1, priority 0xC0, INTID 27.
+const LR_ACTIVE_27: u64 = (0b10 << 62) | (1 << 60) | (0xC0 << 48) | 27;
+/// The list register asks for a maintenance interrupt when its EOI comes.
+const LR_EOI: u64 = 1 << 41;
+
+/// #87: the maintenance interrupt was raised only by the periodic timer check,
+/// up to thousands of instructions after the guest's EOI. A guest that left
+/// before it came let the hypervisor reuse a list register it had not finished
+/// with, and vm-multi's guests lost their cross-CPU interrupts.
+#[test]
+fn guest_eoi_raises_the_maintenance_interrupt_at_once() {
+    for jit in smp_modes() {
+        let mut engine = vgic_engine(MSR_EOIR1_X0, 1, LR_ACTIVE_27 | LR_EOI);
+        smp_run(&mut engine, jit, 1);
+        assert_eq!(maintenance_ppi(&mut engine), PPI_MAINTENANCE, "jit {jit}");
+    }
+}
+
+/// Neighbouring case: a list register that asks for no maintenance interrupt.
+#[test]
+fn guest_eoi_without_a_maintenance_request_raises_nothing() {
+    for jit in smp_modes() {
+        let mut engine = vgic_engine(MSR_EOIR1_X0, 1, LR_ACTIVE_27);
+        smp_run(&mut engine, jit, 1);
+        assert_eq!(maintenance_ppi(&mut engine), 0, "jit {jit}");
+    }
+}
+
+/// #87, the other direction: a hypervisor that turns the virtual CPU interface
+/// off removes the condition, so the interrupt must not be taken afterwards.
+#[test]
+fn disabling_the_virtual_interface_drops_the_maintenance_interrupt_at_once() {
+    for jit in smp_modes() {
+        let mut engine = vgic_engine(MSR_ICH_HCR_X1, 2, LR_EOI | 27);
+        let Some(HelmGic::V3(gic)) = &fs_board(&mut engine).gic else {
+            panic!("the board must have a GICv3");
+        };
+        gic.lock().unwrap().redists[0].sgi_ppi_pending = PPI_MAINTENANCE;
+        smp_run(&mut engine, jit, 1);
+        assert_eq!(maintenance_ppi(&mut engine), 0, "jit {jit}");
+    }
+}

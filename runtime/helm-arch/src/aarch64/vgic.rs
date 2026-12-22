@@ -398,6 +398,7 @@ pub fn icv_access(a: &mut Aarch64ArchState, encoded: u32, write: Option<u64>) ->
         // ICC_SRE_EL1 and Group 0 stay with the physical interface.
         _ => return IcvAccess::Physical,
     }
+    a.vgic_written |= write.is_some() || encoded == ICC_IAR1_EL1;
     IcvAccess::Virtual { value, deactivate }
 }
 
