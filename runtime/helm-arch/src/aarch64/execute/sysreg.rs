@@ -65,7 +65,7 @@ pub fn exec_sysreg(
         // ── MRS / MSR ────────────────────────────────────────────────────────
         Mrs => {
             let encoded = insn.imm as u32;
-            if should_tvm_trap(a, encoded) {
+            if should_tvm_trap(a, encoded, false) {
                 let syndrome = exception::EC_SYSREG_TRAP | sysreg_trap_iss(insn.raw);
                 exception::exception_entry(a, 2, syndrome, 0);
                 return Ok(true);
@@ -84,7 +84,7 @@ pub fn exec_sysreg(
         Msr => {
             let val = a.read_x(insn.rd);
             let encoded = insn.imm as u32;
-            if should_tvm_trap(a, encoded) {
+            if should_tvm_trap(a, encoded, true) {
                 let syndrome = exception::EC_SYSREG_TRAP | sysreg_trap_iss(insn.raw);
                 exception::exception_entry(a, 2, syndrome, 0);
                 return Ok(true);

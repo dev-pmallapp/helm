@@ -344,6 +344,7 @@ pub(super) fn sysreg_name(encoded: u32) -> String {
 
 const HCR_E2H: u64 = 1 << 34;
 const HCR_TVM: u64 = 1 << 26;
+const HCR_TRVM: u64 = 1 << 30;
 
 pub fn redirect_sysreg(a: &Aarch64ArchState, encoded: u32) -> u32 {
     if a.current_el != 2 || (a.hcr_el2 & HCR_E2H) == 0 {
@@ -367,15 +368,20 @@ pub fn redirect_sysreg(a: &Aarch64ArchState, encoded: u32) -> u32 {
     }
 }
 
-pub fn should_tvm_trap(a: &Aarch64ArchState, encoded: u32) -> bool {
+/// Whether an EL1 access to a virtual-memory control register traps to EL2:
+/// HCR_EL2.TVM traps writes (MSR), HCR_EL2.TRVM traps reads (MRS).
+pub fn should_tvm_trap(a: &Aarch64ArchState, encoded: u32, is_write: bool) -> bool {
+    let trap_bit = if is_write { HCR_TVM } else { HCR_TRVM };
     a.current_el == 1
-        && (a.hcr_el2 & HCR_TVM) != 0
+        && (a.hcr_el2 & trap_bit) != 0
         && matches!(
             encoded,
             0b11_000_0001_0000_000 // SCTLR_EL1
                 | 0b11_000_0010_0000_000 // TTBR0_EL1
                 | 0b11_000_0010_0000_001 // TTBR1_EL1
                 | 0b11_000_0010_0000_010 // TCR_EL1
+                | 0b11_000_0101_0001_000 // AFSR0_EL1
+                | 0b11_000_0101_0001_001 // AFSR1_EL1
                 | 0b11_000_0101_0010_000 // ESR_EL1
                 | 0b11_000_0110_0000_000 // FAR_EL1
                 | 0b11_000_1010_0010_000 // MAIR_EL1
