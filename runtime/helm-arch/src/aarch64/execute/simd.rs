@@ -173,6 +173,71 @@ fn lane_mask(bits: u32) -> u128 {
     (1u128 << bits) - 1
 }
 
+/// Sign-extend the low `ebits` bits of a lane value.
+fn sext_lane(v: u128, ebits: u32) -> i64 {
+    ((v as u64) << (64 - ebits)) as i64 >> (64 - ebits)
+}
+
+/// Lane-wise vector/scalar compare writing all-ones or all-zeros per lane
+/// (CMEQ/CMGT/CMGE/CMHI/CMHS, register forms). The predicate gets the two
+/// zero-extended lane values and the lane width. The scalar `D` forms arrive
+/// as `sf == false, size == 3` and are one 64-bit lane (#46).
+fn simd_cmp_lanes(
+    insn: &Instruction,
+    a: &mut Aarch64ArchState,
+    pred: impl Fn(u128, u128, u32) -> bool,
+) -> Result<(), HartException> {
+    // The vector `.1D` arrangement (size 11, Q 0) is unallocated; the scalar
+    // encoding (bits[28:24] == 0b11110) shares sf == false and is fine.
+    let scalar = (insn.raw >> 24) & 0x1F == 0b11110;
+    if !scalar && insn.size == 3 && !insn.sf {
+        return Err(HartException::IllegalInstruction {
+            pc: a.pc,
+            raw: insn.raw,
+        });
+    }
+    let vn = a.v[insn.rn as usize];
+    let vm = a.v[insn.rm as usize];
+    let ebits = 8u32 << insn.size;
+    let lanes = (if insn.sf { 128 } else { 64 }) / ebits;
+    let emask = lane_mask(ebits);
+    let mut result = 0u128;
+    for lane in 0..lanes {
+        let shift = lane * ebits;
+        if pred((vn >> shift) & emask, (vm >> shift) & emask, ebits) {
+            result |= emask << shift;
+        }
+    }
+    a.v[insn.rd as usize] = result;
+    Ok(())
+}
+
+/// UMAXV / UMINV: reduce all lanes, zero-extend the result into Vd.
+fn simd_reduce_unsigned(
+    insn: &Instruction,
+    a: &mut Aarch64ArchState,
+    max: bool,
+) -> Result<(), HartException> {
+    // size 11 and the 2S arrangement (size 10, Q=0) are unallocated.
+    if insn.size == 3 || (insn.size == 2 && !insn.sf) {
+        return Err(HartException::IllegalInstruction {
+            pc: a.pc,
+            raw: insn.raw,
+        });
+    }
+    let ebits = 8u32 << insn.size;
+    let lanes = (if insn.sf { 128 } else { 64 }) / ebits;
+    let emask = lane_mask(ebits);
+    let src = a.v[insn.rn as usize];
+    let mut acc = src & emask;
+    for lane in 1..lanes {
+        let v = (src >> (lane * ebits)) & emask;
+        acc = if max { acc.max(v) } else { acc.min(v) };
+    }
+    a.v[insn.rd as usize] = acc;
+    Ok(())
+}
+
 /// Right-shift one lane, saturating the shift amount at the lane width so an
 /// arithmetic shift still smears the sign bit and a logical one yields zero.
 #[inline]
@@ -512,36 +577,11 @@ pub fn exec_simd(
             a.v[insn.rd as usize] = result;
         }
 
-        // ── SIMD CMEQ (bytewise compare equal) ────────────────────────────
-        SimdCmeq => {
-            let vn = a.v[insn.rn as usize];
-            let vm = a.v[insn.rm as usize];
-            let bytes = if insn.sf { 16 } else { 8 }; // Q bit
-            let mut result = 0u128;
-            for i in 0..bytes {
-                let bn = ((vn >> (i * 8)) & 0xFF) as u8;
-                let bm = ((vm >> (i * 8)) & 0xFF) as u8;
-                if bn == bm {
-                    result |= 0xFFu128 << (i * 8);
-                }
-            }
-            a.v[insn.rd as usize] = result;
-        }
+        // ── SIMD CMEQ (lane-wise compare equal) ───────────────────────────
+        SimdCmeq => simd_cmp_lanes(insn, a, |n, m, _| n == m)?,
 
-        // ── SIMD UMAXV (unsigned max across vector bytes) ────────────────
-        SimdUmaxv => {
-            let vn = a.v[insn.rn as usize];
-            let bytes = if insn.sf { 16 } else { 8 }; // Q bit
-            let mut max_val = 0u8;
-            for i in 0..bytes {
-                let b = ((vn >> (i * 8)) & 0xFF) as u8;
-                if b > max_val {
-                    max_val = b;
-                }
-            }
-            // Result goes into the lowest element of Vd, rest zeroed
-            a.v[insn.rd as usize] = max_val as u128;
-        }
+        // ── SIMD UMAXV (unsigned max across lanes) ───────────────────────
+        SimdUmaxv => simd_reduce_unsigned(insn, a, true)?,
 
         // ── SIMD SMAXV (signed max across lanes) ─────────────────────────
         SimdSmaxv => {
@@ -568,77 +608,18 @@ pub fn exec_simd(
             a.v[insn.rd as usize] = (max as u64 as u128) & emask;
         }
 
-        // ── SIMD UMINV (unsigned min across vector bytes) ────────────────
-        SimdUminv => {
-            let vn = a.v[insn.rn as usize];
-            let bytes = if insn.sf { 16 } else { 8 };
-            let mut min_val = 0xFFu8;
-            for i in 0..bytes {
-                let b = ((vn >> (i * 8)) & 0xFF) as u8;
-                if b < min_val {
-                    min_val = b;
-                }
-            }
-            a.v[insn.rd as usize] = min_val as u128;
-        }
+        // ── SIMD UMINV (unsigned min across lanes) ───────────────────────
+        SimdUminv => simd_reduce_unsigned(insn, a, false)?,
 
-        // ── SIMD CMGT/CMGE/CMHI/CMHS (bytewise compare) ─────────────────
-        SimdCmgt => {
-            let vn = a.v[insn.rn as usize];
-            let vm = a.v[insn.rm as usize];
-            let bytes = if insn.sf { 16 } else { 8 };
-            let mut result = 0u128;
-            for i in 0..bytes {
-                let bn = ((vn >> (i * 8)) & 0xFF) as i8;
-                let bm = ((vm >> (i * 8)) & 0xFF) as i8;
-                if bn > bm {
-                    result |= 0xFFu128 << (i * 8);
-                }
-            }
-            a.v[insn.rd as usize] = result;
-        }
-        SimdCmge => {
-            let vn = a.v[insn.rn as usize];
-            let vm = a.v[insn.rm as usize];
-            let bytes = if insn.sf { 16 } else { 8 };
-            let mut result = 0u128;
-            for i in 0..bytes {
-                let bn = ((vn >> (i * 8)) & 0xFF) as i8;
-                let bm = ((vm >> (i * 8)) & 0xFF) as i8;
-                if bn >= bm {
-                    result |= 0xFFu128 << (i * 8);
-                }
-            }
-            a.v[insn.rd as usize] = result;
-        }
-        SimdCmhi => {
-            let vn = a.v[insn.rn as usize];
-            let vm = a.v[insn.rm as usize];
-            let bytes = if insn.sf { 16 } else { 8 };
-            let mut result = 0u128;
-            for i in 0..bytes {
-                let bn = ((vn >> (i * 8)) & 0xFF) as u8;
-                let bm = ((vm >> (i * 8)) & 0xFF) as u8;
-                if bn > bm {
-                    result |= 0xFFu128 << (i * 8);
-                }
-            }
-            a.v[insn.rd as usize] = result;
-        }
-        SimdCmhs => {
-            let vn = a.v[insn.rn as usize];
-            let vm = a.v[insn.rm as usize];
-            let bytes = if insn.sf { 16 } else { 8 };
-            let mut result = 0u128;
-            for i in 0..bytes {
-                let bn = ((vn >> (i * 8)) & 0xFF) as u8;
-                let bm = ((vm >> (i * 8)) & 0xFF) as u8;
-                if bn >= bm {
-                    result |= 0xFFu128 << (i * 8);
-                }
-            }
-            a.v[insn.rd as usize] = result;
-        }
+        // ── SIMD CMGT/CMGE/CMHI/CMHS (lane-wise compare) ────────────────
+        SimdCmgt => simd_cmp_lanes(insn, a, |n, m, ebits| {
+            sext_lane(n, ebits) > sext_lane(m, ebits)
+        })?,
+        SimdCmge => simd_cmp_lanes(insn, a, |n, m, ebits| {
+            sext_lane(n, ebits) >= sext_lane(m, ebits)
+        })?,
+        SimdCmhi => simd_cmp_lanes(insn, a, |n, m, _| n > m)?,
+        SimdCmhs => simd_cmp_lanes(insn, a, |n, m, _| n >= m)?,
 
         // ── SIMD AND/ORR/EOR/BIC (bitwise) ──────────────────────────────
         SimdAnd => {
