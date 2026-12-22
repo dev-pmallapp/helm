@@ -442,6 +442,26 @@ mod tests {
         insn
     }
 
+    /// Issue #105: each block was finalized into its own mmap (dynasmrt ExecutableBuffer), so every
+    /// block occupied at least one page and cost an mmap+mprotect, and every
+    /// chain patch an mprotect pair. Packed blocks in one arena share pages.
+    #[test]
+    fn small_blocks_compiled_back_to_back_share_a_page() {
+        let mut backend = DynasmBackend::new();
+        let a = backend
+            .compile_block(0x1000, &[make_nop(0x1000)])
+            .expect("first block");
+        let b = backend
+            .compile_block(0x2000, &[make_nop(0x2000)])
+            .expect("second block");
+        let (pa, pb) = (a.entry as usize, b.entry as usize);
+        assert_eq!(
+            pa & !0xfff,
+            pb & !0xfff,
+            "blocks do not share a page: {pa:#x} vs {pb:#x}"
+        );
+    }
+
     #[test]
     fn compile_single_nop() {
         let insns = [make_nop(0x1000)];
