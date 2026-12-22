@@ -2,6 +2,7 @@
 
 #![allow(missing_docs)]
 
+use crate::arena::CodeArena;
 use crate::block::CompiledBlock;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -120,6 +121,8 @@ pub struct CacheLookup {
 /// blocks that exceed `PROMOTE_THRESHOLD` executions can be recompiled with
 /// dynasm for better code quality.
 pub struct JitCache {
+    /// Arena the blocks live in; created on first use unless given.
+    arena: Option<Arc<CodeArena>>,
     entries: Vec<Option<CacheEntry>>,
     /// Number of blocks currently cached.
     count: usize,
@@ -152,11 +155,30 @@ fn remove_index(index: &mut HashMap<u64, Vec<usize>>, key: u64, idx: usize) {
 }
 
 impl JitCache {
+    /// An empty cache whose blocks are compiled into `arena`.
+    pub fn with_arena(arena: Arc<CodeArena>) -> Self {
+        let mut cache = Self::new();
+        cache.arena = Some(arena);
+        cache
+    }
+
+    /// The arena the cache's blocks live in. Without one given at
+    /// construction a default-capacity arena is created on first use.
+    ///
+    /// # Panics
+    /// Panics if that default arena cannot be mapped.
+    pub fn arena(&mut self) -> &Arc<CodeArena> {
+        self.arena.get_or_insert_with(|| {
+            CodeArena::with_default_capacity().expect("CodeArena: mmap failed")
+        })
+    }
+
     /// Create an empty JIT cache.
     pub fn new() -> Self {
         let mut entries = Vec::with_capacity(CACHE_SIZE);
         entries.resize_with(CACHE_SIZE, || None);
         Self {
+            arena: None,
             entries,
             count: 0,
             promotions: 0,

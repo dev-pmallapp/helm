@@ -5,10 +5,13 @@
 
 use helm_arch::aarch64::insn::{Instruction, Opcode};
 
+use std::sync::Arc;
+
 use super::compiler;
 use super::data;
 use super::data::StencilLookup;
 use super::fields;
+use crate::arena::{CodeArena, DEFAULT_ARENA_CAPACITY};
 use crate::backend::JitBackend;
 use crate::block::CompiledBlock;
 
@@ -26,6 +29,8 @@ pub enum StencilIsa {
 /// per-instruction optimization.
 pub struct StencilBackend {
     isa: StencilIsa,
+    /// Arena that receives every compiled block.
+    arena: Arc<CodeArena>,
     /// Runtime-selected memory read helper (0 = use default SE helper).
     mem_read_fn: u64,
     /// Runtime-selected memory write helper (0 = use default SE helper).
@@ -37,10 +42,18 @@ pub struct StencilBackend {
 }
 
 impl StencilBackend {
-    /// Create a new stencil backend for the given ISA.
+    /// Create a new stencil backend for the given ISA, with a private
+    /// default-capacity arena. Runtimes that share one arena use
+    /// [`StencilBackend::with_arena`].
     pub fn new(isa: StencilIsa) -> Self {
+        Self::with_arena(isa, private_arena())
+    }
+
+    /// Create a stencil backend for `isa` that compiles into `arena`.
+    pub fn with_arena(isa: StencilIsa, arena: Arc<CodeArena>) -> Self {
         Self {
             isa,
+            arena,
             mem_read_fn: 0,
             mem_write_fn: 0,
             fs_mode: false,
@@ -57,6 +70,15 @@ impl StencilBackend {
     pub fn new_riscv64() -> Self {
         Self::new(StencilIsa::Riscv64)
     }
+
+    /// Create an AArch64 stencil backend that compiles into `arena`.
+    pub fn with_arena_aarch64(arena: Arc<CodeArena>) -> Self {
+        Self::with_arena(StencilIsa::Aarch64, arena)
+    }
+}
+
+fn private_arena() -> Arc<CodeArena> {
+    CodeArena::new(DEFAULT_ARENA_CAPACITY).expect("CodeArena: mmap failed")
 }
 
 /// Check if a 64-bit value fits in a signed 32-bit relocation.
@@ -156,7 +178,7 @@ impl JitBackend for StencilBackend {
             return None;
         }
 
-        compiler::compile_block(pc, &entries)
+        compiler::compile_block_in(&self.arena, pc, &entries)
     }
 
     fn name(&self) -> &str {
@@ -185,11 +207,18 @@ use helm_arch::riscv::insn::Instruction as RvInstruction;
 ///
 /// Separate from `StencilBackend` because the `Instruction` type differs
 /// (AArch64 vs RISC-V), and the stencil lookup uses string-keyed dispatch.
-pub struct StencilBackendRv64;
+pub struct StencilBackendRv64 {
+    arena: Arc<CodeArena>,
+}
 
 impl StencilBackendRv64 {
     pub fn new() -> Self {
-        Self
+        Self::with_arena(private_arena())
+    }
+
+    /// Create a backend that compiles into `arena`.
+    pub fn with_arena(arena: Arc<CodeArena>) -> Self {
+        Self { arena }
     }
 
     /// Compile a block of decoded RISC-V64 instructions into native x86-64 code.
@@ -238,7 +267,7 @@ impl StencilBackendRv64 {
             return None;
         }
 
-        compiler::compile_block(pc, &entries)
+        compiler::compile_block_in(&self.arena, pc, &entries)
     }
 
     pub fn name(&self) -> &str {

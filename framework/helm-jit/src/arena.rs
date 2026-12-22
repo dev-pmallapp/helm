@@ -37,6 +37,10 @@ const X86_RET_OPCODE: u8 = 0xC3;
 /// Default arena capacity in bytes (64 MiB).
 pub const DEFAULT_ARENA_CAPACITY: usize = 64 * 1024 * 1024;
 
+/// Free space below which the runtime flushes a full arena before compiling:
+/// well above the largest block, so a compile never half-fits.
+pub const ARENA_FLUSH_MARGIN: usize = 1024 * 1024;
+
 /// Alignment of every allocation.
 const ALLOC_ALIGN: usize = 16;
 
@@ -168,6 +172,17 @@ impl CodeArena {
     pub fn remaining(&self) -> usize {
         self.capacity
             .saturating_sub(Self::align(self.cursor.load(Ordering::Relaxed)))
+    }
+
+    /// Free space under which the runtime flushes before compiling:
+    /// [`ARENA_FLUSH_MARGIN`], clamped to a quarter of a small arena.
+    pub fn flush_margin(&self) -> usize {
+        ARENA_FLUSH_MARGIN.min(self.capacity / 4)
+    }
+
+    /// Whether the arena is too full to compile another block safely.
+    pub fn needs_flush(&self) -> bool {
+        self.remaining() < self.flush_margin()
     }
 
     /// Total size of the mapping.

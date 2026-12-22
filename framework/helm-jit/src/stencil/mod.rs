@@ -8,7 +8,7 @@
 //! # Architecture
 //!
 //! - **`types`**: Core type definitions (`HoleKind`, `Stencil`, `DecodedFields`, etc.)
-//! - **`compiler`**: Block compilation (`compile_block`, `MmapBuffer`, `resolve_hole`)
+//! - **`compiler`**: Block compilation (`compile_block`, `compile_block_in`, `resolve_hole`)
 //! - **`data`**: Per-ISA stencil byte arrays and relocation tables (build-time generated)
 //! - **`fields`**: Per-ISA instruction → `DecodedFields` extraction
 //! - **`regs_rv64`**: Flat register array layout for RISC-V64
@@ -22,7 +22,7 @@ pub mod types;
 mod backend;
 pub use backend::{StencilBackend, StencilBackendRv64};
 
-pub use compiler::{compile_block, resolve_hole, MmapBuffer};
+pub use compiler::{compile_block, compile_block_in, resolve_hole};
 pub use types::{DecodedFields, HelperFn, HoleKind, RegField, RelocKind, Stencil, StencilReloc};
 
 #[cfg(test)]

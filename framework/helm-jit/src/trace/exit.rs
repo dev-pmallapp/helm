@@ -110,13 +110,30 @@ impl TraceCache {
     }
 
     /// Look up a trace by its `start_pc`.
+    ///
+    /// A trace compiled before its arena was reset is gone: its code has been
+    /// overwritten, so it is never returned (see [`Self::is_live`]).
     pub fn lookup(&self, start_pc: u64) -> Option<&CompiledTrace> {
-        self.traces.iter().find(|t| t.start_pc == start_pc)
+        self.traces
+            .iter()
+            .find(|t| t.start_pc == start_pc && Self::is_live(t))
+    }
+
+    /// Whether `trace`'s code still exists. The runtime resets the shared
+    /// arena when it fills without a handle on this cache; the generation
+    /// check makes every older trace dead at that moment.
+    fn is_live(trace: &CompiledTrace) -> bool {
+        match (trace.block.arena(), trace.block.generation()) {
+            (Some(arena), Some(generation)) => arena.generation() == generation,
+            _ => true,
+        }
     }
 
     /// Look up a trace by `start_pc`, mutably (for guard miss tracking).
     pub fn lookup_mut(&mut self, start_pc: u64) -> Option<&mut CompiledTrace> {
-        self.traces.iter_mut().find(|t| t.start_pc == start_pc)
+        self.traces
+            .iter_mut()
+            .find(|t| t.start_pc == start_pc && Self::is_live(t))
     }
 
     /// Insert a compiled trace. If at capacity, evict the trace with the
@@ -124,8 +141,10 @@ impl TraceCache {
     pub fn insert(&mut self, trace: CompiledTrace) {
         use super::MAX_LIVE_TRACES;
 
-        // Remove any existing trace for the same start_pc.
-        self.traces.retain(|t| t.start_pc != trace.start_pc);
+        // Remove any existing trace for the same start_pc, and any that an
+        // arena reset has killed.
+        self.traces
+            .retain(|t| t.start_pc != trace.start_pc && Self::is_live(t));
 
         if self.traces.len() >= MAX_LIVE_TRACES {
             // Evict the trace with the most total guard misses.

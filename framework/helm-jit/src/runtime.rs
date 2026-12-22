@@ -9,9 +9,12 @@
 //! in this module takes it by shared reference (`stats: &JitPerfStats`).
 //! Hosts expose it via the [`JitRuntimeHost::jit_stats`] accessor.
 
+use std::sync::Arc;
+
 use helm_arch::Aarch64Insn;
 use helm_stats::JitPerfStats;
 
+use crate::arena::CodeArena;
 use crate::backend::JitBackend;
 use crate::block::CompiledBlock;
 use crate::cache::{BlockKey, CacheLookup, JitCache, JitTier, RejectedStart, PROMOTE_THRESHOLD};
@@ -75,6 +78,31 @@ pub enum Aarch64JitBackendMode {
     Tiered,
 }
 
+/// Map the one code arena an engine's JIT shares across every tier.
+///
+/// `None` (logged) if the mapping fails, which leaves the JIT unavailable.
+fn new_runtime_arena() -> Option<Arc<CodeArena>> {
+    match CodeArena::with_default_capacity() {
+        Ok(arena) => Some(arena),
+        Err(err) => {
+            log::error!("helm-jit: cannot map the code arena, JIT disabled: {err}");
+            None
+        }
+    }
+}
+
+/// Drop every compiled block and trace and reuse the arena from the start.
+///
+/// The code arena is full (QEMU's policy: flush everything rather than
+/// evict). Traces in the shared arena die with the generation bump; see
+/// `TraceCache::lookup`.
+fn flush_full_arena(cache: &mut JitCache, stats: &JitPerfStats) {
+    let arena = Arc::clone(cache.arena());
+    cache.flush();
+    arena.reset();
+    stats.arena_flushes.inc();
+}
+
 /// Ensure the shared runtime state required for AArch64 JIT execution exists.
 pub fn ensure_aarch64_jit_runtime_state(
     cache: &mut Option<JitCache>,
@@ -84,11 +112,20 @@ pub fn ensure_aarch64_jit_runtime_state(
     trace_recorder: &mut Option<TraceRecorder>,
     policy: Aarch64JitBackendPolicy,
 ) -> Aarch64JitBackendMode {
+    // One arena for every tier, so a chain between any two blocks is always
+    // within `jmp rel32` reach, and one flush frees everything.
     if cache.is_none() {
-        *cache = Some(JitCache::new());
+        let Some(arena) = new_runtime_arena() else {
+            return Aarch64JitBackendMode::Unavailable;
+        };
+        *cache = Some(JitCache::with_arena(arena));
     }
+    let arena = match cache.as_mut() {
+        Some(cache) => Arc::clone(cache.arena()),
+        None => return Aarch64JitBackendMode::Unavailable,
+    };
     if trace_cache.is_none() {
-        *trace_cache = Some(TraceCache::new());
+        *trace_cache = Some(TraceCache::with_arena(Arc::clone(&arena)));
     }
     if trace_recorder.is_none() {
         *trace_recorder = Some(TraceRecorder::default());
@@ -99,7 +136,9 @@ pub fn ensure_aarch64_jit_runtime_state(
             #[cfg(feature = "backend-dynasm")]
             {
                 if backend.is_none() {
-                    *backend = Some(Box::new(crate::dynasm::DynasmBackend::new()));
+                    *backend = Some(Box::new(crate::dynasm::DynasmBackend::with_arena(
+                        Arc::clone(&arena),
+                    )));
                 }
                 Aarch64JitBackendMode::DynasmOnly
             }
@@ -112,7 +151,9 @@ pub fn ensure_aarch64_jit_runtime_state(
             #[cfg(feature = "backend-stencil")]
             {
                 if backend.is_none() {
-                    *backend = Some(Box::new(crate::stencil::StencilBackend::new_aarch64()));
+                    *backend = Some(Box::new(
+                        crate::stencil::StencilBackend::with_arena_aarch64(Arc::clone(&arena)),
+                    ));
                 }
                 Aarch64JitBackendMode::StencilOnly
             }
@@ -125,10 +166,14 @@ pub fn ensure_aarch64_jit_runtime_state(
             #[cfg(all(feature = "backend-stencil", feature = "backend-dynasm"))]
             {
                 if backend.is_none() {
-                    *backend = Some(Box::new(crate::stencil::StencilBackend::new_aarch64()));
+                    *backend = Some(Box::new(
+                        crate::stencil::StencilBackend::with_arena_aarch64(Arc::clone(&arena)),
+                    ));
                 }
                 if _hot_backend.is_none() {
-                    *_hot_backend = Some(Box::new(crate::dynasm::DynasmBackend::new()));
+                    *_hot_backend = Some(Box::new(crate::dynasm::DynasmBackend::with_arena(
+                        Arc::clone(&arena),
+                    )));
                 }
                 Aarch64JitBackendMode::Tiered
             }
@@ -147,10 +192,19 @@ pub fn ensure_rv64_jit_runtime_state(
     backend: &mut Option<Box<crate::stencil::StencilBackendRv64>>,
 ) -> bool {
     if cache.is_none() {
-        *cache = Some(JitCache::new());
+        let Some(arena) = new_runtime_arena() else {
+            return false;
+        };
+        *cache = Some(JitCache::with_arena(arena));
     }
     if backend.is_none() {
-        *backend = Some(Box::new(crate::stencil::StencilBackendRv64::new()));
+        let Some(cache) = cache.as_mut() else {
+            return false;
+        };
+        let arena = Arc::clone(cache.arena());
+        *backend = Some(Box::new(crate::stencil::StencilBackendRv64::with_arena(
+            arena,
+        )));
     }
     true
 }
@@ -564,11 +618,17 @@ pub fn record_aarch64_trace_candidate(
         return TraceRecordResult::Pending;
     };
 
-    let arena = match cache.as_deref_mut() {
-        Some(cache) => std::sync::Arc::clone(cache.arena()),
-        // No cache to keep the trace: compile into a scratch arena.
-        None => crate::dynasm::private_arena(1024 * 1024),
+    // Without a cache nothing would keep the trace, and compiling it needs an
+    // arena; skip rather than map one per compile.
+    let Some(trace_cache) = cache.as_deref_mut() else {
+        return TraceRecordResult::CompileMiss;
     };
+    let arena = Arc::clone(trace_cache.arena());
+    // A nearly full arena is flushed by the next block-cache miss, which owns
+    // the block cache; traces are optional, so just do not compile one now.
+    if arena.needs_flush() {
+        return TraceRecordResult::CompileMiss;
+    }
     let Some(trace) = crate::trace::compiler::compile_trace(&arena, &trace_insns, trace_start)
     else {
         return TraceRecordResult::CompileMiss;
@@ -596,7 +656,19 @@ pub fn compile_block_on_miss<B: JitBackend + ?Sized>(
     insns: &[Aarch64Insn],
 ) -> CompileOnMiss {
     let key = key.into();
-    match backend.compile_block(key.pc, insns) {
+    // Flush before compiling, not after failing: a half-full arena would
+    // otherwise surface as a reject and keep the block interpreted for good.
+    if cache.arena().needs_flush() {
+        flush_full_arena(cache, stats);
+    }
+    let mut compiled = backend.compile_block(key.pc, insns);
+    if compiled.is_none() && cache.arena().needs_flush() {
+        // The arena filled under this compile (another tier shares it): that
+        // is not a verdict on the block. Flush and try once more.
+        flush_full_arena(cache, stats);
+        compiled = backend.compile_block(key.pc, insns);
+    }
+    match compiled {
         Some(block) => {
             let insn_count = block.insn_count;
             stats.blocks_compiled.inc();
@@ -627,6 +699,13 @@ pub unsafe fn execute_compiled_block(
     budget_remaining: &mut u64,
 ) -> u64 {
     stats.blocks_executed.inc();
+    debug_assert!(
+        match (block.arena(), block.generation()) {
+            (Some(arena), Some(generation)) => arena.generation() == generation,
+            _ => true,
+        },
+        "block compiled before an arena flush is about to run"
+    );
     // Clear per-exit retired slot so stale values from earlier blocks
     // don't affect retirement when the current block doesn't set it.
     if let Some(slot) = flat_regs.get_mut(crate::regs::REG_JIT_RETIRED) {
@@ -688,6 +767,12 @@ pub unsafe fn maybe_promote_and_execute<B: JitBackend + ?Sized>(
     let Some(hot_backend) = hot_backend else {
         return PromotionResolution::NotPromoted;
     };
+
+    // The block being promoted is held by the caller, so the arena cannot be
+    // reset here; the next block-cache miss flushes it.
+    if cache.arena().needs_flush() {
+        return PromotionResolution::NotPromoted;
+    }
 
     let Some(promoted) = hot_backend.compile_block(pc, decoded_insns) else {
         return PromotionResolution::NotPromoted;
@@ -2187,5 +2272,113 @@ mod tests {
         assert_eq!(retired, 5);
         assert_eq!(budget_remaining, 15);
         assert_eq!(cache.promotions(), 1);
+    }
+
+    /// Compile `count` distinct one-instruction blocks through the runtime
+    /// miss path into a 64 KiB arena shared by `cache` and a dynasm backend.
+    #[cfg(feature = "backend-dynasm")]
+    fn fill_small_arena(
+        count: u64,
+    ) -> (JitCache, Arc<CodeArena>, JitPerfStats, Vec<CompileOnMiss>) {
+        let arena = CodeArena::new(64 * 1024).expect("map arena");
+        let mut cache = JitCache::with_arena(Arc::clone(&arena));
+        let mut backend = crate::dynasm::DynasmBackend::with_arena(Arc::clone(&arena));
+        let stats = JitPerfStats::default();
+        let mut results = Vec::new();
+        for i in 0..count {
+            let pc = 0x1000 + i * 4;
+            results.push(compile_block_on_miss(
+                &mut cache,
+                &stats,
+                &mut backend,
+                JitTier::Dynasm,
+                pc,
+                &[make_add(pc)],
+            ));
+        }
+        (cache, arena, stats, results)
+    }
+
+    /// Issue #105: once blocks were packed into one bounded arena, a full
+    /// arena made `compile_block` return `None`, which the miss path records
+    /// as a reject -- so past the first few thousand blocks the guest would
+    /// have been interpreted for good. A full arena must flush, not reject.
+    #[cfg(feature = "backend-dynasm")]
+    #[test]
+    fn a_full_arena_flushes_and_compiles_instead_of_rejecting() {
+        let (cache, arena, stats, results) = fill_small_arena(3000);
+        assert!(
+            results
+                .iter()
+                .all(|r| matches!(r, CompileOnMiss::Cached { .. })),
+            "a miss was refused instead of flushing the arena"
+        );
+        assert!(arena.generation() > 0, "the arena never filled up");
+        assert_eq!(stats.arena_flushes.get(), arena.generation());
+        assert_eq!(stats.blocks_compiled.get(), 3000);
+        assert!(
+            cache.rejected(BlockKey::from(0x1000 + 2999 * 4)).is_none(),
+            "a reject was recorded"
+        );
+    }
+
+    /// Issue #105: a flush resets the arena, so every earlier block's code is
+    /// about to be overwritten. A block left in the cache would run whatever
+    /// was compiled over it. The flush must drop them all.
+    #[cfg(feature = "backend-dynasm")]
+    #[test]
+    fn blocks_from_before_an_arena_flush_are_gone_from_the_cache() {
+        let (cache, arena, _stats, _) = fill_small_arena(1);
+        assert!(cache.lookup(0x1000).is_some(), "the first block is cached");
+        drop((cache, arena));
+
+        let (cache, arena, _stats, _) = fill_small_arena(3000);
+        assert!(arena.generation() > 0);
+        let early = (0..16u64).filter(|i| cache.lookup(0x1000 + i * 4).is_some());
+        assert_eq!(
+            early.count(),
+            0,
+            "blocks from an earlier generation survive"
+        );
+        let newest = cache.lookup(0x1000 + 2999 * 4).expect("newest block");
+        assert_eq!(newest.generation(), Some(arena.generation()));
+    }
+
+    /// Issue #105: with one arena per tier a chain between a baseline block
+    /// and a hot-tier block could exceed `jmp rel32` reach (and a flush could
+    /// not free both). Every tier must compile into the cache's arena.
+    #[cfg(all(feature = "backend-stencil", feature = "backend-dynasm"))]
+    #[test]
+    fn baseline_and_hot_tier_share_one_arena() {
+        let mut cache = None;
+        let mut backend: Option<Box<dyn JitBackend>> = None;
+        let mut hot_backend: Option<Box<dyn JitBackend>> = None;
+        let mut trace_cache = None;
+        let mut trace_recorder = None;
+        let mode = ensure_aarch64_jit_runtime_state(
+            &mut cache,
+            &mut backend,
+            &mut hot_backend,
+            &mut trace_cache,
+            &mut trace_recorder,
+            Aarch64JitBackendPolicy::Tiered,
+        );
+        assert_eq!(mode, Aarch64JitBackendMode::Tiered);
+
+        let insns = [make_add(0x1000)];
+        let baseline = backend
+            .as_mut()
+            .and_then(|b| b.compile_block(0x1000, &insns))
+            .expect("baseline block");
+        let hot = hot_backend
+            .as_mut()
+            .and_then(|b| b.compile_block(0x1000, &insns))
+            .expect("hot-tier block");
+
+        let arena = cache.as_mut().expect("cache").arena().clone();
+        assert!(arena.contains(baseline.entry as *const u8));
+        assert!(arena.contains(hot.entry as *const u8));
+        let trace_arena = trace_cache.as_mut().expect("trace cache").arena().clone();
+        assert!(Arc::ptr_eq(&arena, &trace_arena));
     }
 }

@@ -804,6 +804,7 @@ impl HelmSystem {
         let _ = d.set_item("jit_trace_cache_misses", jit_stats.trace_cache_misses.get());
         let _ = d.set_item("jit_trace_guard_exits", jit_stats.trace_guard_exits.get());
         let _ = d.set_item("jit_trace_retired", jit_stats.trace_retired.get());
+        let _ = d.set_item("jit_arena_flushes", jit_stats.arena_flushes.get());
         let _ = d.set_item("jit_fallback_count", jit_stats.fallback_count.get());
         let _ = d.set_item("jit_fallback_insns", jit_stats.fallback_insns.get());
         let _ = d.set_item(
