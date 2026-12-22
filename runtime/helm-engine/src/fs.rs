@@ -1848,7 +1848,16 @@ pub fn step_aarch64_fs<T: TimingModel>(
             fs.tlb.flush_ipa(vmid, ipa_page);
         } else {
             fs.tlb.flush();
-            fs.page_table_tracker.clear();
+            // A TLBI of everything says the guest changed its tables in ways
+            // it may not have stored through the tracker: start over. The
+            // other source of a full flush is an MSR to a translation register
+            // (SCTLR/TCR/TTBR/VTTBR), which a hypervisor does on every switch;
+            // that only selects another regime, which the tracker keys its
+            // kept regimes by, so they stay (#112). Only a TLBI sets
+            // `tlb_flush_broadcast`, and the engine clears it after the step.
+            if a64.tlb_flush_broadcast {
+                fs.page_table_tracker.clear();
+            }
         }
         a64.tlb_flush_pending = false;
     }
