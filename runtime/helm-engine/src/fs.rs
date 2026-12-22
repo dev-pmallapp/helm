@@ -883,12 +883,27 @@ impl JitFsMem {
     }
 }
 
+#[cfg(all(test, feature = "jit"))]
+thread_local! {
+    /// How many times compiled code called into [`jit_fs_mem_read`] or
+    /// [`jit_fs_mem_write`] on this thread. Lets a test tell an access that the
+    /// inline TLB served from one that went through the host.
+    pub(crate) static FS_JIT_HELPER_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, feature = "jit"))]
+fn count_fs_jit_helper_call() {
+    FS_JIT_HELPER_CALLS.with(|calls| calls.set(calls.get() + 1));
+}
+
 /// Load `size` bytes at guest address `addr`; returns 0 and stores the value
 /// in `*out`, or 1 on a fault. The engine then re-runs the instruction in the
 /// interpreter, which raises the fault.
 #[cfg(feature = "jit")]
 #[allow(unsafe_code)]
 pub(crate) extern "C" fn jit_fs_mem_read(ctx: *mut u8, addr: u64, size: u32, out: *mut u64) -> u64 {
+    #[cfg(test)]
+    count_fs_jit_helper_call();
     // SAFETY: `ctx` is the `JitFsMem` the engine passed as `mem_ptr`; `out` is
     // the block's own result slot.
     unsafe {
@@ -909,6 +924,8 @@ pub(crate) extern "C" fn jit_fs_mem_read(ctx: *mut u8, addr: u64, size: u32, out
 #[cfg(feature = "jit")]
 #[allow(unsafe_code)]
 pub(crate) extern "C" fn jit_fs_mem_write(ctx: *mut u8, addr: u64, value: u64, size: u32) -> u64 {
+    #[cfg(test)]
+    count_fs_jit_helper_call();
     // SAFETY: see `jit_fs_mem_read`.
     unsafe {
         let ctx = &*(ctx as *const JitFsMem);

@@ -4639,3 +4639,49 @@ fn disabling_the_virtual_interface_drops_the_maintenance_interrupt_at_once() {
         assert_eq!(maintenance_ppi(&mut engine), 0, "jit {jit}");
     }
 }
+
+/// A loop of `LDR`/`STR` on one RAM page, `X0` iterations of it, `X1` the page.
+#[cfg(feature = "jit-dynasm")]
+const FS_ONE_PAGE_LOOP: [u32; 5] = [
+    0xF940_0022, // LDR X2, [X1]
+    0xF900_0422, // STR X2, [X1, #8]
+    0xF100_0400, // SUBS X0, X0, #1
+    0x54FF_FFA1, // B.NE .-12
+    B_BACK_ONE,
+];
+
+/// Issue #33: every compiled guest load and store in full-system mode called
+/// the host helper for a full VA->PA translation, because the inline TLB slot
+/// was left at zero ("inline disabled") and the dynasm hit path therefore
+/// always branched to the helper. A loop on one RAM page paid that call 2,000
+/// times, which is why FS JIT ran at 5x the interpreter instead of the 10x SE
+/// reaches. Once the page is known to be plain RAM the access must not leave
+/// compiled code.
+#[cfg(feature = "jit-dynasm")]
+#[test]
+fn fs_jit_repeated_accesses_to_one_ram_page_skip_the_memory_helper() {
+    const PAGE: u64 = 0x4000_8000;
+    const ITERATIONS: u64 = 1_000;
+    let mut engine = smp_engine(&[&FS_ONE_PAGE_LOOP]);
+    {
+        let arch = &mut fs_board(&mut engine).vcpus[0].arch;
+        arch.write_x(0, ITERATIONS);
+        arch.write_x(1, PAGE);
+    }
+    engine.set_jit(true);
+    crate::fs::FS_JIT_HELPER_CALLS.with(|calls| calls.set(0));
+
+    assert_eq!(engine.run_jit(5 * ITERATIONS), crate::StopReason::Quantum);
+
+    assert_eq!(
+        fs_board(&mut engine).vcpus[0].arch.read_x(0),
+        0,
+        "loop done"
+    );
+    let helper_calls = crate::fs::FS_JIT_HELPER_CALLS.with(|calls| calls.get());
+    assert!(
+        helper_calls <= 4,
+        "{helper_calls} of {} accesses to one RAM page went through the host helper",
+        2 * ITERATIONS
+    );
+}
