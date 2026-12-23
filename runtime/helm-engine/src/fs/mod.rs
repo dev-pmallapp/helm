@@ -44,6 +44,10 @@ use translating_mem::*;
 pub struct FsState {
     /// Whether an external IRQ is pending (set by GIC irq_line AtomicBool).
     pub irq_pending: bool,
+    /// The VIRQ output of this core's GICv2 virtual CPU interface, when the
+    /// board has one. Sampled into `Aarch64ArchState::gic_virq` before each
+    /// step, like `irq_pending` (#128).
+    pub gic_virq_line: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// CPU executed WFI and is waiting for an interrupt before resuming.
     /// Cleared when `irq_pending` becomes true or a timer fires.
     pub wfi_idle: bool,
@@ -87,6 +91,7 @@ impl FsState {
     pub fn new() -> Self {
         Self {
             irq_pending: false,
+            gic_virq_line: None,
             wfi_idle: false,
             tick: 0,
             tick_scale: 1,

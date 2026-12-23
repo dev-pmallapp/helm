@@ -5,9 +5,11 @@
 
 pub mod cpu_interface;
 pub mod distributor;
+pub mod virt;
 
 pub use cpu_interface::Gicv2CpuInterface;
 pub use distributor::Gicv2Distributor;
+pub use virt::{GicHypState, Gicv2HypInterface, Gicv2VirtCpuInterface};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -83,6 +85,10 @@ pub struct GicCpuState {
     pub sgi_pending_src: [u8; 16],
     /// Active interrupts in acknowledge order so nested preemption can restore RPR.
     pub active_stack: Vec<(u32, u8)>,
+    /// The virtual interface (GICH/GICV) of this CPU.
+    pub hyp: GicHypState,
+    /// The virtual interface's VIRQ output to this CPU.
+    pub virq_line: Arc<AtomicBool>,
 }
 
 impl GicCpuState {
@@ -102,6 +108,8 @@ impl GicCpuState {
             private_config: [0u32; 2],
             sgi_pending_src: [0u8; 16],
             active_stack: Vec::new(),
+            hyp: GicHypState::default(),
+            virq_line: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -173,6 +181,11 @@ impl GicSharedState {
             }
         }
         best
+    }
+
+    /// The VIRQ output of CPU `cpu_idx`'s virtual interface.
+    pub fn virq_line(&self, cpu_idx: usize) -> Option<Arc<AtomicBool>> {
+        self.cpus.get(cpu_idx).map(|cpu| Arc::clone(&cpu.virq_line))
     }
 
     pub fn private_pending_for_cpu(&self, cpu_idx: usize) -> u32 {

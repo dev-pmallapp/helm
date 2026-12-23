@@ -505,6 +505,65 @@ mod tests {
         ));
     }
 
+    // #128: the GICv2 node listed only GICD and GICC, so a hypervisor taking
+    // its virtual interface from the device tree (KVM, uvmm's guest setup)
+    // found none, and no maintenance interrupt either.
+    #[test]
+    fn gicv2_dtb_lists_the_virtual_interface_and_its_maintenance_interrupt() {
+        use helm_platform::aarch64::virt::{
+            GICH_BASE, GICH_REGION_SIZE, GICV_BASE, GICV_REGION_SIZE,
+        };
+        let dtb = build_baseline_arm_virt_dtb(
+            512,
+            2,
+            ArmVirtGicVersion::V2,
+            "console=ttyAMA0",
+            None,
+            true,
+            false,
+            false,
+        );
+        assert!(contains_subslice(
+            &dtb,
+            &be_cells(&[
+                0,
+                GICD_BASE as u32,
+                0,
+                GICD_REGION_SIZE as u32,
+                0,
+                GICC_BASE as u32,
+                0,
+                GICC_REGION_SIZE as u32,
+                0,
+                GICH_BASE as u32,
+                0,
+                GICH_REGION_SIZE as u32,
+                0,
+                GICV_BASE as u32,
+                0,
+                GICV_REGION_SIZE as u32,
+            ]),
+        ));
+        // PPI 9 (INTID 25), level high, to both CPUs.
+        assert!(contains_subslice(&dtb, &be_cells(&[1, 9, 0x304])));
+    }
+
+    #[test]
+    fn gicv3_dtb_has_no_gicv2_virtual_interface() {
+        use helm_platform::aarch64::virt::GICH_BASE;
+        let dtb = build_baseline_arm_virt_dtb(
+            512,
+            2,
+            ArmVirtGicVersion::V3,
+            "console=ttyAMA0",
+            None,
+            true,
+            false,
+            false,
+        );
+        assert!(!contains_subslice(&dtb, &be_cells(&[0, GICH_BASE as u32])));
+    }
+
     #[test]
     fn baseline_dtb_uses_gicv3_specific_reg_layout() {
         let dtb = build_baseline_arm_virt_dtb(

@@ -1498,6 +1498,7 @@ mod tests {
     use helm_devices::NullCharBackend;
     use helm_hw_firmware::fw_cfg::{FW_CFG_NB_CPUS, FW_CFG_SIGNATURE};
     use helm_hw_pci::{config::PciConfigSpace, PciEndpoint};
+    use helm_platform::aarch64::virt::{GICH_BASE, GICV_BASE};
 
     struct TestPciEndpoint {
         config: PciConfigSpace,
@@ -1617,6 +1618,61 @@ mod tests {
         let (_sys_mem, _devs, _irqs, gic) =
             build_arm_virt_with_cpus(256, 2, Box::new(NullCharBackend));
         assert_eq!(gic.lock().unwrap().dist.num_irqs, ARM_VIRT_GIC_IRQ_CAPACITY);
+    }
+
+    // #128: the GICv2 board mapped only GICD and GICC, so a hypervisor reading
+    // GICH_VTR for its list-register count read nothing and gave up.
+    #[test]
+    fn gicv2_board_maps_the_hypervisor_and_virtual_cpu_interfaces() {
+        let (mut sys_mem, _devs, _irqs, _gic) =
+            build_arm_virt_with_cpus(256, 1, Box::new(NullCharBackend));
+        let vtr = sys_mem
+            .read(GICH_BASE + 0x04, 4, AccessType::Load)
+            .expect("GICH is mapped");
+        assert_eq!(vtr & 0x3F, 3, "GICH_VTR: four list registers");
+        let iar = sys_mem
+            .read(GICV_BASE + 0x0C, 4, AccessType::Load)
+            .expect("GICV is mapped");
+        assert_eq!(iar, 1023, "GICV_IAR with nothing pending");
+    }
+
+    // #128: each vCPU must see its own virtual interface's VIRQ output, so a
+    // list register written on CPU 1 interrupts CPU 1's guest and no other.
+    #[test]
+    fn gicv2_board_wires_each_vcpus_virq_line_to_its_own_virtual_interface() {
+        let BuiltSystem::Aarch64(BuiltAarch64System { mut board }) =
+            build_arm_virt_system(256, 2, ArmVirtGicVersion::V2, Box::new(NullCharBackend));
+        let gic = match &board.gic {
+            Some(HelmGic::V2(gic)) => Arc::clone(gic),
+            _ => panic!("a GICv2 board"),
+        };
+        gic.lock().unwrap().set_active_cpu(1);
+        for (offset, value) in [
+            (0x00, 1),                                     // GICH_HCR.En
+            (0x08, 1 | (0x1F << 27)),                      // VMCR: Grp0 on, PMR open
+            (0x100, 27 | ((0xA0 >> 3) << 23) | (1 << 28)), // LR0: vINTID 27 pending
+        ] {
+            board
+                .sys_mem
+                .write(GICH_BASE + offset, 4, value, AccessType::Store)
+                .unwrap();
+        }
+        let virq = |vcpu: &HelmVcpu| {
+            vcpu.fs
+                .gic_virq_line
+                .as_ref()
+                .expect("a GICv2 vCPU has a VIRQ line")
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+        assert!(virq(&board.vcpus[1]));
+        assert!(!virq(&board.vcpus[0]));
+    }
+
+    #[test]
+    fn gicv3_board_leaves_the_gicv2_virq_line_unwired() {
+        let BuiltSystem::Aarch64(BuiltAarch64System { board }) =
+            build_arm_virt_system(256, 1, ArmVirtGicVersion::V3, Box::new(NullCharBackend));
+        assert!(board.vcpus[0].fs.gic_virq_line.is_none());
     }
 
     // #69: the maintenance interrupt never reached the GIC, so a hypervisor

@@ -167,6 +167,10 @@ pub struct Aarch64ArchState {
     /// or `ICV_*` write. The engine clears it and updates the maintenance
     /// interrupt.
     pub vgic_written: bool,
+    /// The VIRQ input from a memory-mapped (GICv2) virtual CPU interface. The
+    /// scheduler copies the GIC's line here before each step; a GICv3 virtual
+    /// interface signals through `ich_lr_el2` instead.
+    pub gic_virq: bool,
     /// When set, the pending TLB flush targets only this VA (page-aligned).
     /// `None` means full flush; `Some(va)` means per-VA invalidation.
     pub tlb_flush_va: Option<u64>,
@@ -327,6 +331,7 @@ impl Default for Aarch64ArchState {
             tlb_flush_broadcast: false,
             timer_written: false,
             vgic_written: false,
+            gic_virq: false,
             tlb_flush_va: None,
             tlb_flush_asid: None,
             tlb_flush_vmid: None,

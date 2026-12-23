@@ -35,6 +35,14 @@ pub const FLASH_SIZE: u64 = 0x0800_0000;
 pub const GICC_BASE: u64 = 0x0801_0000;
 /// `GICv2` CPU Interface region size.
 pub const GICC_REGION_SIZE: u64 = 0x1_0000;
+/// `GICv2` hypervisor control interface (GICH) base address.
+pub const GICH_BASE: u64 = 0x0803_0000;
+/// `GICv2` hypervisor control interface region size.
+pub const GICH_REGION_SIZE: u64 = 0x1_0000;
+/// `GICv2` virtual CPU interface (GICV) base address.
+pub const GICV_BASE: u64 = 0x0804_0000;
+/// `GICv2` virtual CPU interface region size.
+pub const GICV_REGION_SIZE: u64 = 0x1_0000;
 /// `GICv2m` MSI frame base address.
 pub const GICV2M_BASE: u64 = 0x0802_0000;
 /// `GICv2m` MSI frame region size.
