@@ -106,6 +106,14 @@ fn interpreter_only_in_fs(opcode: Opcode) -> bool {
     )
 }
 
+/// Whether FS mode must leave this instruction to the interpreter: an opcode
+/// of [`interpreter_only_in_fs`], except the system-register accesses that
+/// compiled code performs itself behind a run-time EL guard (#111, see
+/// `emit::system::fs_sysreg_guard`).
+fn fs_needs_interpreter(insn: &Instruction) -> bool {
+    interpreter_only_in_fs(insn.opcode) && emit::system::fs_sysreg_guard(insn).is_none()
+}
+
 /// Dynasm-rs JIT backend.
 pub struct DynasmBackend {
     /// Arena the compiled blocks live in.
@@ -147,7 +155,7 @@ impl JitBackend for DynasmBackend {
 
         let mut insns = insns;
         let stop = insns.iter().position(|insn| {
-            is_icache_maintenance(insn) || (self.fs_mode && interpreter_only_in_fs(insn.opcode))
+            is_icache_maintenance(insn) || (self.fs_mode && fs_needs_interpreter(insn))
         });
         if let Some(stop) = stop {
             if stop == 0 {

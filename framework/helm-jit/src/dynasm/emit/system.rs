@@ -516,7 +516,19 @@ fn emit_dc_zva(ops: &mut Assembler, insn: &Instruction) -> Option<bool> {
 }
 
 /// Attempt to emit a system instruction.
-pub fn emit_system(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) -> Option<bool> {
+///
+/// In FS mode a system-register access is compiled only if
+/// [`fs_sysreg_guard`] allows it (the backend stops the block before any
+/// other), and then behind that guard; see [`emit_fs_sysreg`].
+pub fn emit_system(
+    ops: &mut Assembler,
+    insn: &Instruction,
+    insn_idx: u32,
+    fs: bool,
+) -> Option<bool> {
+    if fs && matches!(insn.opcode, Opcode::Mrs | Opcode::Msr | Opcode::MsrImm) {
+        return emit_fs_sysreg(ops, insn, insn_idx);
+    }
     match insn.opcode {
         Opcode::Nop => Some(false),
         Opcode::Mrs => emit_mrs(ops, insn),
@@ -566,6 +578,167 @@ pub fn emit_system(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) -> Op
         Opcode::Wfi => emit_wfi_terminator(ops, insn, insn_idx),
         _ => None,
     }
+}
+
+// -- FS system-register accesses (#111) ---------------------------------------
+
+/// What an FS block needs at run time to execute a system-register access
+/// itself rather than leave it to the interpreter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FsSysregGuard {
+    /// Lowest EL at which the access neither traps nor UNDEFs.
+    min_el: u8,
+    /// The access is only exact with SPSel = 1 (`SP_EL0`: with SPSel = 0 it
+    /// is the live SP, which compiled code keeps in the flat image).
+    needs_spsel: bool,
+    /// The write can make a pending interrupt deliverable, so the block must
+    /// return to the dispatcher right after it.
+    unmasks: bool,
+}
+
+const fn guard(min_el: u8) -> FsSysregGuard {
+    FsSysregGuard {
+        min_el,
+        needs_spsel: false,
+        unmasks: false,
+    }
+}
+
+/// The system-register accesses FS compiled code performs itself (#111), and
+/// the guard each needs; `None` leaves the instruction to the interpreter.
+///
+/// Each is a plain field of the architectural state that `jit_sysreg_read` /
+/// `jit_sysreg_write` access exactly as the interpreter's
+/// `read_sysreg(redirect_sysreg(..))` / `write_sysreg` do. Of what the
+/// interpreter does on top -- `HCR_EL2.TVM/TRVM` traps, missing-feature
+/// UNDEFs (ZCR/SMCR), the GICv3 ICC path, and `read_sysreg`'s privilege UNDEF
+/// for `op1 = 4` below EL2 and `op1 = 6` below EL3 -- none applies to these
+/// registers at or above `min_el`. Below it, or with `SP_EL0` and SPSel = 0,
+/// the block leaves through the side exit instead and the interpreter runs
+/// the instruction. Timers, counters, GIC and MMU registers are deliberately
+/// not here: they have effects compiled code cannot reproduce.
+pub(crate) fn fs_sysreg_guard(insn: &Instruction) -> Option<FsSysregGuard> {
+    const NZCV: i64 = 0b11_011_0100_0010_000;
+    const DAIF: i64 = 0b11_011_0100_0010_001;
+    const SP_EL0: i64 = 0b11_000_0100_0001_000;
+    const TPIDR_EL0: i64 = 0b11_011_1101_0000_010;
+    const TPIDR_EL1: i64 = 0b11_000_1101_0000_100;
+    const ELR_EL1: i64 = 0b11_000_0100_0000_001;
+    const SPSR_EL1: i64 = 0b11_000_0100_0000_000;
+    const ELR_EL2: i64 = 0b11_100_0100_0000_001;
+    const SPSR_EL2: i64 = 0b11_100_0100_0000_000;
+    match insn.opcode {
+        Opcode::Mrs | Opcode::Msr => match insn.imm {
+            NZCV | TPIDR_EL0 => Some(guard(0)),
+            DAIF => Some(FsSysregGuard {
+                unmasks: insn.opcode == Opcode::Msr,
+                ..guard(1)
+            }),
+            SP_EL0 => Some(FsSysregGuard {
+                needs_spsel: true,
+                ..guard(1)
+            }),
+            TPIDR_EL1 | ELR_EL1 | SPSR_EL1 => Some(guard(1)),
+            ELR_EL2 | SPSR_EL2 => Some(guard(2)),
+            _ => None,
+        },
+        Opcode::MsrImm => {
+            let op1 = (insn.imm >> 16) & 7;
+            let op2 = (insn.imm >> 5) & 7;
+            match (op1, op2) {
+                (3, 6) => Some(guard(1)), // DAIFSet: only masks
+                (3, 7) => Some(FsSysregGuard {
+                    unmasks: true,
+                    ..guard(1)
+                }), // DAIFClr
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Emit a whitelisted FS system-register access: the run-time guard, the
+/// access itself (the SE emitters, which go through the same helpers as the
+/// interpreter), and for a write that may unmask an interrupt an unchained
+/// block exit, so the dispatcher's IRQ check runs before the next
+/// instruction exactly as it does after an interpreted one.
+fn emit_fs_sysreg(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) -> Option<bool> {
+    let g = fs_sysreg_guard(insn)?;
+    emit_fs_sysreg_check(ops, insn, insn_idx, g);
+    let terminated = match insn.opcode {
+        Opcode::Mrs => emit_mrs(ops, insn),
+        Opcode::Msr => emit_msr(ops, insn),
+        _ => emit_msr_imm(ops, insn),
+    }?;
+    debug_assert!(!terminated);
+    if g.unmasks {
+        emit_unchained_exit_after(ops, insn, insn_idx);
+        return Some(true);
+    }
+    Some(false)
+}
+
+/// Leave the block before `insn` -- PC on it, the instructions before it
+/// retired -- through `EXIT_EXCEPTION`, unless the current EL (and SPSel)
+/// allow the access. The dispatcher then interprets exactly that one
+/// instruction, as it does for a faulting load. EL and SPSel cannot change
+/// within a block (an EL change ends it; SPSel writes are not compiled), so
+/// the flat image holds them for the whole block; checking at run time is
+/// what keeps a block that is reused at another EL right, since blocks are
+/// keyed by physical address alone.
+fn emit_fs_sysreg_check(ops: &mut Assembler, insn: &Instruction, insn_idx: u32, g: FsSysregGuard) {
+    if g.min_el == 0 && !g.needs_spsel {
+        return;
+    }
+    if g.min_el > 0 {
+        crate::dynasm::pinned::load_guest_to_rax(ops, crate::regs::REG_CURRENT_EL);
+        dynasm!(ops
+            ; cmp rax, i32::from(g.min_el)
+            ; jb >sysreg_bail
+        );
+    }
+    if g.needs_spsel {
+        crate::dynasm::pinned::load_guest_to_rax(ops, REG_SPSEL);
+        dynasm!(ops
+            ; test rax, rax
+            ; jz >sysreg_bail
+        );
+    }
+    let pc_off = reg_offset(REG_PC);
+    let retired_off = reg_offset(REG_JIT_RETIRED);
+    dynasm!(ops
+        ; jmp >sysreg_ok
+        ; sysreg_bail:
+        ; mov rax, QWORD insn.pc as i64
+        ; mov QWORD [rdi + pc_off], rax
+        ; add QWORD [rdi + retired_off], insn_idx as i32
+    );
+    crate::dynasm::pinned::emit_pinned_epilogue(ops);
+    dynasm!(ops
+        ; mov rax, QWORD crate::block::EXIT_EXCEPTION as i64
+        ; ret
+        ; sysreg_ok:
+    );
+}
+
+/// End the block right after `insn` with a plain exit that is never chained:
+/// the next instruction runs only after the dispatcher has looked at the
+/// interrupt lines.
+fn emit_unchained_exit_after(ops: &mut Assembler, insn: &Instruction, insn_idx: u32) {
+    let pc_off = reg_offset(REG_PC);
+    let retired_off = reg_offset(REG_JIT_RETIRED);
+    let next_pc = insn.pc.wrapping_add(4) as i64;
+    dynasm!(ops
+        ; mov rax, QWORD next_pc
+        ; mov QWORD [rdi + pc_off], rax
+    );
+    crate::dynasm::pinned::emit_pinned_epilogue(ops);
+    dynasm!(ops
+        ; add QWORD [rdi + retired_off], (insn_idx + 1) as i32
+        ; mov rax, QWORD crate::block::EXIT_END_OF_BLOCK as i64
+        ; ret
+    );
 }
 
 // -- Exception block terminators (SVC, HVC, SMC, BRK) -------------------------
