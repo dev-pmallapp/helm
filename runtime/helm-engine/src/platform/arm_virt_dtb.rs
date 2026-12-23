@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use crate::platform::arm_virt::ArmVirtGicVersion;
 use helm_platform::aarch64::virt::{
     FLASH_BASE, FLASH_SIZE, FW_CFG_BASE, GICC_BASE, GICC_REGION_SIZE, GICD_BASE, GICD_REGION_SIZE,
-    GICR_BASE, GICR_STRIDE, GPIO_BASE, GPIO_IRQ, PCIE_BUS_COUNT, PCIE_ECAM_BASE, PCIE_ECAM_SIZE,
-    PCIE_INTX_IRQ_BASE, PCIE_INTX_IRQ_COUNT, PCIE_MMIO_BASE, PCIE_MMIO_SIZE, PCIE_PIO_BASE,
-    PCIE_PIO_SIZE, RAM_BASE, RTC_BASE, SECURE_UART_BASE, SECURE_UART_IRQ, UART_BASE,
+    GICH_BASE, GICH_REGION_SIZE, GICR_BASE, GICR_STRIDE, GICV_BASE, GICV_REGION_SIZE, GPIO_BASE,
+    GPIO_IRQ, PCIE_BUS_COUNT, PCIE_ECAM_BASE, PCIE_ECAM_SIZE, PCIE_INTX_IRQ_BASE,
+    PCIE_INTX_IRQ_COUNT, PCIE_MMIO_BASE, PCIE_MMIO_SIZE, PCIE_PIO_BASE, PCIE_PIO_SIZE, RAM_BASE,
+    RTC_BASE, SECURE_UART_BASE, SECURE_UART_IRQ, UART_BASE,
 };
 
 const FDT_MAGIC: u32 = 0xD00D_FEED;
@@ -305,8 +306,18 @@ pub(crate) fn build_baseline_arm_virt_dtb(
                     GICC_BASE as u32,
                     0,
                     GICC_REGION_SIZE as u32,
+                    0,
+                    GICH_BASE as u32,
+                    0,
+                    GICH_REGION_SIZE as u32,
+                    0,
+                    GICV_BASE as u32,
+                    0,
+                    GICV_REGION_SIZE as u32,
                 ],
             );
+            // The virtual interface's maintenance interrupt: PPI 9 (#128).
+            fdt.property_cells("interrupts", &[1, 9, timer_irq_flags]);
         }
         ArmVirtGicVersion::V3 => {
             fdt.property_str("compatible", "arm,gic-v3");

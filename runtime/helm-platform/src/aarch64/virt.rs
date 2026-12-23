@@ -376,6 +376,18 @@ fn arm_virt_address_regions(profile: ArmVirtGicProfile) -> Vec<AddressRegionSpec
                 kind: RegionKind::Mmio,
             });
             regions.push(AddressRegionSpec {
+                name: "gic-hyp",
+                base: GICH_BASE,
+                size: GICH_REGION_SIZE,
+                kind: RegionKind::Mmio,
+            });
+            regions.push(AddressRegionSpec {
+                name: "gic-vcpu",
+                base: GICV_BASE,
+                size: GICV_REGION_SIZE,
+                kind: RegionKind::Mmio,
+            });
+            regions.push(AddressRegionSpec {
                 name: "gic-v2m",
                 base: GICV2M_BASE,
                 size: GICV2M_REGION_SIZE,
@@ -418,6 +430,16 @@ fn arm_virt_topology(profile: ArmVirtGicProfile) -> DeviceTopology {
                 DeviceNode::new("gic-cpu", "GICv2CpuInterface")
                     .with_base(GICC_BASE)
                     .with_size(GICC_REGION_SIZE),
+            )
+            .with_child(
+                DeviceNode::new("gic-hyp", "GICv2HypInterface")
+                    .with_base(GICH_BASE)
+                    .with_size(GICH_REGION_SIZE),
+            )
+            .with_child(
+                DeviceNode::new("gic-vcpu", "GICv2VirtCpuInterface")
+                    .with_base(GICV_BASE)
+                    .with_size(GICV_REGION_SIZE),
             )
             .with_child(
                 DeviceNode::new("gic-v2m", "ReservedGicV2MFrame")

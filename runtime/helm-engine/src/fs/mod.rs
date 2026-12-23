@@ -87,6 +87,15 @@ pub struct FsState {
 }
 
 impl FsState {
+    /// Copy this core's GICv2 VIRQ line into the PE's virtual IRQ input. A
+    /// board without a GICv2 virtual interface leaves the input alone.
+    #[inline]
+    pub(crate) fn sample_gic_virq(&self, a64: &mut Aarch64ArchState) {
+        if let Some(line) = &self.gic_virq_line {
+            a64.gic_virq = line.load(std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// Create a new FS state.
     pub fn new() -> Self {
         Self {

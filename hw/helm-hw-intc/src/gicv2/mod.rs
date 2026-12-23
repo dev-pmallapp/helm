@@ -89,6 +89,9 @@ pub struct GicCpuState {
     pub hyp: GicHypState,
     /// The virtual interface's VIRQ output to this CPU.
     pub virq_line: Arc<AtomicBool>,
+    /// Whether the virtual interface asserts its level-sensitive maintenance
+    /// interrupt (PPI 25), so an EOI while still asserted pends it again.
+    pub maintenance_level: bool,
 }
 
 impl GicCpuState {
@@ -110,6 +113,7 @@ impl GicCpuState {
             active_stack: Vec::new(),
             hyp: GicHypState::default(),
             virq_line: Arc::new(AtomicBool::new(false)),
+            maintenance_level: false,
         }
     }
 }
@@ -406,6 +410,9 @@ impl GicSharedState {
         let bit = 1u32 << (irq & 31);
         if irq < 32 {
             self.clear_private_active(cpu_idx, bit);
+            if irq == virt::GICH_MAINTENANCE_IRQ && self.cpus[cpu_idx].maintenance_level {
+                self.set_private_pending(cpu_idx, bit);
+            }
         } else {
             let reg = (irq / 32) as usize;
             self.dist.active[reg] &= !bit;

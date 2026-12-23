@@ -3,6 +3,8 @@
 //! Devices:
 //! - GICv2 Distributor at 0x0800_0000  (4 KiB)
 //! - GICv2 CPU Interface at 0x0801_0000 (4 KiB)
+//! - GICv2 hypervisor interface (GICH) at 0x0803_0000 and virtual CPU
+//!   interface (GICV) at 0x0804_0000
 //! - PL011 UART at 0x0900_0000         (4 KiB)
 //! - RAM at 0x4000_0000
 //!
@@ -21,7 +23,7 @@ use helm_devices::{
 use helm_hw_char::Pl011;
 use helm_hw_firmware::FwCfgMmio;
 use helm_hw_intc::build_gicv2_mp;
-use helm_hw_intc::Gicv2CpuInterface;
+use helm_hw_intc::{Gicv2CpuInterface, Gicv2HypInterface, Gicv2VirtCpuInterface};
 use helm_hw_iommu::smmu::SmmuState;
 use helm_hw_pci::{build_pci_bar0_endpoint, build_pci_ram_bar_pair, Bdf, PciBuildError, PciBus};
 use helm_hw_rtc::Pl031;
@@ -34,8 +36,9 @@ use helm_hw_virtio::proto::virtqueue::RamBlockBackend;
 use helm_hw_virtio::rng::VirtioRng;
 use helm_platform::aarch64::virt::{
     ArmVirtPciMsiRoute, ArmVirtPlatform, ARM_VIRT_GIC_IRQ_CAPACITY, FW_CFG_BASE, GICC_BASE,
-    GICD_BASE, GICR_BASE, GICR_STRIDE, PCIE_ECAM_BASE, PCIE_MMIO_BASE, PCIE_MMIO_SIZE, RAM_BASE,
-    RTC_BASE, RTC_IRQ, SECURE_UART_BASE, SECURE_UART_IRQ, SMMU_BASE, UART_BASE, UART_IRQ,
+    GICD_BASE, GICH_BASE, GICR_BASE, GICR_STRIDE, GICV_BASE, PCIE_ECAM_BASE, PCIE_MMIO_BASE,
+    PCIE_MMIO_SIZE, RAM_BASE, RTC_BASE, RTC_IRQ, SECURE_UART_BASE, SECURE_UART_IRQ, SMMU_BASE,
+    UART_BASE, UART_IRQ,
 };
 use helm_platform::{BoardQuirk, Platform, PlatformQuirk, QuirkKey, QuirkSet};
 
@@ -329,7 +332,7 @@ pub(crate) fn smmu_iommu_stats(
 
 fn finalize_arm_virt_board(
     sys_mem: HelmAddressSpace,
-    vcpus: Vec<HelmVcpu>,
+    mut vcpus: Vec<HelmVcpu>,
     mut devs: ArmVirtDevices,
     quirks: QuirkSet,
     irq_lines: Vec<Arc<AtomicBool>>,
@@ -338,6 +341,12 @@ fn finalize_arm_virt_board(
 ) -> HelmBoard {
     let mut sys_mem = Box::new(sys_mem);
     devs.smmu_idx = Some(install_live_arm_virt_smmuv3(&mut sys_mem, &gic));
+    if let HelmGic::V2(shared) = &gic {
+        let shared = shared.lock().unwrap();
+        for (idx, vcpu) in vcpus.iter_mut().enumerate() {
+            vcpu.fs.gic_virq_line = shared.virq_line(idx);
+        }
+    }
     HelmBoard {
         sys_mem,
         vcpus,
@@ -761,6 +770,20 @@ fn build_arm_virt_with_cpus_and_quirks(
     };
 
     install_default_arm_virt_pci_bus(&mut sys_mem);
+
+    // The virtualization extensions, as on GIC-400 and QEMU's virt (#128).
+    sys_mem.add_device(
+        GICH_BASE,
+        Box::new(Gicv2HypInterface::from_banked_shared(Arc::clone(
+            &gic_state,
+        ))),
+    );
+    sys_mem.add_device(
+        GICV_BASE,
+        Box::new(Gicv2VirtCpuInterface::from_banked_shared(Arc::clone(
+            &gic_state,
+        ))),
+    );
 
     let devs = ArmVirtDevices {
         gicd_idx,
@@ -1498,7 +1521,6 @@ mod tests {
     use helm_devices::NullCharBackend;
     use helm_hw_firmware::fw_cfg::{FW_CFG_NB_CPUS, FW_CFG_SIGNATURE};
     use helm_hw_pci::{config::PciConfigSpace, PciEndpoint};
-    use helm_platform::aarch64::virt::{GICH_BASE, GICV_BASE};
 
     struct TestPciEndpoint {
         config: PciConfigSpace,
@@ -1609,7 +1631,8 @@ mod tests {
         assert_eq!(devs.rtc_idx, Some(4));
         assert_eq!(devs.secure_uart_idx, None);
         assert_eq!(devs.smmu_idx, None);
-        assert_eq!(sys_mem.devices.len(), 6);
+        // GICD, GICC, UART, fw_cfg, RTC, PCI host, GICH, GICV.
+        assert_eq!(sys_mem.devices.len(), 8);
         assert!(sys_mem.address_map.lookup(PCIE_ECAM_BASE).is_some());
     }
 
@@ -1796,7 +1819,8 @@ mod tests {
         assert_eq!(devs.rtc_idx, None);
         assert_eq!(devs.fw_cfg_idx, 3);
         assert_eq!(devs.secure_uart_idx, None);
-        assert_eq!(sys_mem.devices.len(), 5);
+        // GICD, GICC, UART, fw_cfg, PCI host, GICH, GICV.
+        assert_eq!(sys_mem.devices.len(), 7);
         assert!(sys_mem.address_map.lookup(PCIE_ECAM_BASE).is_some());
     }
 

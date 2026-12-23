@@ -300,7 +300,7 @@ pub fn virtual_irq_pending(a: &Aarch64ArchState) -> bool {
     if a.hcr_el2 & (HCR_IMO | HCR_TGE) != HCR_IMO || a.current_el > 1 {
         return false;
     }
-    a.hcr_el2 & HCR_VI != 0 || signalled_virtual_irq(a).is_some()
+    a.hcr_el2 & HCR_VI != 0 || a.gic_virq || signalled_virtual_irq(a).is_some()
 }
 
 /// Whether a virtual IRQ is to be taken now: pending and not masked by
