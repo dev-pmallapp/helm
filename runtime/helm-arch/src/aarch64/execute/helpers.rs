@@ -390,18 +390,20 @@ pub fn should_tvm_trap(a: &Aarch64ArchState, encoded: u32, is_write: bool) -> bo
         )
 }
 
+/// True when `encoded` names a register of a higher EL than the current one
+/// (op1=6 is EL3, op1=4 is EL2), so the access is UNDEFINED (ARM DDI 0487).
+pub fn sysreg_access_undefs_on_privilege(a: &Aarch64ArchState, encoded: u32) -> bool {
+    let op1 = (encoded >> 11) & 0x7;
+    (op1 == 0b110 && a.current_el < 3) || (op1 == 0b100 && a.current_el < 2)
+}
+
 pub fn read_sysreg(a: &mut Aarch64ArchState, encoded: u32) -> u64 {
     // Decode: [15:14]=op0, [13:11]=op1, [10:7]=CRn, [6:3]=CRm, [2:0]=op2
     //
     // Privilege checks (ARM DDI 0487):
     //   op1=6 (0b110) → EL3 register; trap if current_el < 3
     //   op1=4 (0b100) → EL2 register; trap if current_el < 2
-    let op1 = (encoded >> 11) & 0x7;
-    if op1 == 0b110 && a.current_el < 3 {
-        crate::aarch64::exception::inject_undefined(a);
-        return 0;
-    }
-    if op1 == 0b100 && a.current_el < 2 {
+    if sysreg_access_undefs_on_privilege(a, encoded) {
         crate::aarch64::exception::inject_undefined(a);
         return 0;
     }
