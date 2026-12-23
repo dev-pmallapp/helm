@@ -89,8 +89,12 @@ def simulate(
                 stop = "interrupt"
                 break
             n = min(chunk, remaining)
+            before = sim.insn_count
             stop = run_fn(n)
-            remaining -= n
+            # Count what retired, not what was asked for (#119); a chunk
+            # that retired nothing still counts in full, so the loop ends.
+            retired = sim.insn_count - before
+            remaining -= retired if retired else n
             if stop != "quantum":
                 break
             wall = time.monotonic() - t0

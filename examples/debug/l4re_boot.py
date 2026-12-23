@@ -190,8 +190,12 @@ def mode_run(args, kernel):
     run_fn = sim.run_jit if args.jit else sim.run
     while remaining > 0 and not sim.has_exited:
         n = min(CHUNK, remaining)
+        before = sim.insn_count
         stop = run_fn(n)
-        remaining -= n
+        # Count what retired, not what was asked for (#119); a chunk
+        # that retired nothing still counts in full, so the loop ends.
+        retired = sim.insn_count - before
+        remaining -= retired if retired else n
         if stop == "jit_verify_mismatch":
             print(f"\n[l4re] jit-verify mismatch; stopped on the offending "
                   f"block at PC={sim.pc:#x} after {sim.insn_count:,} insns. "
@@ -279,8 +283,12 @@ def mode_trace(args, kernel):
     remaining = args.max_insns
     while remaining > 0 and not sim.has_exited:
         n = min(CHUNK, remaining)
+        before = sim.insn_count
         stop = sim.run_jit(n)
-        remaining -= n
+        # Count what retired, not what was asked for (#119); a chunk
+        # that retired nothing still counts in full, so the loop ends.
+        retired = sim.insn_count - before
+        remaining -= retired if retired else n
         if stop != "quantum":
             break
 

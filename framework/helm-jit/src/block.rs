@@ -23,11 +23,55 @@ pub const EXIT_PSCI: u64 = 4;
 pub const EXIT_WFI: u64 = 5;
 /// Guest requested exit (PSCI SYSTEM_OFF/SYSTEM_RESET).
 pub const EXIT_EXIT: u64 = 6;
+/// Never returned by compiled code: the dispatcher did not enter the block,
+/// because it holds more instructions than the caller's budget has left
+/// (#119). Nothing retired and PC is unchanged; the caller finishes the
+/// budget in the interpreter.
+pub const EXIT_BUDGET: u64 = 7;
 
 /// Maximum guest instructions that may retire through block chaining before
 /// the JIT bails out to the runtime for a budget check.  Prevents infinite
 /// loops when a tight guest loop chains back to itself.
 pub const MAX_CHAIN_BUDGET: i32 = 4096;
+
+/// Most guest instructions one compiled block holds, in any backend: the
+/// decoder stops a block there, and the dynasm backend compiles no more.
+/// [`chain_limit`] relies on it as the most a chained block can retire.
+pub const MAX_BLOCK_INSNS: u32 = 64;
+
+/// How many instructions a dispatch entered with `budget_remaining` left to
+/// run may retire before its chained exits stop jumping on (#119).
+///
+/// A chained exit jumps on only while the instructions retired so far in the
+/// dispatch are below it. The block it jumps to retires at most
+/// [`MAX_BLOCK_INSNS`], so the dispatch as a whole retires at most
+/// `budget_remaining`: the last few instructions of a run are left to the
+/// dispatcher, which can stop exactly. With a large budget this is
+/// `MAX_CHAIN_BUDGET`, as before.
+#[inline]
+pub fn chain_limit(budget_remaining: u64) -> u64 {
+    // budget + 1 - MAX_BLOCK_INSNS, clamped to 0..=MAX_CHAIN_BUDGET; written
+    // so the common case, a budget far larger than that, is one compare.
+    const FULL: u64 = MAX_CHAIN_BUDGET as u64 + MAX_BLOCK_INSNS as u64 - 1;
+    if budget_remaining >= FULL {
+        MAX_CHAIN_BUDGET as u64
+    } else {
+        (budget_remaining + 1).saturating_sub(u64::from(MAX_BLOCK_INSNS))
+    }
+}
+
+/// What the dispatcher stores in `REG_JIT_RETIRED` before entering a block
+/// with `budget_remaining` instructions left, and subtracts from it after.
+///
+/// Chained exits compare the slot against the constant `MAX_CHAIN_BUDGET`, so
+/// starting it this far above zero makes them stop at
+/// [`chain_limit`]`(budget_remaining)` retired instructions instead, without
+/// another instruction or memory operand in compiled code. It is 0 -- the
+/// old behaviour -- whenever the budget is large.
+#[inline]
+pub fn chain_bias(budget_remaining: u64) -> u64 {
+    MAX_CHAIN_BUDGET as u64 - chain_limit(budget_remaining)
+}
 
 /// Function pointer type for compiled block entry points.
 ///
@@ -192,3 +236,29 @@ impl CompiledBlock {
 // `Arc<CodeArena>` keeps alive; writes go through the arena.
 unsafe impl Send for CompiledBlock {}
 unsafe impl Sync for CompiledBlock {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #119: with the slot biased by `chain_bias(b)`, a dispatch chains on only
+    /// while it has retired fewer, and the block it then enters retires at
+    /// most `MAX_BLOCK_INSNS` -- so it never retires more than `b`. A budget
+    /// too small for one more block chains nowhere; an unbounded one keeps
+    /// the old `MAX_CHAIN_BUDGET` (and must not overflow on the way).
+    #[test]
+    fn chain_limit_leaves_room_for_exactly_one_more_block() {
+        let max = u64::from(MAX_BLOCK_INSNS);
+        for budget in [0, 1, max - 1, max, max + 1, 1_000, 4_200, 10_000] {
+            let limit = chain_limit(budget);
+            if limit > 0 {
+                assert!(limit - 1 + max <= budget, "budget {budget}: limit {limit}");
+            }
+        }
+        assert_eq!(chain_limit(max - 1), 0);
+        assert_eq!(chain_limit(max), 1);
+        assert_eq!(chain_limit(u64::MAX), MAX_CHAIN_BUDGET as u64);
+        assert_eq!(chain_bias(u64::MAX), 0);
+        assert_eq!(chain_bias(0), MAX_CHAIN_BUDGET as u64);
+    }
+}

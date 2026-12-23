@@ -1578,7 +1578,9 @@ fn jit_aarch64_branchy_loop_reports_longer_compiled_blocks() {
         a64.write_x(2, 0);
     }
 
-    let stop = engine.run_jit(4);
+    // The whole 5-instruction block: `run_jit(n)` no longer enters a block
+    // that holds more than `n` instructions (#119).
+    let stop = engine.run_jit(5);
     assert_eq!(stop, crate::StopReason::Quantum);
 
     let stats = engine.jit_perf_stats();
@@ -2230,7 +2232,10 @@ fn jit_trace_guard_exit_retires_after_repeated_se_hits() {
         a64.write_x(0, 1);
     }
 
-    let stop = engine.run_jit(u64::from(GUARD_MISS_THRESHOLD) * 3 + 2);
+    // 16 x (2-instruction trace + 1-instruction block), then the
+    // 2-instruction block and the 1-instruction block once more. (This was
+    // `* 3 + 2` while `run_jit` ran the last block past the budget, #119.)
+    let stop = engine.run_jit(u64::from(GUARD_MISS_THRESHOLD) * 3 + 3);
     assert_eq!(stop, crate::StopReason::Quantum);
 
     let a64 = engine
@@ -6231,4 +6236,53 @@ fn fs_jit_fetch_follows_a_guest_store_to_its_own_page_table() {
     };
     assert_eq!(run(false), 0xB, "interpreter");
     assert_eq!(run(true), 0xB, "JIT kept running the old frame");
+}
+
+// ── Issue #119: run_jit(n) retires more than n ──────────────────────────────
+
+/// Run `ADD X0, X0, #1` x3; `CBNZ X1, .-12` with X1 = 1 -- one 4-instruction
+/// block whose taken exit chains to itself (an unconditional `B` is not a
+/// chained exit) -- for `n` instructions on a one-vCPU FS board, compiled or
+/// interpreted. Returns (instructions retired, PC, X0).
+#[cfg(feature = "jit")]
+fn fs_self_chained_loop_run(jit: bool, n: u64) -> (u64, u64, u64) {
+    let add = encode_add_imm(1, 0, 1, 0, 0);
+    let code = [add, add, add, encode_cbnz(1, -3, 1), encode_b(0)];
+    let mut engine = smp_engine(&[&code]);
+    fs_board(&mut engine).vcpus[0].arch.write_x(1, 1);
+    if jit {
+        engine.set_jit(true).unwrap();
+    }
+    let stop = if jit {
+        engine.run_jit(n)
+    } else {
+        engine.run(n)
+    };
+    assert_eq!(stop, crate::StopReason::Quantum);
+    let retired = engine.insns_retired;
+    let a = &fs_board(&mut engine).vcpus[0].arch;
+    (retired, a.pc, a.read_x(0))
+}
+
+/// Issue #119: a chained exit jumped on to the next block until the
+/// instructions retired in that dispatch reached `MAX_CHAIN_BUDGET` (4096),
+/// a bound that did not depend on how many the caller had asked for, and the
+/// dispatcher only compared its budget between dispatches. So `run_jit(n)`
+/// retired up to ~4096 + one block more than `n` (an 800M Alpine run retired
+/// 800,011,770), and a JIT run stopped somewhere else in the guest than an
+/// interpreter run with the same limit. Each `n` is not a multiple of the
+/// block length, so the last block must be cut short; 10,003 also spans more
+/// than one chain budget.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_run_jit_n_retires_exactly_n_and_stops_where_the_interpreter_does() {
+    for n in [1, 10, 1_001, 10_003] {
+        let interp = fs_self_chained_loop_run(false, n);
+        assert_eq!(interp.0, n, "the interpreter's own count for n = {n}");
+        let jit = fs_self_chained_loop_run(true, n);
+        assert_eq!(
+            jit, interp,
+            "run_jit({n}) vs run({n}): (retired, pc, x0) differ"
+        );
+    }
 }

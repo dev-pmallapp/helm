@@ -46,6 +46,24 @@ fn emit_exit(ops: &mut Assembler, retired_count: u32) {
     );
 }
 
+/// Emit the check in front of a chain patch site: with the retired slot at
+/// or past `MAX_CHAIN_BUDGET`, jump to the `bail` label the caller places
+/// after the patch site; otherwise fall through to it with
+/// `rax = EXIT_END_OF_BLOCK`. The dispatcher starts the slot at
+/// [`crate::block::chain_bias`] of its remaining budget, so this stops a
+/// dispatch one block short of overrunning that budget: a bare
+/// `MAX_CHAIN_BUDGET` let it retire ~4k instructions more than the caller
+/// had left (#119).
+pub(crate) fn emit_chain_guard(ops: &mut Assembler) {
+    let retired_off = reg_offset(REG_JIT_RETIRED);
+    dynasm!(ops
+        ; mov rax, QWORD [rdi + retired_off]
+        ; cmp rax, MAX_CHAIN_BUDGET
+        ; jge >bail
+        ; mov rax, QWORD EXIT_END_OF_BLOCK as i64
+    );
+}
+
 /// Emit a patchable exit slot that can later be rewritten into `jmp rel32`.
 fn emit_chainable_exit(
     ops: &mut Assembler,
@@ -57,14 +75,7 @@ fn emit_chainable_exit(
     let retired_off = reg_offset(REG_JIT_RETIRED);
     // Accumulate retired count so chained blocks sum correctly.
     dynasm!(ops ; add QWORD [rdi + retired_off], retired_count as i32);
-    // Guard against infinite chained loops: if the accumulated count
-    // exceeds MAX_CHAIN_BUDGET, bail out to the runtime immediately.
-    dynasm!(ops
-        ; mov rax, QWORD [rdi + retired_off]
-        ; cmp rax, MAX_CHAIN_BUDGET
-        ; jge >bail
-        ; mov rax, QWORD EXIT_END_OF_BLOCK as i64
-    );
+    emit_chain_guard(ops);
     let patch_offset = ops.offset().0;
     dynasm!(ops
         ; ret
