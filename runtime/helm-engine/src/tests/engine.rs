@@ -5225,6 +5225,62 @@ fn fs_block_overhead_one_vcpu_does_not_rebuild_the_context_per_block() {
     );
 }
 
+/// Issue #10: after #110 carried the dispatch context across plain block
+/// exits, every FS block still wrote the whole flat image -- 31 X, SP, PC,
+/// NZCV and 32 V registers -- back into architectural state, although the
+/// next block reads the flat image, not that state. It was a quarter of the
+/// dispatch cost even at 17 instructions per block. Nothing outside compiled
+/// code reads those registers between two plain blocks on one vCPU, so the
+/// write-back can wait until something does.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_plain_blocks_on_one_vcpu_do_not_write_registers_back_per_block() {
+    const BLOCKS: u64 = 2_000;
+    let code = fs_dispatch_per_block_loop(1);
+    let mut engine = smp_engine(&[&code]);
+    fs_board(&mut engine).vcpus[0].arch.write_x(5, 0x1000);
+    engine.set_jit(true).unwrap();
+    crate::jit::FS_JIT_COMMITS.with(|n| n.set(0));
+
+    assert_eq!(engine.run_jit(2 * BLOCKS), crate::StopReason::Quantum);
+
+    let commits = crate::jit::FS_JIT_COMMITS.with(|n| n.get());
+    let ran = fs_board(&mut engine).vcpus[0].arch.read_x(0);
+    assert!(ran >= BLOCKS - 2, "the loop ran only {ran} blocks");
+    assert!(
+        commits * 10 < ran,
+        "{commits} register write-backs for {ran} plain blocks on one vCPU"
+    );
+}
+
+/// The neighbour of the test above, issue #10: a write-back that waits must
+/// still happen before anything else reads the registers. Here every block
+/// ends at an `MSR TPIDRRO_EL0, X0` the dispatcher interprets alone, and that
+/// instruction must see the X0 the block before it just incremented, not the
+/// value of some earlier write-back.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_interpreted_instruction_sees_the_registers_the_block_before_it_wrote() {
+    let code = [
+        encode_add_imm(1, 0, 1, 0, 0), // ADD X0, X0, #1
+        0xD51B_D060,                   // MSR TPIDRRO_EL0, X0 (interpreted)
+        0xD61F_00A0,                   // BR X5
+    ];
+    let mut engine = smp_engine(&[&code]);
+    fs_board(&mut engine).vcpus[0].arch.write_x(5, 0x1000);
+    engine.set_jit(true).unwrap();
+
+    assert_eq!(engine.run_jit(3_000), crate::StopReason::Quantum);
+
+    let arch = &fs_board(&mut engine).vcpus[0].arch;
+    let (x0, tpidrro) = (arch.read_x(0), arch.tpidrro_el0);
+    assert!(x0 >= 900, "the loop ran only {x0} times");
+    assert!(
+        x0 - tpidrro <= 1,
+        "MSR stored X0 = {tpidrro} while the guest had counted to {x0}"
+    );
+}
+
 /// The neighbour of the test above, issue #10: what lets a dispatch keep its
 /// context is that nothing but compiled code touched the vCPU since the last
 /// block. An engine event that runs between two blocks may change anything --

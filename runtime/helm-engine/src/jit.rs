@@ -27,6 +27,9 @@ thread_local! {
     /// dispatch loop that re-derives everything per block from one that
     /// carries it across plain block exits (#10).
     pub(crate) static FS_JIT_CONTEXT_REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many times FS wrote the flat register image back into
+    /// architectural state on this thread (#10).
+    pub(crate) static FS_JIT_COMMITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
@@ -395,6 +398,10 @@ impl<T: TimingModel> HelmEngine<T> {
     }
 
     fn commit_aarch64_jit_state(&mut self, flat_regs: &mut [u64], retired_insns: u64) {
+        #[cfg(test)]
+        if self.active_mode() == ExecMode::System {
+            FS_JIT_COMMITS.with(|n| n.set(n.get() + 1));
+        }
         let flat_regs = <&mut [u64; regs::REG_COUNT]>::try_from(flat_regs)
             .expect("aarch64 flat register image");
         let a64_mut = self
