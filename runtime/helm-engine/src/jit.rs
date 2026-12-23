@@ -30,6 +30,10 @@ thread_local! {
     /// How many times FS wrote the flat register image back into
     /// architectural state on this thread (#10).
     pub(crate) static FS_JIT_COMMITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many times an FS dispatch translated its fetch address through the
+    /// MMU (as opposed to reusing a translation it already had) on this thread
+    /// (#116).
+    pub(crate) static FS_JIT_FETCH_TRANSLATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
@@ -855,6 +859,8 @@ impl<T: TimingModel> HelmEngine<T> {
                 } else {
                     None
                 };
+                #[cfg(test)]
+                FS_JIT_FETCH_TRANSLATIONS.with(|n| n.set(n.get() + 1));
                 let result = mmu::translate_cfg(
                     &mmu_cfg,
                     va,
