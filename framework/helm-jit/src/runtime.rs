@@ -515,7 +515,7 @@ pub fn probe_block_cache(
     }
     stats.block_cache_misses.inc();
     match cache.rejected(key) {
-        Some(rejected) => BlockCacheProbe::Rejected(rejected.clone()),
+        Some(rejected) => BlockCacheProbe::Rejected(*rejected),
         None => BlockCacheProbe::Miss,
     }
 }
@@ -712,21 +712,85 @@ pub unsafe fn execute_compiled_block(
     retired: &mut u64,
     budget_remaining: &mut u64,
 ) -> u64 {
+    debug_assert!(
+        block_is_current(block),
+        "block compiled before an arena flush is about to run"
+    );
+    unsafe {
+        execute_compiled_entry(
+            stats,
+            block.entry,
+            block.insn_count,
+            flat_regs,
+            mem_ptr,
+            retired,
+            budget_remaining,
+        )
+    }
+}
+
+/// Whether `block`'s code is still in its arena: no flush since it was compiled.
+fn block_is_current(block: &CompiledBlock) -> bool {
+    match (block.arena(), block.generation()) {
+        (Some(arena), Some(generation)) => arena.generation() == generation,
+        _ => true,
+    }
+}
+
+/// Execute a cache hit without touching the block it came from (#126).
+///
+/// # Safety
+/// As [`execute_compiled_block`].
+#[allow(unsafe_code)]
+unsafe fn execute_cached(
+    cache: &JitCache,
+    stats: &JitPerfStats,
+    hit: &CacheLookup,
+    flat_regs: &mut [u64],
+    mem_ptr: *mut u8,
+    retired: &mut u64,
+    budget_remaining: &mut u64,
+) -> u64 {
+    debug_assert!(
+        cache.block_of(hit).is_some_and(block_is_current),
+        "a cache hit is about to run a block that is gone or predates an arena flush"
+    );
+    unsafe {
+        execute_compiled_entry(
+            stats,
+            hit.entry(),
+            hit.insn_count(),
+            flat_regs,
+            mem_ptr,
+            retired,
+            budget_remaining,
+        )
+    }
+}
+
+/// Run the compiled code at `entry`, which retires at most `insn_count`
+/// guest instructions, and account for what it retired.
+///
+/// # Safety
+/// As [`execute_compiled_block`]; `entry` must stay mapped while it runs.
+#[allow(unsafe_code)]
+unsafe fn execute_compiled_entry(
+    stats: &JitPerfStats,
+    entry: crate::block::JitBlockFn,
+    insn_count: u32,
+    flat_regs: &mut [u64],
+    mem_ptr: *mut u8,
+    retired: &mut u64,
+    budget_remaining: &mut u64,
+) -> u64 {
     // Start the per-exit retired slot at the chain bias rather than 0 (see
     // below). The bias is 0 unless fewer than a chain budget's worth of
     // instructions are left; only then can the block itself be too long.
     let bias = crate::block::chain_bias(*budget_remaining);
-    if bias != 0 && u64::from(block.insn_count) > *budget_remaining {
+    if bias != 0 && u64::from(insn_count) > *budget_remaining {
         return crate::block::EXIT_BUDGET;
     }
     stats.blocks_executed.inc();
-    debug_assert!(
-        match (block.arena(), block.generation()) {
-            (Some(arena), Some(generation)) => arena.generation() == generation,
-            _ => true,
-        },
-        "block compiled before an arena flush is about to run"
-    );
     // Starting the per-exit retired slot at the bias rather than 0 keeps
     // stale values from earlier blocks out of the count when the current
     // block doesn't set it, and makes chained exits stop jumping on once the
@@ -735,7 +799,7 @@ pub unsafe fn execute_compiled_block(
     if let Some(slot) = flat_regs.get_mut(crate::regs::REG_JIT_RETIRED) {
         *slot = bias;
     }
-    let exit_code = (block.entry)(flat_regs.as_mut_ptr(), mem_ptr);
+    let exit_code = entry(flat_regs.as_mut_ptr(), mem_ptr);
     // Re-zero XZR: stencils like SUBS_IMM (used for CMP) write their result
     // to rd which may be the XZR slot. Without this, the next block sees a
     // non-zero XZR and ORR-based MOV (MOV Xd, Xm = ORR Xd, XZR, Xm) breaks.
@@ -756,7 +820,7 @@ pub unsafe fn execute_compiled_block(
     let block_insns = if actual_retired > 0 || exit_code == crate::block::EXIT_EXCEPTION {
         actual_retired
     } else {
-        u64::from(block.insn_count)
+        u64::from(insn_count)
     };
     *retired = retired.saturating_add(block_insns);
     *budget_remaining = budget_remaining.saturating_sub(block_insns);
@@ -804,9 +868,10 @@ pub unsafe fn maybe_promote_and_execute<B: JitBackend + ?Sized>(
     let _ = cache.promote(pc, promoted, JitTier::Dynasm);
     match probe_block_cache(cache, stats, pc) {
         BlockCacheProbe::Hit(hit) => PromotionResolution::Executed {
-            exit_code: execute_compiled_block(
+            exit_code: execute_cached(
+                cache,
                 stats,
-                &hit.block,
+                &hit,
                 flat_regs,
                 mem_ptr,
                 retired,
@@ -855,9 +920,10 @@ pub unsafe fn execute_cache_hit<B: JitBackend + ?Sized>(
         }
     }
 
-    execute_compiled_block(
+    execute_cached(
+        cache,
         stats,
-        &hit.block,
+        &hit,
         flat_regs,
         mem_ptr,
         retired,
@@ -1015,10 +1081,10 @@ pub fn resolve_aarch64_compile_miss<H: JitRuntimeHost, B: JitBackend + ?Sized>(
                 }
             }
 
-            let opcode = unsupported_opcode().map(std::sync::Arc::<str>::from);
+            let opcode = unsupported_opcode().map(|name| crate::cache::intern_opcode_name(&name));
             cache.note_rejected(key, reason, opcode);
             match cache.rejected(key) {
-                Some(rejected) => CompileMissResolution::Refused(rejected.clone()),
+                Some(rejected) => CompileMissResolution::Refused(*rejected),
                 None => unreachable!("a refusal was just noted"),
             }
         }
@@ -1461,7 +1527,7 @@ mod tests {
 
         match probe_block_cache(&mut cache, &stats, 0x1000) {
             BlockCacheProbe::Hit(hit) => {
-                assert_eq!(hit.block.guest_pc, 0x1000);
+                assert_eq!(cache.block_of(&hit).unwrap().guest_pc, 0x1000);
                 assert_eq!(hit.exec_count, 1);
             }
             BlockCacheProbe::Miss | BlockCacheProbe::Rejected(_) => panic!("expected cache hit"),

@@ -853,6 +853,18 @@ impl<T: TimingModel> HelmEngine<T> {
         Ok(())
     }
 
+    /// The physical page the active vCPU's fetch cache maps `va` to, if it
+    /// holds `va`'s page: a guess for prefetching, not a translation (#126).
+    /// Before `build_aarch64_jit_dispatch_context` the cache may still be
+    /// keyed for an earlier translation regime; a stale answer only makes the
+    /// guess wrong.
+    #[inline]
+    fn peek_aarch64_jit_fetch_page(&self, va: u64) -> Option<u64> {
+        let board = self.session.aarch64()?.machine()?;
+        let vcpu = board.vcpus.get(self.active_fs_vcpu)?;
+        vcpu.fs.jit_fetch.lookup(va).map(|pa| pa >> 12)
+    }
+
     /// Translate `va` for instruction fetch through the active vCPU's TLB, as
     /// the interpreter's fetch does. Identity while the MMU is off; `None` when
     /// the translation faults.
@@ -1359,8 +1371,31 @@ impl<T: TimingModel> HelmEngine<T> {
         // way out of this function. Debug builds assert it where the
         // interpreter is entered and where the image would be rebuilt.
         let mut fs_resume: Option<usize> = None;
+        // The key of the last block start looked up, to guess the next one's.
+        let mut last_key: Option<helm_jit::cache::BlockKey> = None;
 
         while budget_remaining > 0 {
+            // Start loading the block-cache line of the likely next block
+            // start, so that its probe after the per-dispatch work below
+            // (vCPU pick, context, fetch translation) does not wait for memory
+            // (#126). On the virtual page of the last block start, the code
+            // comes from the same physical page; elsewhere the page is not
+            // known until the fetch is translated. A wrong guess, such as a
+            // PC an interrupt is about to replace, only wastes the load.
+            if let (Some(cache), Some(last)) = (self.jit_cache.as_ref(), last_key) {
+                let next_pc = flat_regs[regs::REG_PC];
+                let page = if last.page == helm_jit::cache::BlockKey::UNTAGGED
+                    || (next_pc ^ last.pc) >> 12 == 0
+                {
+                    Some(last.page)
+                } else {
+                    self.peek_aarch64_jit_fetch_page(next_pc)
+                };
+                if let Some(page) = page {
+                    cache.prefetch(helm_jit::cache::BlockKey::tagged(next_pc, page));
+                }
+            }
+
             // SE has no address spaces to tell when the guest wrote code:
             // the `IC` it ran (in the interpreter, as compiled code never
             // contains one) is the only signal, and it is acted on before any
@@ -1611,6 +1646,7 @@ impl<T: TimingModel> HelmEngine<T> {
             } else {
                 helm_jit::cache::BlockKey::from(pc)
             };
+            last_key = Some(key);
 
             let probe = match self.jit_cache.as_mut() {
                 Some(cache) => probe_block_cache(cache, &self.jit_stats, key),
@@ -1989,14 +2025,14 @@ impl<T: TimingModel> HelmEngine<T> {
             // The first instruction was refused, now or before: do not decode
             // and compile it again, interpret past it. No borrow of the block
             // cache is alive here, and the interpreter may invalidate it.
-            let lone_sysreg = (fs_mode && is_lone_fs_sysreg(rejected.opcode.as_deref()))
+            let lone_sysreg = (fs_mode && is_lone_fs_sysreg(rejected.opcode))
                 .then(|| self.lone_fs_sysreg_snapshot(pc));
             match resolve_rejected_start(
                 self,
                 &mut flat_regs,
                 &mut retired,
                 budget_remaining,
-                rejected.opcode.as_deref(),
+                rejected.opcode,
                 rejected.reason,
                 runtime_config,
             ) {

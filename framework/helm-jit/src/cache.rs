@@ -3,7 +3,7 @@
 #![allow(missing_docs)]
 
 use crate::arena::CodeArena;
-use crate::block::CompiledBlock;
+use crate::block::{CompiledBlock, JitBlockFn};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -76,51 +76,136 @@ impl From<u64> for BlockKey {
 }
 
 /// A block start that no backend could compile.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct RejectedStart {
     key: BlockKey,
     /// Why the backend refused it, if it said.
     pub reason: Option<&'static str>,
-    /// Name of the refused opcode, for the reject histogram. Shared, so
-    /// that the probe every interpreted block start makes copies it without
-    /// allocating (#111).
-    pub opcode: Option<Arc<str>>,
+    /// Name of the refused opcode, for the reject histogram. Interned (see
+    /// [`intern_opcode_name`]), so that the probe every interpreted block
+    /// start makes copies it without allocating (#111) or touching a
+    /// reference count (#126).
+    pub opcode: Option<&'static str>,
 }
 
-/// Cached entry: stores the full key for tag comparison.
+/// `name` as a string that lives for the rest of the run, allocated once per
+/// distinct name.
+///
+/// Opcode names are a small fixed set, and a name is interned only when a
+/// block start is refused, never on the dispatch path; the probe then copies
+/// the reference instead of cloning an `Arc<str>`, an atomic on every
+/// interpreted block start (#126).
+pub fn intern_opcode_name(name: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut names = NAMES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&interned) = names.get(name) {
+        return interned;
+    }
+    let interned: &'static str = Box::leak(name.into());
+    names.insert(interned);
+    interned
+}
+
+/// Cached entry: the block itself, for everything but the dispatch probe.
 struct CacheEntry {
     /// PC and physical page of the cached block.
     key: BlockKey,
     /// The compiled block (shared ownership so the cache can be cleared
     /// without invalidating in-flight block references).
     block: Arc<CompiledBlock>,
-    /// Number of times this block has been executed.
-    exec_count: u32,
-    /// Which tier compiled this block.
-    tier: JitTier,
-    /// Monotonic touch sequence used for LRU victim selection.
-    last_touch: u64,
 }
 
+/// One way of a set as the dispatch probe sees it: what running the block
+/// needs, kept inline so that a probe reads a single host cache line and
+/// never the block (#126). [`JitCache::entries`] holds the block; the two
+/// are always updated together.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct HotWay {
+    /// Guest PC of the block; meaningless while `entry` is `None`.
+    pc: u64,
+    /// Physical page of the block (see [`BlockKey::page`]).
+    page: u64,
+    /// Entry point of the block's code; `None` marks an empty way.
+    entry: Option<JitBlockFn>,
+    /// Number of times this block has been executed.
+    exec_count: u32,
+    /// Guest instructions the block holds. Blocks hold at most
+    /// [`crate::block::MAX_BLOCK_INSNS`] and traces
+    /// [`crate::trace::TRACE_MAX_INSNS`], far below `u16::MAX`.
+    insn_count: u16,
+    /// Which tier compiled this block.
+    tier: JitTier,
+    /// Whether this way was used more recently than the other way of its
+    /// set. With two ways that is the whole LRU order: the victim is the way
+    /// without it, exactly the one a per-entry touch clock would pick.
+    recent: bool,
+}
+
+impl HotWay {
+    const EMPTY: Self = Self {
+        pc: 0,
+        page: 0,
+        entry: None,
+        exec_count: 0,
+        insn_count: 0,
+        tier: JitTier::Stencil,
+        recent: false,
+    };
+
+    fn holds(&self, key: BlockKey) -> bool {
+        self.entry.is_some() && self.pc == key.pc && self.page == key.page
+    }
+}
+
+/// The probe side of one set, aligned so that it is exactly one host cache
+/// line (#126).
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+struct HotSet {
+    ways: [HotWay; CACHE_WAYS],
+}
+
+impl HotSet {
+    const EMPTY: Self = Self {
+        ways: [HotWay::EMPTY; CACHE_WAYS],
+    };
+}
+
+const _: () = assert!(std::mem::size_of::<HotSet>() == 64);
+
 /// Result of a cache lookup with heat tracking.
+///
+/// It carries what running the block needs rather than a reference to the
+/// block: taking one would cost an atomic on the block's own cache line on
+/// every dispatch (#126). The block cannot be dropped while it runs, because
+/// only `&mut JitCache` can drop it and the caller holds that borrow across
+/// execution; [`JitCache::block_of`] reaches the block itself.
 pub struct CacheLookup {
-    /// The compiled block.
-    pub block: Arc<CompiledBlock>,
+    entry: JitBlockFn,
+    insn_count: u32,
     /// Number of executions (after incrementing).
     pub exec_count: u32,
     /// Which tier compiled this block.
     pub tier: JitTier,
+    /// Index of the entry, for [`JitCache::block_of`].
+    index: usize,
 }
 
 impl CacheLookup {
     /// Entry point of the block's code.
-    pub fn entry(&self) -> crate::block::JitBlockFn {
-        self.block.entry
+    pub fn entry(&self) -> JitBlockFn {
+        self.entry
     }
 
     /// Guest instructions the block holds.
     pub fn insn_count(&self) -> u32 {
-        self.block.insn_count
+        self.insn_count
     }
 }
 
@@ -137,15 +222,20 @@ impl CacheLookup {
 pub struct JitCache {
     /// Arena the blocks live in; created on first use unless given.
     arena: Option<Arc<CodeArena>>,
+    /// The cached blocks, `CACHE_WAYS` consecutive entries per set.
     entries: Vec<Option<CacheEntry>>,
+    /// What the dispatch probe reads, one cache line per set: a copy of each
+    /// entry's key and run-time fields plus the heat and LRU state (#126).
+    /// Derived like the rest of the cache (none of it is checkpointed: a
+    /// restored machine starts with an empty cache), and kept in step with
+    /// `entries` by `store` and `remove`.
+    hot: Vec<HotSet>,
     /// Number of blocks currently cached.
     count: usize,
     /// Number of blocks promoted from stencil to dynasm.
     promotions: u64,
     /// Number of cache entries evicted due to index collisions.
     evictions: u64,
-    /// Monotonic counter for LRU ordering.
-    touch_clock: u64,
     /// Entry indices of the cached blocks of each tagged physical page.
     page_blocks: HashMap<u64, Vec<usize>>,
     /// For each guest PC, the entry indices of the blocks with an exit that
@@ -194,10 +284,10 @@ impl JitCache {
         Self {
             arena: None,
             entries,
+            hot: vec![HotSet::EMPTY; CACHE_SETS],
             count: 0,
             promotions: 0,
             evictions: 0,
-            touch_clock: 0,
             page_blocks: HashMap::new(),
             callers: HashMap::new(),
             rejects: vec![None; REJECT_SIZE],
@@ -229,27 +319,29 @@ impl JitCache {
         base..(base + CACHE_WAYS)
     }
 
+    /// Make `idx` the most recently used way of its set.
     #[inline]
-    fn next_touch(&mut self) -> u64 {
-        self.touch_clock = self.touch_clock.saturating_add(1);
-        self.touch_clock
+    fn touch(&mut self, idx: usize) {
+        for (way, hot) in self.hot[idx / CACHE_WAYS].ways.iter_mut().enumerate() {
+            hot.recent = way == idx % CACHE_WAYS;
+        }
     }
 
     fn find_entry_index(&self, key: BlockKey) -> Option<usize> {
         let set_idx = Self::set_index(key);
-        self.entries[Self::set_range(set_idx)]
+        self.hot[set_idx]
+            .ways
             .iter()
-            .position(|entry| entry.as_ref().is_some_and(|e| e.key == key))
+            .position(|way| way.holds(key))
             .map(|pos| set_idx * CACHE_WAYS + pos)
     }
 
-    /// Host addresses a probe of `key` may read: the entries of its set.
+    /// Host addresses a probe of `key` may read: the probe side of its set.
     #[cfg(test)]
     fn probe_footprint(&self, key: BlockKey) -> std::ops::Range<usize> {
-        let ways = Self::set_range(Self::set_index(key));
-        let size = std::mem::size_of::<Option<CacheEntry>>();
-        let base = self.entries.as_ptr() as usize;
-        base + ways.start * size..base + ways.end * size
+        let set = &self.hot[Self::set_index(key)];
+        let base = set as *const HotSet as usize;
+        base..base + std::mem::size_of::<HotSet>()
     }
 
     /// Look up a compiled block (immutable, no heat tracking).
@@ -258,20 +350,59 @@ impl JitCache {
             .and_then(|idx| self.entries[idx].as_ref().map(|e| Arc::clone(&e.block)))
     }
 
-    /// Look up a compiled block and increment its execution count.
+    /// Look up a compiled block for running it: count the execution and make
+    /// it the most recently used way of its set.
     ///
-    /// Returns the block, updated execution count, and compilation tier.
+    /// Returns what running the block needs, the updated execution count and
+    /// the compilation tier. It reads one host cache line and takes no
+    /// reference on the block (#126).
     pub fn lookup_hot(&mut self, key: impl Into<BlockKey>) -> Option<CacheLookup> {
-        let idx = self.find_entry_index(key.into())?;
-        let touch = self.next_touch();
-        let entry = self.entries[idx].as_mut()?;
-        entry.exec_count = entry.exec_count.saturating_add(1);
-        entry.last_touch = touch;
+        let key = key.into();
+        let set_idx = Self::set_index(key);
+        let set = &mut self.hot[set_idx];
+        let way = set.ways.iter().position(|w| w.holds(key))?;
+        set.ways[way ^ 1].recent = false;
+        let hot = &mut set.ways[way];
+        hot.recent = true;
+        hot.exec_count = hot.exec_count.saturating_add(1);
         Some(CacheLookup {
-            block: Arc::clone(&entry.block),
-            exec_count: entry.exec_count,
-            tier: entry.tier,
+            entry: hot.entry?,
+            insn_count: u32::from(hot.insn_count),
+            exec_count: hot.exec_count,
+            tier: hot.tier,
+            index: set_idx * CACHE_WAYS + way,
         })
+    }
+
+    /// Start loading the host cache line a probe of `key` reads, so that a
+    /// probe made a little later finds it in cache (#126). Has no effect on
+    /// what any lookup returns; a wrong guess only costs a wasted load.
+    #[inline]
+    #[allow(unsafe_code)]
+    pub fn prefetch(&self, key: BlockKey) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            let line = (&raw const self.hot[Self::set_index(key)]).cast::<i8>();
+            // SAFETY: a prefetch reads nothing architecturally and cannot
+            // fault; `line` points into `self.hot` anyway. SSE is part of the
+            // x86-64 baseline.
+            #[allow(unused_unsafe)]
+            unsafe {
+                _mm_prefetch::<_MM_HINT_T0>(line);
+            };
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = key;
+    }
+
+    /// The block a [`Self::lookup_hot`] hit refers to, while it is cached.
+    pub fn block_of(&self, hit: &CacheLookup) -> Option<&CompiledBlock> {
+        self.entries
+            .get(hit.index)?
+            .as_ref()
+            .map(|e| &*e.block)
+            .filter(|block| block.entry as usize == hit.entry as usize)
     }
 
     /// Insert a compiled block into the cache.
@@ -295,26 +426,42 @@ impl JitCache {
             .find_entry_index(key)
             .or_else(|| set.clone().find(|&idx| self.entries[idx].is_none()))
             .or_else(|| {
+                // Both ways are full: evict the least recently used one.
                 self.evictions += 1;
-                set.min_by_key(|&idx| self.entries[idx].as_ref().map(|e| e.last_touch))
+                let hot = &self.hot[set.start / CACHE_WAYS].ways;
+                set.clone()
+                    .find(|&idx| !hot[idx % CACHE_WAYS].recent)
+                    .or(Some(set.start))
             })
             .expect("a set has at least one way");
 
         self.remove(idx);
 
-        let last_touch = self.next_touch();
         self.add_callers(idx, &block);
+        self.hot[idx / CACHE_WAYS].ways[idx % CACHE_WAYS] = HotWay {
+            pc: key.pc,
+            page: key.page,
+            entry: Some(block.entry),
+            exec_count: 0,
+            insn_count: Self::hot_insn_count(&block),
+            tier,
+            recent: false,
+        };
+        self.touch(idx);
         self.entries[idx] = Some(CacheEntry {
             key,
             block: Arc::new(block),
-            exec_count: 0,
-            tier,
-            last_touch,
         });
         self.count += 1;
         if page != BlockKey::UNTAGGED {
             self.page_blocks.entry(page).or_default().push(idx);
         }
+    }
+
+    /// `block.insn_count` as [`HotWay::insn_count`] holds it.
+    fn hot_insn_count(block: &CompiledBlock) -> u16 {
+        debug_assert!(u16::try_from(block.insn_count).is_ok());
+        u16::try_from(block.insn_count).unwrap_or(u16::MAX)
     }
 
     /// Index the exits of `block`, which is about to be stored at `idx`.
@@ -346,6 +493,7 @@ impl JitCache {
         self.unlink_block(key);
         self.remove_callers(idx);
         self.entries[idx] = None;
+        self.hot[idx / CACHE_WAYS].ways[idx % CACHE_WAYS] = HotWay::EMPTY;
         self.count -= 1;
         remove_index(&mut self.page_blocks, key.page, idx);
     }
@@ -385,7 +533,7 @@ impl JitCache {
         &mut self,
         key: impl Into<BlockKey>,
         reason: Option<&'static str>,
-        opcode: Option<Arc<str>>,
+        opcode: Option<&'static str>,
     ) {
         let key = key.into();
         self.rejects[Self::reject_index(key)] = Some(RejectedStart {
@@ -427,13 +575,17 @@ impl JitCache {
         self.remove_callers(idx);
         self.add_callers(idx, &block);
 
-        let touch = self.next_touch();
+        let insn_count = Self::hot_insn_count(&block);
+        let entry_fn = block.entry;
         let Some(entry) = &mut self.entries[idx] else {
             return false;
         };
         entry.block = Arc::new(block);
-        entry.tier = tier;
-        entry.last_touch = touch;
+        let hot = &mut self.hot[idx / CACHE_WAYS].ways[idx % CACHE_WAYS];
+        hot.entry = Some(entry_fn);
+        hot.insn_count = insn_count;
+        hot.tier = tier;
+        self.touch(idx);
         self.promotions += 1;
 
         self.link_waiters(key);
@@ -466,8 +618,8 @@ impl JitCache {
         for entry in &mut self.entries {
             *entry = None;
         }
+        self.hot.fill(HotSet::EMPTY);
         self.count = 0;
-        self.touch_clock = 0;
         self.page_blocks.clear();
         self.callers.clear();
         self.rejects.fill(None);
