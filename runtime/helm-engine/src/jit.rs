@@ -859,49 +859,38 @@ impl<T: TimingModel> HelmEngine<T> {
     /// The physical address a dispatch at `va` fetches from, for its block key.
     /// Answered from the vCPU's [`crate::fs::JitFetchCache`] when it holds the
     /// page; that is sound only here, after `build_aarch64_jit_dispatch_context`
-    /// has brought the cache's key up to date for this dispatch. An MMU probe
-    /// must see every translation, so a probed run always translates.
+    /// has brought the cache's key up to date for this dispatch.
     fn translate_aarch64_jit_dispatch_fetch(&mut self, va: u64) -> Option<u64> {
-        let mmu_probed = self.probes.mmu.has_listeners();
-        if !mmu_probed {
-            let active_fs_vcpu = self.active_fs_vcpu;
-            let board = self
-                .session
-                .aarch64_mut()
-                .and_then(Aarch64Core::machine_mut)?;
-            let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
-            if let Some(pa) = board.vcpus[vcpu_idx].fs.jit_fetch.lookup(va) {
-                return Some(pa);
-            }
-        }
-        let pa = self.translate_aarch64_jit_fetch(va)?;
-        if !mmu_probed {
-            let active_fs_vcpu = self.active_fs_vcpu;
-            let board = self
-                .session
-                .aarch64_mut()
-                .and_then(Aarch64Core::machine_mut)?;
-            let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
-            board.vcpus[vcpu_idx].fs.jit_fetch.insert(va, pa);
-        }
-        Some(pa)
+        self.translate_aarch64_jit_fetch_with(va, true)
     }
 
     fn translate_aarch64_jit_fetch(&mut self, va: u64) -> Option<u64> {
+        self.translate_aarch64_jit_fetch_with(va, false)
+    }
+
+    /// Translate an instruction fetch at `va`. With `cached`, consult and fill
+    /// the vCPU's fetch cache, except while an MMU probe is listening: it must
+    /// see every translation.
+    #[inline]
+    fn translate_aarch64_jit_fetch_with(&mut self, va: u64, cached: bool) -> Option<u64> {
         let active_fs_vcpu = self.active_fs_vcpu;
+        let mmu_probed = self.probes.mmu.has_listeners();
+        let cached = cached && !mmu_probed;
         let (pa, mmu_stats) = {
             let board = self
                 .session
                 .aarch64_mut()
                 .and_then(Aarch64Core::machine_mut)?;
             let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
-            let mmu_cfg = MmuConfig::from_arch(&board.vcpus[vcpu_idx].arch);
+            let vcpu = &mut board.vcpus[vcpu_idx];
+            if cached {
+                if let Some(pa) = vcpu.fs.jit_fetch.lookup(va) {
+                    return Some(pa);
+                }
+            }
+            let mmu_cfg = MmuConfig::from_arch(&vcpu.arch);
             if mmu_cfg.mmu_enabled() {
-                let before = if self.probes.mmu.has_listeners() {
-                    Some(board.vcpus[vcpu_idx].fs.tlb.stats())
-                } else {
-                    None
-                };
+                let before = mmu_probed.then(|| vcpu.fs.tlb.stats());
                 #[cfg(test)]
                 FS_JIT_FETCH_TRANSLATIONS.with(|n| n.set(n.get() + 1));
                 let result = mmu::translate_cfg(
@@ -909,11 +898,15 @@ impl<T: TimingModel> HelmEngine<T> {
                     va,
                     MmuAccess::Execute,
                     board.sys_mem.as_mut(),
-                    Some(&mut board.vcpus[vcpu_idx].fs.tlb),
+                    Some(&mut vcpu.fs.tlb),
                 )
                 .ok();
-                let after = before.map(|_| board.vcpus[vcpu_idx].fs.tlb.stats());
-                (result?, before.zip(after))
+                let after = before.map(|_| vcpu.fs.tlb.stats());
+                let pa = result?;
+                if cached {
+                    vcpu.fs.jit_fetch.insert(va, pa);
+                }
+                (pa, before.zip(after))
             } else {
                 (va, None)
             }
