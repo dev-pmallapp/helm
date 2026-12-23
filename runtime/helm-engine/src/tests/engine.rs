@@ -5774,8 +5774,8 @@ fn fs_jit_compiles_plain_sysreg_accesses_without_a_fallback() {
 #[test]
 fn fs_jit_sysreg_accesses_trap_and_undef_like_the_interpreter() {
     // Two words: an UNDEF raised from inside `read_sysreg`/`write_sysreg` is
-    // entered with PC already one past the vector (an interpreter defect of
-    // its own); the JIT hands such accesses to the interpreter, so both agree.
+    // entered with PC already one past the vector (#117); the JIT hands such
+    // accesses to the interpreter, so both agree.
     let park = [encode_b(0), encode_b(0)];
     // VBAR_ELx = 0x2000: synchronous exceptions from the current EL with SP0
     // (+0x000) or SP_ELx (+0x200) and from a lower EL (+0x400) all park.
