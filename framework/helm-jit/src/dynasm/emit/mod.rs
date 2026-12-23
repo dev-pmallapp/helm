@@ -303,7 +303,7 @@ pub fn emit_insn(
         | Opcode::Hvc
         | Opcode::Smc
         | Opcode::Nop
-        | Opcode::Brk => system::emit_system(ops, insn, insn_idx),
+        | Opcode::Brk => system::emit_system(ops, insn, insn_idx, fs),
 
         // Everything else: unsupported — stop block compilation
         _ => None,
