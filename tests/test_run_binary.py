@@ -9,6 +9,19 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "examples" / "se" / "run_binary.py"
 
 
+def _subprocess_env(tmp_path: Path) -> dict[str, str]:
+    """Environment for the script under test.
+
+    tmp_path comes first so the fake `_helm_ng` shadows the real extension;
+    python/ follows so `from helm.resources import ...` (run_binary.py, since
+    387fba3) finds the helm package. Without it all tests fail with
+    ModuleNotFoundError (#149).
+    """
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(ROOT / "python")])
+    return env
+
+
 def _copy_script(tmp_path: Path) -> Path:
     script = tmp_path / "examples" / "se" / "run_binary.py"
     script.parent.mkdir(parents=True, exist_ok=True)
@@ -89,8 +102,7 @@ def test_run_binary_exits_nonzero_on_exception(tmp_path: Path) -> None:
     binary = tmp_path / "guest.bin"
     binary.write_bytes(b"\x7fELF")
 
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(tmp_path)
+    env = _subprocess_env(tmp_path)
     env["HELM_TEST_RUN_RESULT"] = "exception:boom"
 
     result = _run_script(script, env, "--binary", str(binary), "--max-insns", "1")
@@ -107,8 +119,7 @@ def test_run_binary_exits_nonzero_on_unsupported(tmp_path: Path) -> None:
     binary = tmp_path / "guest.bin"
     binary.write_bytes(b"\x7fELF")
 
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(tmp_path)
+    env = _subprocess_env(tmp_path)
     env["HELM_TEST_RUN_RESULT"] = "unsupported"
 
     result = _run_script(script, env, "--binary", str(binary), "--max-insns", "1")
@@ -125,8 +136,7 @@ def test_run_binary_reports_unimplemented_instructions_to_user(tmp_path: Path) -
     binary = tmp_path / "guest.bin"
     binary.write_bytes(b"\x7fELF")
 
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(tmp_path)
+    env = _subprocess_env(tmp_path)
     env["HELM_TEST_RUN_RESULT"] = "exception:boom"
     env["HELM_TEST_HAS_UNIMPL"] = "1"
     env["HELM_TEST_UNIMPL_COUNT"] = "3"
