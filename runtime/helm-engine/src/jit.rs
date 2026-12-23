@@ -30,6 +30,10 @@ thread_local! {
     /// How many times FS wrote the flat register image back into
     /// architectural state on this thread (#10).
     pub(crate) static FS_JIT_COMMITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many times an FS dispatch translated its fetch address through the
+    /// MMU (as opposed to reusing a translation it already had) on this thread
+    /// (#116).
+    pub(crate) static FS_JIT_FETCH_TRANSLATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
@@ -317,6 +321,7 @@ impl<T: TimingModel> HelmEngine<T> {
             });
             if !current {
                 vcpu.fs.jit_tlb.clear();
+                vcpu.fs.jit_fetch.clear();
                 vcpu.fs.jit_tlb_key = Some(crate::fs::JitTlbKey {
                     mmu: ctx.mmu_cfg,
                     tlb_generation,
@@ -324,7 +329,14 @@ impl<T: TimingModel> HelmEngine<T> {
                 });
             } else {
                 #[cfg(feature = "jit-tlb-verify")]
-                crate::fs::audit_jit_tlb(&ctx.mmu_cfg, &vcpu.fs.jit_tlb, &mut board.sys_mem);
+                {
+                    crate::fs::audit_jit_tlb(&ctx.mmu_cfg, &vcpu.fs.jit_tlb, &mut board.sys_mem);
+                    crate::fs::audit_jit_fetch(
+                        &ctx.mmu_cfg,
+                        &vcpu.fs.jit_fetch,
+                        &mut board.sys_mem,
+                    );
+                }
             }
             return Some(ctx as *mut crate::fs::JitFsMem as *mut u8);
         }
@@ -357,11 +369,15 @@ impl<T: TimingModel> HelmEngine<T> {
             };
             if fs.jit_tlb_key != Some(key) {
                 fs.jit_tlb.clear();
+                fs.jit_fetch.clear();
                 fs.jit_tlb_key = Some(key);
             } else {
                 // The entries claim to be current: check that they are.
                 #[cfg(feature = "jit-tlb-verify")]
-                crate::fs::audit_jit_tlb(&mmu_cfg, &fs.jit_tlb, sys_mem);
+                {
+                    crate::fs::audit_jit_tlb(&mmu_cfg, &fs.jit_tlb, sys_mem);
+                    crate::fs::audit_jit_fetch(&mmu_cfg, &fs.jit_fetch, sys_mem);
+                }
             }
             let fs_tlb = (!mmu_probed).then_some(fs.jit_tlb.entries.as_mut_ptr());
             let ctx = fs_mem.insert(crate::fs::JitFsMem {
@@ -840,31 +856,57 @@ impl<T: TimingModel> HelmEngine<T> {
     /// Translate `va` for instruction fetch through the active vCPU's TLB, as
     /// the interpreter's fetch does. Identity while the MMU is off; `None` when
     /// the translation faults.
+    /// The physical address a dispatch at `va` fetches from, for its block key.
+    /// Answered from the vCPU's [`crate::fs::JitFetchCache`] when it holds the
+    /// page; that is sound only here, after `build_aarch64_jit_dispatch_context`
+    /// has brought the cache's key up to date for this dispatch.
+    fn translate_aarch64_jit_dispatch_fetch(&mut self, va: u64) -> Option<u64> {
+        self.translate_aarch64_jit_fetch_with(va, true)
+    }
+
     fn translate_aarch64_jit_fetch(&mut self, va: u64) -> Option<u64> {
+        self.translate_aarch64_jit_fetch_with(va, false)
+    }
+
+    /// Translate an instruction fetch at `va`. With `cached`, consult and fill
+    /// the vCPU's fetch cache, except while an MMU probe is listening: it must
+    /// see every translation.
+    #[inline]
+    fn translate_aarch64_jit_fetch_with(&mut self, va: u64, cached: bool) -> Option<u64> {
         let active_fs_vcpu = self.active_fs_vcpu;
+        let mmu_probed = self.probes.mmu.has_listeners();
+        let cached = cached && !mmu_probed;
         let (pa, mmu_stats) = {
             let board = self
                 .session
                 .aarch64_mut()
                 .and_then(Aarch64Core::machine_mut)?;
             let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
-            let mmu_cfg = MmuConfig::from_arch(&board.vcpus[vcpu_idx].arch);
+            let vcpu = &mut board.vcpus[vcpu_idx];
+            if cached {
+                if let Some(pa) = vcpu.fs.jit_fetch.lookup(va) {
+                    return Some(pa);
+                }
+            }
+            let mmu_cfg = MmuConfig::from_arch(&vcpu.arch);
             if mmu_cfg.mmu_enabled() {
-                let before = if self.probes.mmu.has_listeners() {
-                    Some(board.vcpus[vcpu_idx].fs.tlb.stats())
-                } else {
-                    None
-                };
+                let before = mmu_probed.then(|| vcpu.fs.tlb.stats());
+                #[cfg(test)]
+                FS_JIT_FETCH_TRANSLATIONS.with(|n| n.set(n.get() + 1));
                 let result = mmu::translate_cfg(
                     &mmu_cfg,
                     va,
                     MmuAccess::Execute,
                     board.sys_mem.as_mut(),
-                    Some(&mut board.vcpus[vcpu_idx].fs.tlb),
+                    Some(&mut vcpu.fs.tlb),
                 )
                 .ok();
-                let after = before.map(|_| board.vcpus[vcpu_idx].fs.tlb.stats());
-                (result?, before.zip(after))
+                let after = before.map(|_| vcpu.fs.tlb.stats());
+                let pa = result?;
+                if cached {
+                    vcpu.fs.jit_fetch.insert(va, pa);
+                }
+                (pa, before.zip(after))
             } else {
                 (va, None)
             }
@@ -1551,7 +1593,7 @@ impl<T: TimingModel> HelmEngine<T> {
             // PC that does not translate is not compiled: the interpreter
             // takes the instruction abort.
             let key = if fs_mode {
-                match self.translate_aarch64_jit_fetch(pc) {
+                match self.translate_aarch64_jit_dispatch_fetch(pc) {
                     Some(pa) => helm_jit::cache::BlockKey::tagged(pc, pa >> 12),
                     None => {
                         match self.interpret_one_aarch64_jit_insn(

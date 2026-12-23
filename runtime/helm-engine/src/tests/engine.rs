@@ -6096,3 +6096,139 @@ fn fs_jit_compiled_elr_spsr_then_eret_returns_like_the_interpreter() {
     let get = |k: &str| state.iter().find(|(n, _)| *n == k).unwrap().1;
     assert_eq!((get("current_el"), get("pc"), get("x0")), (1, 0x1804, 1));
 }
+
+// ── Issue #116: the fetch translation of every FS dispatch ──────────────
+
+/// `MOVZ X0, #imm` then `BR X5`: a block that says which copy of the code ran.
+#[cfg(feature = "jit")]
+fn fs_marker_block(imm: u16) -> [u32; 2] {
+    [0xD280_0000 | (u32::from(imm) << 5), 0xD61F_00A0]
+}
+
+/// Issue #116: FS blocks are keyed by the physical page they were read from,
+/// so every dispatch translated its PC: it rebuilt an `MmuConfig` from
+/// architectural state and ran the full translation, regime derivation and
+/// all, although the PC was on the page the dispatch before it translated and
+/// nothing that could change the answer had happened. On an idle L4Re guest
+/// that was a sixth of host time.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_dispatches_on_one_code_page_do_not_translate_the_fetch_address_each_time() {
+    const BLOCKS: u64 = 2_000;
+    let code = fs_dispatch_per_block_loop(1);
+    let mut engine = build_fs_mmu_engine(true, &code, |_, a| a.write_x(5, 0x1000));
+    crate::jit::FS_JIT_FETCH_TRANSLATIONS.with(|n| n.set(0));
+
+    assert_eq!(engine.run_jit(2 * BLOCKS), crate::StopReason::Quantum);
+
+    let ran = fs_board(&mut engine).vcpus[0].arch.read_x(0);
+    assert!(ran >= BLOCKS - 2, "the loop ran only {ran} blocks");
+    let translations = crate::jit::FS_JIT_FETCH_TRANSLATIONS.with(|n| n.get());
+    assert!(
+        translations * 10 < ran,
+        "{translations} fetch translations for {ran} dispatches on one code page"
+    );
+}
+
+/// Run the marker loop at VA 0x1000 (PA 0x1000 says 0xA, PA 0x2000 says 0xB)
+/// either compiled or interpreted, with `change` applied to the engine after
+/// ~1000 instructions, and return which copy ran last.
+#[cfg(feature = "jit")]
+fn fs_code_remap_marker(jit: bool, change: fn(&mut HelmEngine<VirtualTiming>)) -> u64 {
+    let code = fs_marker_block(0xA);
+    let mut engine = build_fs_mmu_engine(jit, &code, |m, a| {
+        let other: Vec<u8> = fs_marker_block(0xB)
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        m.ram.load_bytes(0x2000, &other);
+        // A second set of tables mapping the code VA to the other copy.
+        m.ram.load_bytes(0x14000, &(0x15000u64 | 0x3).to_le_bytes());
+        m.ram.load_bytes(0x15000, &(0x16000u64 | 0x3).to_le_bytes());
+        m.ram
+            .load_bytes(0x16000 + 8, &fs_test_leaf(0x2000).to_le_bytes());
+        a.write_x(5, 0x1000);
+    });
+    engine.post_callback_after(1_000, change);
+    let stop = if jit {
+        engine.run_jit(4_000)
+    } else {
+        engine.run(4_000)
+    };
+    assert_eq!(stop, crate::StopReason::Quantum);
+    fs_board(&mut engine).vcpus[0].arch.read_x(0)
+}
+
+/// The neighbour of the test above, issue #116: a reused fetch translation
+/// must die with everything that can change it. Here the code page is
+/// remapped and the TLB flushed between two dispatches at the same PC, and the
+/// next dispatch must run the code at the new frame, as the interpreter does.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_jit_fetch_follows_a_code_remap_after_a_tlb_flush() {
+    fn remap(e: &mut HelmEngine<VirtualTiming>) {
+        let board = fs_board(e);
+        fs_test_map(&mut board.sys_mem, 0x1000, 0x2000);
+        board.vcpus[0].fs.tlb.flush();
+    }
+    assert_eq!(fs_code_remap_marker(false, remap), 0xB, "interpreter");
+    assert_eq!(
+        fs_code_remap_marker(true, remap),
+        0xB,
+        "JIT ran the old frame"
+    );
+}
+
+/// Issue #116: moving TTBR0_EL1 to tables that map the PC elsewhere needs no
+/// TLB flush -- entries are tagged with the table base -- and the next
+/// dispatch must fetch through the new tables.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_jit_fetch_follows_a_ttbr_switch_without_a_tlb_flush() {
+    fn switch(e: &mut HelmEngine<VirtualTiming>) {
+        fs_board(e).vcpus[0].arch.ttbr0_el1 = 0x14000;
+    }
+    assert_eq!(fs_code_remap_marker(false, switch), 0xB, "interpreter");
+    assert_eq!(
+        fs_code_remap_marker(true, switch),
+        0xB,
+        "JIT fetched through the old tables"
+    );
+}
+
+/// Issue #116: the guest itself remaps its code page with a store to its own
+/// page table. The page-table tracker flushes the TLB on that store, and the
+/// next dispatch at the same PC must run the code at the new frame.
+#[cfg(feature = "jit")]
+#[test]
+fn fs_jit_fetch_follows_a_guest_store_to_its_own_page_table() {
+    let code = [
+        0xD280_0140, // MOVZ X0, #0xA
+        0xF900_00C7, // STR X7, [X6]   (the L3 entry for VA 0x1000)
+        0xD61F_00A0, // BR X5
+    ];
+    let run = |jit: bool| {
+        let mut engine = build_fs_mmu_engine(jit, &code, |m, a| {
+            // The new frame, laid out so that the interpreter, which fetches
+            // the instruction after the store through the new mapping, lands
+            // on the `BR` too.
+            let other: Vec<u8> = [0xD280_0160u32, 0xD503_201F, 0xD61F_00A0] // MOVZ X0, #0xB; NOP; BR X5
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            m.ram.load_bytes(0x2000, &other);
+            a.write_x(5, 0x1000);
+            a.write_x(6, FS_TEST_L3 + 8);
+            a.write_x(7, fs_test_leaf(0x2000));
+        });
+        let stop = if jit {
+            engine.run_jit(4_000)
+        } else {
+            engine.run(4_000)
+        };
+        assert_eq!(stop, crate::StopReason::Quantum);
+        fs_board(&mut engine).vcpus[0].arch.read_x(0)
+    };
+    assert_eq!(run(false), 0xB, "interpreter");
+    assert_eq!(run(true), 0xB, "JIT kept running the old frame");
+}

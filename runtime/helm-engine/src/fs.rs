@@ -55,6 +55,10 @@ pub struct FsState {
     /// What `jit_tlb` was filled under; see [`JitTlbKey`].
     #[cfg(feature = "jit")]
     pub(crate) jit_tlb_key: Option<JitTlbKey>,
+    /// Instruction-fetch translations FS dispatches already made, valid under
+    /// the same `jit_tlb_key` as `jit_tlb` and cleared with it (#116).
+    #[cfg(feature = "jit")]
+    pub(crate) jit_fetch: JitFetchCache,
     /// Cached set of currently reachable page-table pages for conservative
     /// TLB invalidation on guest page-table writes.
     page_table_tracker: PageTableTracker,
@@ -81,6 +85,8 @@ impl FsState {
             jit_tlb: helm_jit::helpers::JitFsTlb::new(),
             #[cfg(feature = "jit")]
             jit_tlb_key: None,
+            #[cfg(feature = "jit")]
+            jit_fetch: JitFetchCache::new(),
             page_table_tracker: PageTableTracker::default(),
             timing_mem_model: crate::TimingMemModel::new(crate::TimingMemModelConfig::default()),
             user_stage2_insn_abort_events: 0,
@@ -972,6 +978,82 @@ pub(crate) struct JitTlbKey {
     pub(crate) exclusive_active: bool,
 }
 
+const JIT_FETCH_CACHE_ENTRIES: usize = 16;
+
+/// The page translations of the PCs FS dispatches started at: VA page to PA
+/// page, direct-mapped. FS blocks are keyed by the physical page of their PC,
+/// so every dispatch needs one, and nearly all of them repeat the last few.
+///
+/// It is filled only by the dispatch's own fetch translation, which runs after
+/// the dispatcher has brought `jit_tlb_key` up to date, and it is cleared
+/// wherever `jit_tlb` is cleared, so an entry is valid exactly as long as an
+/// inline TLB entry would be: every input a translation depends on is in
+/// [`JitTlbKey`] or bumps it. It holds successful translations only, so a
+/// fetch that faults always reaches the MMU.
+#[cfg(feature = "jit")]
+pub(crate) struct JitFetchCache {
+    va_pages: [u64; JIT_FETCH_CACHE_ENTRIES],
+    pa_pages: [u64; JIT_FETCH_CACHE_ENTRIES],
+}
+
+#[cfg(feature = "jit")]
+impl JitFetchCache {
+    /// No VA page: page addresses have their low twelve bits clear.
+    const INVALID: u64 = u64::MAX;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            va_pages: [Self::INVALID; JIT_FETCH_CACHE_ENTRIES],
+            pa_pages: [0; JIT_FETCH_CACHE_ENTRIES],
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.va_pages = [Self::INVALID; JIT_FETCH_CACHE_ENTRIES];
+    }
+
+    #[inline]
+    fn index(va: u64) -> usize {
+        ((va >> 12) as usize) % JIT_FETCH_CACHE_ENTRIES
+    }
+
+    #[inline]
+    pub(crate) fn lookup(&self, va: u64) -> Option<u64> {
+        let i = Self::index(va);
+        (self.va_pages[i] == va & !0xFFF).then(|| self.pa_pages[i] | (va & 0xFFF))
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, va: u64, pa: u64) {
+        let i = Self::index(va);
+        self.va_pages[i] = va & !0xFFF;
+        self.pa_pages[i] = pa & !0xFFF;
+    }
+}
+
+/// Re-derive every valid entry of `cache` and panic on any that no longer
+/// says where its page is fetched from. The fetch counterpart of
+/// [`audit_jit_tlb`].
+#[cfg(all(feature = "jit", any(test, feature = "jit-tlb-verify")))]
+pub(crate) fn audit_jit_fetch(
+    cfg: &MmuConfig,
+    cache: &JitFetchCache,
+    sys_mem: &mut HelmAddressSpace,
+) {
+    for (&va, &pa) in cache.va_pages.iter().zip(cache.pa_pages.iter()) {
+        if va == JitFetchCache::INVALID {
+            continue;
+        }
+        let now = if cfg.mmu_enabled() {
+            mmu::translate_cfg(cfg, va, MmuAccess::Execute, sys_mem, None)
+                .unwrap_or_else(|_| panic!("JIT fetch cache: {va:#x} now faults"))
+        } else {
+            va
+        };
+        assert_eq!(now & !0xFFF, pa, "JIT fetch cache: stale entry for {va:#x}");
+    }
+}
+
 /// Re-derive every valid entry of `tlb` from the page tables and panic on any
 /// that no longer describes where its page lives. For `jit-tlb-verify` runs
 /// and tests: a wrong entry is a silent miscompare, this makes it a crash.
@@ -1037,6 +1119,8 @@ pub(crate) struct JitFsMem {
 #[cfg(feature = "jit")]
 struct JitInlineTlb<'a> {
     tlb: &'a mut helm_jit::helpers::JitFsTlb,
+    /// Valid under the same key as `tlb`, so dropped with it.
+    fetch: &'a mut JitFetchCache,
     key: &'a mut Option<JitTlbKey>,
     mmu_cfg: MmuConfig,
     /// An MMU probe is attached: it must see every translation, so nothing is
@@ -1070,11 +1154,13 @@ impl JitFsMem {
             page_table_tracker,
             jit_tlb,
             jit_tlb_key,
+            jit_fetch,
             ..
         } = fs;
         let probes = &*self.probes;
         let mut inline = JitInlineTlb {
             tlb: jit_tlb,
+            fetch: jit_fetch,
             key: jit_tlb_key,
             mmu_cfg: self.mmu_cfg,
             mmu_probed: probes.mmu.has_listeners(),
@@ -1132,10 +1218,13 @@ fn fill_jit_inline_tlb(
     };
     // The access may have been a store to a page table, which flushes `tlb`:
     // translations the inline TLB took from it are stale too. Drop them before
-    // adding this one.
+    // adding this one. The key is shared with the fetch cache, which must go
+    // too: re-keying here would otherwise hide the flush from the next
+    // dispatch, which then fetches from the old frame (#116).
     let generation = mem.tlb.generation();
     if generation != key.tlb_generation {
         inline.tlb.clear();
+        inline.fetch.clear();
         key.tlb_generation = generation;
     }
     if inline.mmu_probed

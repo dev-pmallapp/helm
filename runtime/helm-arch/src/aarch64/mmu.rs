@@ -24,6 +24,14 @@ const TTBR_BASE_MASK: u64 = 0x0000_FFFF_FFFF_F000;
 const HCR_VM: u64 = 1u64 << 0;
 const HCR_TGE: u64 = 1u64 << 27;
 
+#[cfg(test)]
+thread_local! {
+    /// Translations on this thread that went through `translate_inner`, the
+    /// full path that re-derives the translation regime from the whole
+    /// `MmuConfig` (#116).
+    static FULL_TRANSLATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Sentinel VMID stored in TLB metadata for entries that did **not** come from
 /// a stage-2 translation regime. Cannot collide with any architecturally valid
 /// 8 or 16-bit VMID value.
@@ -62,6 +70,10 @@ pub struct Tlb {
     misses: helm_stats::PerfCounter,
     stage1_walks: helm_stats::PerfCounter,
     stage2_walks: helm_stats::PerfCounter,
+    /// Set while a debug build re-runs a TLB hit through the full path to
+    /// check it: that second lookup must not count as another hit.
+    #[cfg(debug_assertions)]
+    quiet: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +119,22 @@ impl Tlb {
             misses: helm_stats::PerfCounter::new(),
             stage1_walks: helm_stats::PerfCounter::new(),
             stage2_walks: helm_stats::PerfCounter::new(),
+            #[cfg(debug_assertions)]
+            quiet: false,
+        }
+    }
+
+    /// Whether lookups and walks are being counted (always, except while a
+    /// debug build checks a TLB hit against the full path).
+    #[inline(always)]
+    fn counting(&self) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            !self.quiet
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            true
         }
     }
 
@@ -137,7 +165,9 @@ impl Tlb {
         let va_page = va & !0xFFF;
         let entry = self.entries[i];
         if entry.va_page == va_page && self.tags[i] == tag && self.vmids[i] == vmid {
-            self.hits.inc();
+            if self.counting() {
+                self.hits.inc();
+            }
             Some(TranslateResult {
                 pa: entry.pa_page | (va & 0xFFF),
                 attr_idx: entry.attr_idx,
@@ -146,9 +176,30 @@ impl Tlb {
                 uxn: entry.uxn,
             })
         } else {
-            self.misses.inc();
+            if self.counting() {
+                self.misses.inc();
+            }
             None
         }
+    }
+
+    /// [`Tlb::lookup_vmid`] without counting a hit or a miss: for a caller
+    /// that falls back to a counted lookup when it cannot use the answer, so
+    /// that each translation is counted once.
+    #[inline]
+    fn peek_vmid(&self, va: u64, tag: u64, vmid: u32) -> Option<TranslateResult> {
+        let i = Self::idx(va);
+        let entry = &self.entries[i];
+        if entry.va_page != va & !0xFFF || self.tags[i] != tag || self.vmids[i] != vmid {
+            return None;
+        }
+        Some(TranslateResult {
+            pa: entry.pa_page | (va & 0xFFF),
+            attr_idx: entry.attr_idx,
+            ap: entry.ap,
+            pxn: entry.pxn,
+            uxn: entry.uxn,
+        })
     }
 
     /// Insert a (VA page, PA page) pair with the given normalized TLB tag.
@@ -286,12 +337,16 @@ impl Tlb {
 
     #[inline]
     pub fn note_stage1_walk(&mut self) {
-        self.stage1_walks.inc();
+        if self.counting() {
+            self.stage1_walks.inc();
+        }
     }
 
     #[inline]
     pub fn note_stage2_walk(&mut self) {
-        self.stage2_walks.inc();
+        if self.counting() {
+            self.stage2_walks.inc();
+        }
     }
 
     /// Snapshot the per-counter values into a plain `TlbStats`.
@@ -637,6 +692,96 @@ pub fn translate_cfg(
     va: u64,
     access: MmuAccess,
     mem: &mut impl MemInterface,
+    mut tlb: Option<&mut Tlb>,
+) -> Result<u64, MmuFault> {
+    if let Some(tlb) = tlb.as_deref_mut() {
+        if let Some(pa) = tlb_hit(cfg, va, access, tlb) {
+            #[cfg(debug_assertions)]
+            {
+                tlb.quiet = true;
+                let full = translate_full(cfg, va, access, mem, Some(&mut *tlb));
+                tlb.quiet = false;
+                debug_assert_eq!(
+                    full.ok(),
+                    Some(pa),
+                    "TLB hit path disagrees with the full translation for {va:#x}"
+                );
+            }
+            return Ok(pa);
+        }
+    }
+    translate_full(cfg, va, access, mem, tlb)
+}
+
+/// Answer a translation from the TLB alone, or `None` to say the full path
+/// must run: a miss, a hit the access may not use (only the full path knows
+/// which stage denied it and so how to report it), the MMU off, or a VA that
+/// faults before the TLB is consulted.
+///
+/// It is the TLB fast path of [`translate_inner`] taken out on its own: the
+/// same tag and VMID for this VA, the same lookup and the same permission rule.
+/// Issue #116: deriving those through `translate_inner`'s fifteen-argument
+/// path cost ~16 ns of an ~18 ns hit.
+#[inline]
+fn tlb_hit(cfg: &MmuConfig, va: u64, access: MmuAccess, tlb: &mut Tlb) -> Option<u64> {
+    let el = cfg.current_el;
+    let (tag, vmid) =
+        if (cfg.hcr_el2 & HCR_VM) != 0 && (el == 0 || (el == 1 && (cfg.hcr_el2 & HCR_TGE) == 0)) {
+            let tge_el0 = el == 0 && (cfg.hcr_el2 & HCR_TGE) != 0;
+            let stage1_ttbr = if tge_el0 || (cfg.sctlr_el1 & 1) == 0 {
+                1u64 << 4
+            } else {
+                select_stage1_el1_ttbr(va, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1)
+            };
+            (
+                tlb_tag(stage1_ttbr, el, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1),
+                u32::from(vttbr_vmid(cfg.vttbr_el2)),
+            )
+        } else {
+            let regime = active_regime(
+                el,
+                cfg.sctlr_el1,
+                cfg.sctlr_el2,
+                cfg.sctlr_el3,
+                cfg.tcr_el1,
+                cfg.tcr_el2,
+                cfg.tcr_el3,
+                cfg.ttbr0_el1,
+                cfg.ttbr0_el2,
+                cfg.ttbr0_el3,
+                cfg.ttbr1_el1,
+                cfg.ttbr1_el2,
+                cfg.hcr_el2,
+            );
+            if !regime.mmu_enabled {
+                return None;
+            }
+            let (ttbr, _, _) = if regime.split {
+                select_ttbr(va, regime.tcr, regime.ttbr0, regime.ttbr1)
+            } else {
+                select_ttbr_single(va, regime.tcr, regime.ttbr0, regime.ha)
+            }
+            .ok()?;
+            (
+                tlb_tag(ttbr, el, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1),
+                TLB_VMID_NONE,
+            )
+        };
+    let hit = tlb.peek_vmid(va, tag, vmid)?;
+    if !permits(hit.ap, hit.pxn, hit.uxn, access, el) {
+        return None;
+    }
+    tlb.hits.inc();
+    Some(hit.pa)
+}
+
+/// [`translate_cfg`] without the TLB fast path.
+#[inline]
+fn translate_full(
+    cfg: &MmuConfig,
+    va: u64,
+    access: MmuAccess,
+    mem: &mut impl MemInterface,
     tlb: Option<&mut Tlb>,
 ) -> Result<u64, MmuFault> {
     translate_inner(
@@ -686,6 +831,10 @@ fn translate_inner(
     mem: &mut impl MemInterface,
     mut tlb: Option<&mut Tlb>,
 ) -> Result<TranslateResult, MmuFault> {
+    #[cfg(test)]
+    if tlb.as_deref().is_none_or(Tlb::counting) {
+        FULL_TRANSLATIONS.with(|n| n.set(n.get() + 1));
+    }
     // Stage-2 applies for EL0 when VM=1, even if TGE=1 (ARM DDI0487 D8.2.3).
     // TGE=1 only suppresses stage-2 for EL1 accesses, not for EL0.
     // When TGE=1, EL0 stage-1 is architecturally bypassed (IPA = VA).
@@ -1518,47 +1667,24 @@ fn check_permissions(
     access: MmuAccess,
     current_el: u8,
 ) -> Result<(), MmuFault> {
-    match current_el {
-        0 => match access {
-            MmuAccess::Read => {
-                if ap & 0x1 == 0 {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-            MmuAccess::Write => {
-                if ap != 0b01 {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-            MmuAccess::Execute => {
-                if ap & 0x1 == 0 || uxn {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-        },
-        _ => match access {
-            MmuAccess::Read => Ok(()),
-            MmuAccess::Write => {
-                if ap & 0x2 != 0 {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-            MmuAccess::Execute => {
-                if pxn {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-        },
+    if permits(ap, pxn, uxn, access, current_el) {
+        Ok(())
+    } else {
+        Err(stage1_fault(va, level, FaultKind::Permission))
+    }
+}
+
+/// The rule [`check_permissions`] enforces, as a plain answer: may an access
+/// of this kind at `current_el` use a page with these cached permissions.
+#[inline]
+fn permits(ap: u8, pxn: bool, uxn: bool, access: MmuAccess, current_el: u8) -> bool {
+    match (current_el, access) {
+        (0, MmuAccess::Read) => ap & 0x1 != 0,
+        (0, MmuAccess::Write) => ap == 0b01,
+        (0, MmuAccess::Execute) => ap & 0x1 != 0 && !uxn,
+        (_, MmuAccess::Read) => true,
+        (_, MmuAccess::Write) => ap & 0x2 == 0,
+        (_, MmuAccess::Execute) => !pxn,
     }
 }
 
@@ -2811,5 +2937,233 @@ mod tests {
 
         let result = translate(&a, 0, MmuAccess::Read, &mut mem, None).unwrap();
         assert_eq!(result.attr_idx, 5);
+    }
+
+    // -----------------------------------------------------------------------
+    // Issue #116: the TLB hit path.
+    // -----------------------------------------------------------------------
+
+    /// Issue #116: every translation, a TLB hit included, went through
+    /// `translate_inner`, which takes the fifteen `MmuConfig` fields one by one
+    /// and re-derives the stage-2 condition, the active regime, the TTBR and the
+    /// ASID tag before it looks at the TLB. A hit cost ~18 ns where the lookup
+    /// itself is ~2 ns, and an idle L4Re guest translates its fetch address on
+    /// every dispatch. A hit must be answered without the full path.
+    #[test]
+    fn a_tlb_hit_is_answered_without_the_full_translation_path() {
+        // Stage 1 at EL1.
+        let mut a = make_state_mmu_on();
+        let mut mem = TestMem::new();
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x1234_5000, 1 << 10);
+        let cfg = MmuConfig::from_arch(&a);
+        let mut tlb = Tlb::new();
+        translate_cfg(&cfg, 0x4123, MmuAccess::Read, &mut mem, Some(&mut tlb)).unwrap();
+        FULL_TRANSLATIONS.with(|n| n.set(0));
+        for off in (0..0x1000u64).step_by(0x40) {
+            let pa = translate_cfg(
+                &cfg,
+                0x4000 | off,
+                MmuAccess::Read,
+                &mut mem,
+                Some(&mut tlb),
+            );
+            assert_eq!(pa.unwrap(), 0x1234_5000 | off);
+        }
+        let full = FULL_TRANSLATIONS.with(|n| n.get());
+        assert_eq!(full, 0, "{full} of 64 stage-1 TLB hits took the full path");
+
+        // Stage 2 under a guest at EL1 (stage 1 + stage 2 combined entry).
+        let mut a = make_state_mmu_on();
+        let mut mem = TestMem::new();
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x5000, 1 << 10);
+        a.hcr_el2 = HCR_VM;
+        a.vttbr_el2 = 0x8_0000;
+        map_stage1_tables_at_stage2(&mut mem, a.vttbr_el2, 0x9_0000, 0);
+        map_stage2_l3_page(
+            &mut mem,
+            a.vttbr_el2,
+            0x9_0000,
+            0x5000,
+            0x7_7000,
+            (1 << 10) | (0b11 << 6),
+        );
+        let cfg = MmuConfig::from_arch(&a);
+        let mut tlb = Tlb::new();
+        translate_cfg(&cfg, 0x4123, MmuAccess::Read, &mut mem, Some(&mut tlb)).unwrap();
+        FULL_TRANSLATIONS.with(|n| n.set(0));
+        for _ in 0..64 {
+            let pa = translate_cfg(&cfg, 0x4123, MmuAccess::Read, &mut mem, Some(&mut tlb));
+            assert_eq!(pa.unwrap(), 0x7_7123);
+        }
+        let full = FULL_TRANSLATIONS.with(|n| n.get());
+        assert_eq!(full, 0, "{full} of 64 stage-2 TLB hits took the full path");
+    }
+
+    /// A translation through a TLB that already holds the page must give what
+    /// the full path gives without a TLB: the same PA, or the same fault with
+    /// the same level, kind, target EL and IPA. Covers every regime the hit
+    /// path distinguishes, so a faster hit cannot answer for the wrong one.
+    #[test]
+    fn a_tlb_hit_gives_what_the_full_translation_gives_in_every_regime() {
+        const AF: u64 = 1 << 10;
+        const AP_EL0_RW: u64 = 0b01 << 6;
+        const AP_RO: u64 = 0b10 << 6;
+        let upper = 0xFFFF_FF80_0000_4123u64;
+        let stage1 = |leaf: u64, edit: &dyn Fn(&mut Aarch64ArchState)| {
+            let mut a = make_state_mmu_on();
+            let mut mem = TestMem::new();
+            map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x1234_5000, leaf);
+            edit(&mut a);
+            (a, mem)
+        };
+        let mut cases: Vec<(&str, Aarch64ArchState, TestMem, u64)> = Vec::new();
+        let (a, m) = stage1(AF, &|_| {});
+        cases.push(("EL1 lower", a, m, 0x4123));
+        let (a, m) = stage1(AF, &|a| a.ttbr0_el1 |= 0x2A << 48);
+        cases.push(("EL1 lower, ASID 42", a, m, 0x4123));
+        let (a, m) = stage1(AF, &|a| {
+            a.ttbr1_el1 = a.ttbr0_el1 | (0x7 << 48);
+            a.tcr_el1 |= 1 << 22; // A1: the ASID comes from TTBR1
+        });
+        cases.push(("EL1 upper via TTBR1, A1", a, m, upper));
+        let (a, m) = stage1(AF | AP_EL0_RW, &|a| a.current_el = 0);
+        cases.push(("EL0, page EL0-accessible", a, m, 0x4123));
+        let (a, m) = stage1(AF, &|a| a.current_el = 0);
+        cases.push(("EL0, page EL1-only", a, m, 0x4123));
+        let (a, m) = stage1(AF | AP_RO, &|_| {});
+        cases.push(("EL1, read-only page", a, m, 0x4123));
+        let (a, m) = stage1(AF, &|a| a.tcr_el1 |= 1 << 7);
+        cases.push(("EL1, EPD0 set", a, m, 0x4123));
+        let (a, m) = stage1(AF, &|_| {});
+        cases.push(("EL1, VA outside both ranges", a, m, 0x0000_8000_0000_4123));
+        let (a, m) = stage1(AF, &|a| {
+            a.current_el = 2;
+            a.sctlr_el2 = 1;
+            a.tcr_el2 = 25;
+            a.ttbr0_el2 = a.ttbr0_el1;
+            a.sctlr_el1 = 0;
+        });
+        cases.push(("EL2, no E2H", a, m, 0x4123));
+        let (a, m) = stage1(AF, &|a| {
+            a.current_el = 2;
+            a.sctlr_el2 = 1;
+            a.hcr_el2 = HCR_E2H;
+            a.tcr_el2 = 25 | (25 << 16);
+            a.ttbr0_el2 = a.ttbr0_el1;
+            a.ttbr1_el2 = a.ttbr0_el1;
+        });
+        cases.push(("EL2, E2H upper", a, m, upper));
+        {
+            let mut a = Aarch64ArchState::new();
+            a.current_el = 0;
+            a.hcr_el2 = HCR_VM | HCR_TGE;
+            a.vttbr_el2 = 0x8_0000;
+            let mut m = TestMem::new();
+            map_stage2_l3_page(
+                &mut m,
+                a.vttbr_el2,
+                0x9_0000,
+                0x4000,
+                0x1234_5000,
+                AF | (0b11 << 6),
+            );
+            cases.push(("EL0, TGE: stage 2 only", a, m, 0x4123));
+        }
+        {
+            let (mut a, mut m) = stage1(AF, &|_| {});
+            a.hcr_el2 = HCR_VM;
+            a.vttbr_el2 = 0x8_0000;
+            map_stage1_tables_at_stage2(&mut m, a.vttbr_el2, 0x9_0000, 0);
+            map_stage2_l3_page(
+                &mut m,
+                a.vttbr_el2,
+                0x9_0000,
+                0x1234_5000,
+                0x7_7000,
+                AF | (0b11 << 6),
+            );
+            cases.push(("EL1 guest, stage 1 + stage 2", a, m, 0x4123));
+        }
+        {
+            let (mut a, mut m) = stage1(AF, &|_| {});
+            a.hcr_el2 = HCR_VM;
+            a.vttbr_el2 = 0x8_0000;
+            map_stage1_tables_at_stage2(&mut m, a.vttbr_el2, 0x9_0000, 0);
+            // Stage 2 maps the data page read-only.
+            map_stage2_l3_page(
+                &mut m,
+                a.vttbr_el2,
+                0x9_0000,
+                0x1234_5000,
+                0x7_7000,
+                AF | (0b01 << 6),
+            );
+            cases.push(("EL1 guest, stage 2 read-only", a, m, 0x4123));
+        }
+
+        for (name, a, mut mem, va) in cases {
+            let cfg = MmuConfig::from_arch(&a);
+            for access in [MmuAccess::Read, MmuAccess::Write, MmuAccess::Execute] {
+                let want = format!("{:?}", translate_cfg(&cfg, va, access, &mut mem, None));
+                let mut tlb = Tlb::new();
+                // Fill the TLB with a read where the page allows one, then ask.
+                let _ = translate_cfg(&cfg, va, MmuAccess::Read, &mut mem, Some(&mut tlb));
+                for round in 0..2 {
+                    let got = format!(
+                        "{:?}",
+                        translate_cfg(&cfg, va, access, &mut mem, Some(&mut tlb))
+                    );
+                    assert_eq!(got, want, "{name}, {access:?}, round {round}");
+                }
+            }
+        }
+    }
+
+    /// An entry filled under one address space must not answer for another
+    /// that maps the same VA elsewhere: another ASID at EL1, or EL2's own
+    /// tables. The tag the hit path computes has to be the one the full path
+    /// filled the entry with.
+    #[test]
+    fn a_tlb_hit_never_answers_for_another_address_space() {
+        let mut a = make_state_mmu_on();
+        let mut mem = TestMem::new();
+        map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x1111_1000, 1 << 10);
+        // A second tree at 0x5_0000.. mapping the same VA to another frame.
+        mem.store_u64(0x5_0000, 0x6_0000 | 0x3);
+        mem.store_u64(0x6_0000, 0x7_0000 | 0x3);
+        mem.store_u64(0x7_0000 + 4 * 8, 0x2222_2000 | (1 << 10) | 0x3);
+        let mut tlb = Tlb::new();
+        let base = MmuConfig::from_arch(&a);
+        let asid1 = MmuConfig {
+            ttbr0_el1: base.ttbr0_el1 | (1 << 48),
+            ..base
+        };
+        let asid2 = MmuConfig {
+            ttbr0_el1: 0x5_0000 | (2 << 48),
+            ..base
+        };
+        let el2 = MmuConfig {
+            current_el: 2,
+            sctlr_el2: 1,
+            tcr_el2: 25,
+            ttbr0_el2: 0x5_0000,
+            ..base
+        };
+        for _ in 0..2 {
+            for (cfg, want) in [
+                (asid1, 0x1111_1123),
+                (asid2, 0x2222_2123),
+                (el2, 0x2222_2123),
+            ] {
+                let pa = translate_cfg(&cfg, 0x4123, MmuAccess::Read, &mut mem, Some(&mut tlb));
+                assert_eq!(
+                    pa.unwrap(),
+                    want,
+                    "EL{} TTBR0 {:#x}",
+                    cfg.current_el,
+                    cfg.ttbr0_el1
+                );
+            }
+        }
     }
 }
