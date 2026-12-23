@@ -689,6 +689,14 @@ pub struct HelmEngine<T: TimingModel> {
     /// Hot backward-branch tracker for future trace-JIT activation.
     #[cfg(feature = "jit")]
     jit_trace_recorder: Option<helm_jit::trace::recorder::TraceRecorder>,
+    /// FS JIT (#10): the active vCPU's X, SP, PC, NZCV and V registers live
+    /// in `run_jit`'s flat image, not in its architectural state, which is
+    /// stale until the image is written back. Only ever true inside
+    /// `run_jit`, between a plain block exit and the next thing outside
+    /// compiled code that reads those registers; every way out of `run_jit`
+    /// writes the image back first. Not simulator state: never checkpointed.
+    #[cfg(feature = "jit")]
+    jit_fs_flat_dirty: bool,
     /// JIT debug/trace controller (breakpoints, trace windows, insn-count triggers).
     #[cfg(feature = "jit")]
     pub jit_debug: helm_jit::debug::JitDebugController,
@@ -825,6 +833,20 @@ impl<T: TimingModel> HelmEngine<T> {
     /// The take is unconditional so a stale event from a prior step never
     /// replays even when no plugin is subscribed.
     #[cfg(feature = "jit")]
+    /// Whether [`Self::drain_pending_aarch64_exception_event`] has an event
+    /// to hand to plugins.
+    #[cfg(feature = "jit")]
+    pub(crate) fn has_pending_aarch64_exception_event(&self) -> bool {
+        let active_fs_vcpu = self.active_fs_vcpu;
+        self.session
+            .aarch64()
+            .and_then(|core| match core.mode() {
+                Some(ExecMode::System) => core.state_for_vcpu(active_fs_vcpu),
+                _ => core.state(),
+            })
+            .is_some_and(|a64| a64.pending_exception_event.is_some())
+    }
+
     pub(crate) fn drain_pending_aarch64_exception_event(&mut self) {
         let active_fs_vcpu = self.active_fs_vcpu;
         let Some(a64) = self
@@ -1123,6 +1145,8 @@ impl<T: TimingModel> HelmEngine<T> {
             jit_trace_cache: None,
             #[cfg(feature = "jit")]
             jit_trace_recorder: None,
+            #[cfg(feature = "jit")]
+            jit_fs_flat_dirty: false,
             #[cfg(feature = "jit")]
             jit_debug: helm_jit::debug::JitDebugController::new(),
             #[cfg(feature = "jit")]
@@ -2103,6 +2127,16 @@ impl<T: TimingModel> HelmEngine<T> {
         )
     }
 
+    /// Whether [`Self::drain_ready_events`] would run something now.
+    #[cfg(feature = "jit")]
+    fn ready_events_due(&self) -> bool {
+        !self.events.is_empty()
+            && self
+                .events
+                .peek_next_tick()
+                .is_some_and(|next_tick| next_tick <= self.timing.current_cycles())
+    }
+
     /// Run every event due by now. Returns whether any callback or handler
     /// ran: those get the whole engine and may change anything, which the
     /// FS JIT dispatcher must know (#10).
@@ -2241,6 +2275,11 @@ impl<T: TimingModel> HelmEngine<T> {
 
     /// Run up to `max_insns` instructions. Returns the reason for stopping.
     pub fn run(&mut self, max_insns: u64) -> StopReason {
+        #[cfg(feature = "jit")]
+        debug_assert!(
+            !self.jit_fs_flat_dirty,
+            "interpreter entered while the FS JIT's flat image is not written back"
+        );
         if self.idealized_fast_run_eligible() {
             return self.run_idealized_fast(max_insns);
         }

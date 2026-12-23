@@ -287,6 +287,17 @@ pub fn arch_slots_match(a64: &Aarch64ArchState, flat: &[u64; REG_COUNT]) -> bool
     fresh[..=REG_SPSEL] == flat[..=REG_SPSEL] && fresh[REG_V_BASE..] == flat[REG_V_BASE..]
 }
 
+/// Whether the slots of `flat` whose source of truth stays the architectural
+/// state -- DAIF, CurrentEL, SPSel -- still hold what [`arch_to_flat`] would derive
+/// from `a64`. Unlike [`arch_slots_match`] this holds while the registers
+/// compiled code does write (X, SP, PC, NZCV, V) are ahead of `a64` because
+/// their write-back is deferred (#10).
+pub fn arch_owned_slots_match(a64: &Aarch64ArchState, flat: &[u64; REG_COUNT]) -> bool {
+    flat[REG_DAIF] == u64::from(a64.daif)
+        && flat[REG_CURRENT_EL] == u64::from(a64.current_el)
+        && flat[REG_SPSEL] == u64::from(a64.spsel)
+}
+
 /// Write the flat JIT register array back into architectural state.
 ///
 /// Only touches the fields that JIT code may have modified: X0–X30, SP, PC,
