@@ -6286,3 +6286,89 @@ fn fs_run_jit_n_retires_exactly_n_and_stops_where_the_interpreter_does() {
         );
     }
 }
+
+// ── FS vCPU pick (#127) ─────────────────────────────────────────────────
+//
+// `pick_next_fs_vcpu` runs before every FS JIT dispatch and every
+// interpreter FS step: 1.34 times per dispatch on an idle L4Re guest,
+// ~246M calls in 1.35G instructions. Its round-robin wrapped the index with
+// `%` three times per call -- three hardware divisions, where most of its
+// samples landed -- although the index is always below the vCPU count. These
+// tests pin the scheduling the cheaper wrap must keep: the order, the wrap,
+// skipping WFI-idle and powered-off vCPUs, the runnable count that paces
+// the shared counter (#84), and a start index out of range.
+
+fn picks(engine: &mut HelmEngine<VirtualTiming>, n: usize) -> Vec<Option<usize>> {
+    let board = fs_board(engine);
+    (0..n)
+        .map(|_| HelmEngine::<VirtualTiming>::pick_next_fs_vcpu(board))
+        .collect()
+}
+
+#[test]
+fn fs_vcpu_pick_round_robins_over_runnable_vcpus_and_wraps() {
+    let spin: &[u32] = &[B_BACK_ONE];
+    let mut engine = smp_engine(&[spin, spin, spin]);
+    assert_eq!(
+        picks(&mut engine, 7),
+        [0, 1, 2, 0, 1, 2, 0].map(Some),
+        "every vCPU runnable: plain round robin"
+    );
+    assert_eq!(fs_board(&mut engine).running, 3);
+
+    // vCPU 1 asleep in WFI with nothing pending is skipped, and stops
+    // counting as runnable for the shared counter.
+    fs_board(&mut engine).vcpus[1].fs.wfi_idle = true;
+    assert_eq!(picks(&mut engine, 4), [2, 0, 2, 0].map(Some));
+    assert_eq!(fs_board(&mut engine).running, 2);
+
+    // vCPU 2 powered off as well, with the next start pointing at it: the
+    // pick wraps past the end to vCPU 0.
+    let board = fs_board(&mut engine);
+    board.vcpus[2].powered_on = false;
+    board.next_vcpu = 2;
+    assert_eq!(picks(&mut engine, 3), [0, 0, 0].map(Some));
+    assert_eq!(fs_board(&mut engine).next_vcpu, 1);
+    assert_eq!(fs_board(&mut engine).running, 1);
+}
+
+#[test]
+fn fs_vcpu_pick_starts_from_an_out_of_range_index_as_its_remainder() {
+    let spin: &[u32] = &[B_BACK_ONE];
+    let mut engine = smp_engine(&[spin, spin, spin]);
+    // Nothing keeps `next_vcpu` below the count by construction: 7 starts
+    // at 7 % 3 = 1, as it always has.
+    fs_board(&mut engine).next_vcpu = 7;
+    assert_eq!(picks(&mut engine, 3), [1, 2, 0].map(Some));
+}
+
+#[test]
+fn fs_vcpu_pick_on_one_vcpu_returns_it_until_it_sleeps() {
+    let spin: &[u32] = &[B_BACK_ONE];
+    let mut engine = smp_engine(&[spin]);
+    assert_eq!(picks(&mut engine, 3), [Some(0); 3]);
+    assert_eq!(fs_board(&mut engine).next_vcpu, 0);
+    assert_eq!(fs_board(&mut engine).running, 1);
+
+    // Asleep with nothing pending: nobody to run, and the counter still
+    // moves at the pace of one vCPU.
+    fs_board(&mut engine).vcpus[0].fs.wfi_idle = true;
+    assert_eq!(picks(&mut engine, 2), [None; 2]);
+    assert_eq!(fs_board(&mut engine).running, 1);
+
+    // Its IRQ line rising is synced into `irq_pending` and wakes it.
+    fs_board(&mut engine).irq_lines[0].store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(picks(&mut engine, 1), [Some(0)]);
+    let board = fs_board(&mut engine);
+    assert!(board.vcpus[0].fs.irq_pending && !board.vcpus[0].fs.wfi_idle);
+    board.irq_lines[0].store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(picks(&mut engine, 1), [Some(0)]);
+    assert!(!fs_board(&mut engine).vcpus[0].fs.irq_pending);
+
+    // Powered off, it is never picked, and the start index stays put.
+    let board = fs_board(&mut engine);
+    board.vcpus[0].powered_on = false;
+    board.next_vcpu = 5;
+    assert_eq!(picks(&mut engine, 2), [None; 2]);
+    assert_eq!(fs_board(&mut engine).next_vcpu, 5);
+}
