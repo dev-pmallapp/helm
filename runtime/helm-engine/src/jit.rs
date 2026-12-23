@@ -55,11 +55,12 @@ impl<T: TimingModel> JitRuntimeHost for HelmEngine<T> {
     }
 
     fn prepare_interpreter_fallback(&mut self, flat_regs: &mut [u64], retired_insns: u64) {
-        // FS commits after every block, so a fallback -- always taken at the
-        // top of a dispatch, before any block of it ran -- finds the state
-        // already committed: writing the image back again is a no-op (#111).
+        // A fallback is always taken at the top of an FS dispatch, before any
+        // block of it ran: the state is committed (#111) unless the blocks
+        // before it deferred their write-back (#10), which happens now.
         if self.active_mode() == ExecMode::System {
             debug_assert_eq!(retired_insns, 0, "FS falls back with nothing retired");
+            self.commit_deferred_aarch64_jit_state(flat_regs);
             debug_assert!(
                 <&[u64; regs::REG_COUNT]>::try_from(&*flat_regs).is_ok_and(|flat| self
                     .aarch64_state_for_current_context()
@@ -409,6 +410,24 @@ impl<T: TimingModel> HelmEngine<T> {
             .expect("aarch64 state");
         regs::flat_to_arch(flat_regs, a64_mut);
         self.insns_retired += retired_insns;
+        self.jit_fs_flat_dirty = false;
+    }
+
+    /// FS, after a plain block exit: count the block's instructions but leave
+    /// its registers in the flat image, which stays the authoritative copy
+    /// until something outside compiled code needs them (#10). Every such
+    /// reader writes the image back first; see `jit_fs_flat_dirty`.
+    fn defer_aarch64_jit_commit(&mut self, retired_insns: u64) {
+        self.insns_retired += retired_insns;
+        self.jit_fs_flat_dirty = true;
+    }
+
+    /// Write the flat image back if [`Self::defer_aarch64_jit_commit`] left
+    /// it the only up-to-date copy of the active vCPU's registers.
+    fn commit_deferred_aarch64_jit_state(&mut self, flat_regs: &mut [u64]) {
+        if self.jit_fs_flat_dirty {
+            self.commit_aarch64_jit_state(flat_regs, 0);
+        }
     }
 
     /// Commit only GPRs and NZCV from the flat array to arch state after an
@@ -465,6 +484,9 @@ impl<T: TimingModel> HelmEngine<T> {
         // Re-zero XZR sentinel.
         flat_regs[regs::REG_XZR] = 0;
         self.insns_retired += retired_insns;
+        // Everything the flat image holds that the helper did not set is
+        // written back above, deferred blocks before this one included.
+        self.jit_fs_flat_dirty = false;
     }
 
     /// Perform FS-mode bookkeeping after a JIT block that retired
@@ -476,7 +498,10 @@ impl<T: TimingModel> HelmEngine<T> {
     ///
     /// Returns whether an event callback or handler ran; see
     /// [`Self::drain_ready_events`].
-    fn jit_fs_bookkeeping(&mut self, block_retired: u64) -> bool {
+    ///
+    /// Events get the whole engine, so a flat image whose write-back was
+    /// deferred (#10) is written back before any runs.
+    fn jit_fs_bookkeeping(&mut self, block_retired: u64, flat_regs: &mut [u64]) -> bool {
         let active_fs_vcpu = self.active_fs_vcpu;
         if let Some(board) = self
             .session
@@ -518,6 +543,9 @@ impl<T: TimingModel> HelmEngine<T> {
         // The interpreter charges the timing model per instruction and lets
         // due events run after each one; compiled code does both per block.
         self.timing.on_insns(block_retired);
+        if self.jit_fs_flat_dirty && self.ready_events_due() {
+            self.commit_aarch64_jit_state(flat_regs, 0);
+        }
         self.drain_ready_events()
     }
 
@@ -530,20 +558,34 @@ impl<T: TimingModel> HelmEngine<T> {
     /// already active, the GIC already points at it, its security state
     /// cannot have changed (that needs an EL change or an `MSR SCR_EL3`,
     /// neither of which ends a block plainly) and it is not in WFI.
+    ///
+    /// If the active vCPU's registers are still only in `flat_regs` (#10) and
+    /// it is not picked again -- another vCPU runs, or none does -- they are
+    /// written back into it before anything else happens.
     fn pick_and_activate_fs_vcpu(
         &mut self,
         resume: Option<usize>,
+        flat_regs: &mut [u64; regs::REG_COUNT],
     ) -> Result<Option<usize>, StopReason> {
         let HelmEngine {
             ref mut session,
             ref mut active_fs_vcpu,
+            ref mut jit_fs_flat_dirty,
             ..
         } = *self;
         let machine = session
             .aarch64_mut()
             .and_then(Aarch64Core::machine_mut)
             .ok_or(StopReason::Unsupported)?;
-        Ok(Self::pick_next_fs_vcpu(machine).inspect(|&idx| {
+        let picked = Self::pick_next_fs_vcpu(machine);
+        if *jit_fs_flat_dirty && picked != resume {
+            debug_assert_eq!(resume, Some(*active_fs_vcpu));
+            regs::flat_to_arch(flat_regs, &mut machine.vcpus[*active_fs_vcpu].arch);
+            *jit_fs_flat_dirty = false;
+            #[cfg(test)]
+            FS_JIT_COMMITS.with(|n| n.set(n.get() + 1));
+        }
+        Ok(picked.inspect(|&idx| {
             if resume == Some(idx) {
                 debug_assert_eq!(*active_fs_vcpu, idx);
                 machine.refresh_view(idx);
@@ -657,6 +699,10 @@ impl<T: TimingModel> HelmEngine<T> {
         budget_remaining: &mut u64,
         reason: &'static str,
     ) -> Result<(), StopReason> {
+        debug_assert!(
+            !self.jit_fs_flat_dirty,
+            "FS JIT: interpreting over a flat image that was not written back"
+        );
         if pin {
             self.pin_active_fs_vcpu();
         }
@@ -723,6 +769,10 @@ impl<T: TimingModel> HelmEngine<T> {
     }
 
     fn rebuild_aarch64_jit_flat_state(&mut self) -> Option<[u64; regs::REG_COUNT]> {
+        debug_assert!(
+            !self.jit_fs_flat_dirty,
+            "FS JIT: rebuilding the flat image would drop registers not written back"
+        );
         let a64 = self.aarch64_state_for_current_context()?;
         Some(regs::arch_to_flat(a64))
     }
@@ -762,6 +812,7 @@ impl<T: TimingModel> HelmEngine<T> {
     ) -> Result<(), StopReason> {
         if self.active_mode() == ExecMode::System {
             debug_assert_eq!(*retired, 0);
+            self.commit_deferred_aarch64_jit_state(flat_regs);
             return self.interpret_one_fs_step(true, budget_remaining, reason);
         }
         self.commit_aarch64_jit_state(flat_regs, *retired);
@@ -1246,14 +1297,25 @@ impl<T: TimingModel> HelmEngine<T> {
         // outlive every block run in this loop.
         let mut fs_mem: Option<crate::fs::JitFsMem> = None;
         // FS: the vCPU whose state `flat_regs` still is, exactly (#10). Set
-        // only where a block ended in a plain exit (`EXIT_END_OF_BLOCK`), was
-        // committed, and the bookkeeping after it ran no event. Between that
-        // commit and the next dispatch only engine code runs -- the shared
-        // clock, timer injection (GIC and timer state only), the timing model
-        // and the scheduler -- and none of it writes a register the flat
+        // only where a block ended in a plain exit (`EXIT_END_OF_BLOCK`) and
+        // the bookkeeping after it ran no event. Between that exit and the
+        // next dispatch only engine code runs -- the shared clock, timer
+        // injection (GIC and timer state only), the timing model and the
+        // scheduler -- and none of it reads or writes a register the flat
         // image holds. Every other path back to the top of the loop (the
         // interpreter, an EL change, a fault, an event) leaves it `None`, so
         // the next dispatch rebuilds everything as before.
+        //
+        // The block's registers are not written back on that path either
+        // (`defer_aarch64_jit_commit`): the image stays the only up-to-date
+        // copy while compiled code keeps running on this vCPU. Whatever reads
+        // them otherwise writes the image back first -- an event
+        // (`jit_fs_bookkeeping`), a switch to another vCPU or to all-idle
+        // (`pick_and_activate_fs_vcpu`), an interrupt, any interpreted
+        // instruction (`prepare_interpreter_fallback`,
+        // `interpret_one_aarch64_jit_insn`), any other block exit, and the
+        // way out of this function. Debug builds assert it where the
+        // interpreter is entered and where the image would be rebuilt.
         let mut fs_resume: Option<usize> = None;
 
         while budget_remaining > 0 {
@@ -1272,7 +1334,13 @@ impl<T: TimingModel> HelmEngine<T> {
                 // that is no longer the one to run: pick first, then rebuild.
                 debug_assert_eq!(retired, 0, "FS dispatch must start with nothing retired");
                 let resume = fs_resume.take();
-                match self.pick_and_activate_fs_vcpu(resume) {
+                if resume.is_none() {
+                    // Back here without a block run on the resume path (a
+                    // block was just compiled, say): rebuild from a written
+                    // back state, as any dispatch without a resume does.
+                    self.commit_deferred_aarch64_jit_state(&mut flat_regs);
+                }
+                match self.pick_and_activate_fs_vcpu(resume, &mut flat_regs) {
                     Err(stop) => return stop,
                     Ok(None) => {
                         // Every vCPU is idle in WFI: only the interpreter
@@ -1286,6 +1354,7 @@ impl<T: TimingModel> HelmEngine<T> {
                 }
                 if self.active_fs_vcpu_takes_irq() {
                     // The interpreter's step delivers the exception.
+                    self.commit_deferred_aarch64_jit_state(&mut flat_regs);
                     match self.interpret_one_fs_step(true, &mut budget_remaining, "irq") {
                         Ok(()) => continue,
                         Err(stop) => return stop,
@@ -1295,9 +1364,17 @@ impl<T: TimingModel> HelmEngine<T> {
                     // The image is the state just committed; only the scratch
                     // slots a rebuild would zero need resetting.
                     regs::reset_dispatch_scratch(&mut flat_regs);
+                    // The registers compiled code owns may be ahead of the
+                    // architectural state (their write-back is deferred); the
+                    // rest must still be what the image was built from.
                     debug_assert!(
-                        self.aarch64_state_for_current_context()
-                            .is_some_and(|a64| regs::arch_slots_match(a64, &flat_regs)),
+                        self.aarch64_state_for_current_context().is_some_and(|a64| {
+                            if self.jit_fs_flat_dirty {
+                                regs::arch_owned_slots_match(a64, &flat_regs)
+                            } else {
+                                regs::arch_slots_match(a64, &flat_regs)
+                            }
+                        }),
                         "FS JIT: the vCPU changed between blocks without a rebuild"
                     );
                 } else {
@@ -1318,7 +1395,10 @@ impl<T: TimingModel> HelmEngine<T> {
                 match self.build_aarch64_jit_dispatch_context(&mut flat_regs, &mut fs_mem, resumed)
                 {
                     Some(ptr) => ptr,
-                    None => return StopReason::Unsupported,
+                    None => {
+                        self.commit_deferred_aarch64_jit_state(&mut flat_regs);
+                        return StopReason::Unsupported;
+                    }
                 };
 
             // Propagate runtime-selected helper addresses to backends so
@@ -1635,19 +1715,34 @@ impl<T: TimingModel> HelmEngine<T> {
                         // the event queue before anything else runs. (The
                         // faulting access of an `EXIT_EXCEPTION` block is not
                         // among them; the interpreter retires it below.)
+                        // A plain exit defers the write-back (#10), unless
+                        // verification will replay the block from the
+                        // architectural state.
                         if exit_code == EXIT_EL_CHANGE {
                             self.commit_aarch64_jit_gprs_after_el_change(&mut flat_regs, retired);
+                        } else if exit_code == EXIT_END_OF_BLOCK && !self.jit_debug.verify {
+                            self.defer_aarch64_jit_commit(retired);
                         } else {
                             self.commit_aarch64_jit_state(&mut flat_regs, retired);
                         }
                         let block_retired = retired;
                         retired = 0;
-                        let events_ran = self.jit_fs_bookkeeping(block_retired);
+                        let events_ran = self.jit_fs_bookkeeping(block_retired, &mut flat_regs);
                         if matches!(exit_code, EXIT_END_OF_BLOCK | EXIT_EL_CHANGE) {
+                            if self.jit_fs_flat_dirty
+                                && self.plugins.has_exception_callbacks()
+                                && self.has_pending_aarch64_exception_event()
+                            {
+                                // Its plugin callbacks read the registers.
+                                self.commit_deferred_aarch64_jit_state(&mut flat_regs);
+                            }
                             self.drain_pending_aarch64_exception_event();
                             if exit_code == EXIT_END_OF_BLOCK && !events_ran {
                                 fs_resume = Some(self.active_fs_vcpu);
                             }
+                            debug_assert!(
+                                !self.jit_fs_flat_dirty || fs_resume == Some(self.active_fs_vcpu)
+                            );
                             continue;
                         }
                     }
@@ -1862,10 +1957,13 @@ impl<T: TimingModel> HelmEngine<T> {
             }
         }
 
-        // Sync flat regs -> arch state. FS committed after every block, and
-        // the flat registers may no longer be the active vCPU's.
+        // Sync flat regs -> arch state. FS committed after every block but
+        // the plain ones (#10), and otherwise the flat registers may no longer
+        // be the active vCPU's.
         if !fs_mode {
             self.commit_aarch64_jit_state(&mut flat_regs, retired);
+        } else {
+            self.commit_deferred_aarch64_jit_state(&mut flat_regs);
         }
 
         StopReason::Quantum
