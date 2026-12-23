@@ -112,6 +112,18 @@ pub struct CacheLookup {
     pub tier: JitTier,
 }
 
+impl CacheLookup {
+    /// Entry point of the block's code.
+    pub fn entry(&self) -> crate::block::JitBlockFn {
+        self.block.entry
+    }
+
+    /// Guest instructions the block holds.
+    pub fn insn_count(&self) -> u32 {
+        self.block.insn_count
+    }
+}
+
 /// A 2-way set-associative cache for compiled translation blocks.
 ///
 /// Indexed by the guest PC in instructions, mixed with the physical page for
@@ -229,6 +241,15 @@ impl JitCache {
             .iter()
             .position(|entry| entry.as_ref().is_some_and(|e| e.key == key))
             .map(|pos| set_idx * CACHE_WAYS + pos)
+    }
+
+    /// Host addresses a probe of `key` may read: the entries of its set.
+    #[cfg(test)]
+    fn probe_footprint(&self, key: BlockKey) -> std::ops::Range<usize> {
+        let ways = Self::set_range(Self::set_index(key));
+        let size = std::mem::size_of::<Option<CacheEntry>>();
+        let base = self.entries.as_ptr() as usize;
+        base + ways.start * size..base + ways.end * size
     }
 
     /// Look up a compiled block (immutable, no heat tracking).
@@ -1145,5 +1166,134 @@ mod tests {
         assert!(cache.rejected(BlockKey::tagged(0x1000, 0x90)).is_none());
         cache.flush();
         assert!(cache.rejected(key).is_none());
+    }
+
+    // ── #126: the dispatcher's probe ─────────────────────────────────────────
+    //
+    // Every block dispatch probes this cache, and on an idle L4Re guest the
+    // probe was 12.6-18% of host time. Sampling put it on two loads: the set's
+    // entries (a 2-way set spanned 80 bytes of a 2.5 MiB table, so it could
+    // straddle two host cache lines), and the `Arc` refcount the hit bumped
+    // (an atomic on the separately allocated block, another line). The block
+    // cannot be freed while it runs -- the engine holds `&mut JitCache`
+    // across execution -- so the reference bought nothing. The tests below
+    // pin that a probe reads one line and takes no reference, and that the
+    // hot path never hands out a block that is gone.
+
+    fn entry_addr(block: &CompiledBlock) -> usize {
+        block.entry as usize
+    }
+
+    /// #126: a set's ways straddled host cache lines, so a probe could miss twice.
+    #[test]
+    fn a_probe_reads_one_host_cache_line() {
+        let cache = JitCache::new();
+        for pc in (0x4000_0000u64..).step_by(4).take(4096) {
+            for key in [BlockKey::from(pc), BlockKey::tagged(pc, 0x1234)] {
+                let span = cache.probe_footprint(key);
+                assert_eq!(
+                    span.start / 64,
+                    (span.end - 1) / 64,
+                    "probe of {key:?} reads {span:x?}, more than one 64-byte line"
+                );
+            }
+        }
+    }
+
+    /// #126: a hit cloned the block's `Arc`, an atomic on another cache line.
+    #[test]
+    fn a_cache_hit_takes_no_reference_on_the_block() {
+        let mut cache = JitCache::new();
+        cache.insert(make_test_block(0x1000));
+        let before = Arc::strong_count(&cache.lookup(0x1000).unwrap());
+
+        let hit = cache.lookup_hot(0x1000).unwrap();
+        let during = Arc::strong_count(&cache.lookup(0x1000).unwrap());
+        assert_eq!(during, before, "the hit holds a reference to the block");
+        drop(hit);
+    }
+
+    /// #126 guard: a block evicted from its set is never returned by the hot
+    /// path, and the way evicted is the one not hit most recently.
+    #[test]
+    fn the_hot_path_never_returns_an_evicted_block_and_evicts_the_way_not_hit_last() {
+        for a_hit_last in [true, false] {
+            let mut cache = JitCache::new();
+            let [pc_a, pc_b, pc_c] = three_colliding_pcs();
+            cache.insert(make_test_block(pc_a));
+            cache.insert(make_test_block(pc_b));
+            let (kept, evicted) = if a_hit_last {
+                cache.lookup_hot(pc_b).unwrap();
+                cache.lookup_hot(pc_a).unwrap();
+                (pc_a, pc_b)
+            } else {
+                cache.lookup_hot(pc_a).unwrap();
+                cache.lookup_hot(pc_b).unwrap();
+                (pc_b, pc_a)
+            };
+            let c = make_test_block(pc_c);
+            let c_entry = entry_addr(&c);
+            cache.insert(c);
+
+            assert!(cache.lookup_hot(evicted).is_none(), "evicted block hit");
+            assert!(cache.lookup_hot(kept).is_some());
+            assert_eq!(cache.lookup_hot(pc_c).unwrap().entry() as usize, c_entry);
+            assert_eq!(cache.evictions(), 1);
+        }
+    }
+
+    /// #126 guard: a block whose page was invalidated (the guest may have
+    /// written its code) is never returned by the hot path; neither is one
+    /// dropped by a range invalidation or a flush.
+    #[test]
+    fn the_hot_path_never_returns_an_invalidated_or_flushed_block() {
+        let mut cache = JitCache::new();
+        let gone = BlockKey::tagged(0x1000, 0x80);
+        let kept = BlockKey::tagged(0x2000, 0x81);
+        cache.insert_tagged(make_test_block(0x1000), JitTier::Dynasm, 0x80);
+        cache.insert_tagged(make_test_block(0x2000), JitTier::Dynasm, 0x81);
+        cache.lookup_hot(gone).unwrap();
+        cache.invalidate_page(0x80);
+        assert!(cache.lookup_hot(gone).is_none());
+        assert!(cache.lookup_hot(kept).is_some());
+
+        cache.insert(make_test_block(0x3000));
+        cache.lookup_hot(0x3000).unwrap();
+        cache.invalidate_range(0x3000, 4);
+        assert!(cache.lookup_hot(0x3000).is_none());
+
+        cache.flush();
+        assert!(cache.lookup_hot(kept).is_none());
+    }
+
+    /// #126 guard: after a promotion or a reinsertion the hot path runs the
+    /// new code, keeps the execution count across the promotion, and reports
+    /// the new tier and length.
+    #[test]
+    fn the_hot_path_runs_the_newest_code_for_a_key() {
+        let mut cache = JitCache::new();
+        cache.insert(make_test_block(0x1000));
+        for _ in 0..3 {
+            cache.lookup_hot(0x1000).unwrap();
+        }
+        let promoted = make_test_block(0x1000);
+        let promoted_entry = entry_addr(&promoted);
+        assert!(cache.promote(0x1000, promoted, JitTier::Dynasm));
+        let hit = cache.lookup_hot(0x1000).unwrap();
+        assert_eq!(hit.entry() as usize, promoted_entry);
+        assert_eq!(hit.tier, JitTier::Dynasm);
+        assert_eq!(hit.exec_count, 4);
+        assert_eq!(hit.insn_count(), 1);
+        drop(hit);
+
+        let mut replacement = make_test_block(0x1000);
+        replacement.insn_count = 7;
+        let replacement_entry = entry_addr(&replacement);
+        cache.insert(replacement);
+        let hit = cache.lookup_hot(0x1000).unwrap();
+        assert_eq!(hit.entry() as usize, replacement_entry);
+        assert_eq!(hit.tier, JitTier::Stencil);
+        assert_eq!(hit.exec_count, 1, "a reinserted block starts cold");
+        assert_eq!(hit.insn_count(), 7);
     }
 }
