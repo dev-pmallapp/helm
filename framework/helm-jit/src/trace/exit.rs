@@ -105,7 +105,7 @@ impl TraceCache {
     /// a default-capacity arena is created on first use.
     pub fn arena(&mut self) -> &std::sync::Arc<crate::arena::CodeArena> {
         self.arena.get_or_insert_with(|| {
-            crate::dynasm::private_arena(crate::arena::DEFAULT_ARENA_CAPACITY)
+            crate::arena::private_arena(crate::arena::DEFAULT_ARENA_CAPACITY)
         })
     }
 
@@ -219,7 +219,8 @@ impl Default for TraceCache {
     }
 }
 
-#[cfg(test)]
+// The placeholder trace block below is assembled with dynasm (#147).
+#[cfg(all(test, feature = "backend-dynasm"))]
 mod tests {
     use super::*;
     use crate::block::CompiledBlock;

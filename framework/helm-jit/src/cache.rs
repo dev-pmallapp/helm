@@ -793,7 +793,7 @@ mod tests {
 
     /// Create a minimal compiled block (just a `ret`) for testing.
     fn make_test_block(pc: u64) -> CompiledBlock {
-        let arena = crate::dynasm::private_arena(4096);
+        let arena = crate::arena::private_arena(4096);
         let base = arena.next_alloc_addr();
         let mut ops = crate::dynasm::Assembler::new(base as usize);
         dynasm!(ops

@@ -26,18 +26,25 @@
 #![allow(unsafe_code, missing_docs)]
 
 use crate::arena::CodeArena;
-use crate::dynasm::Assembler;
-use dynasm::dynasm;
-use dynasmrt::{DynasmApi, DynasmLabelApi};
-use helm_arch::aarch64::insn::{Instruction, Opcode};
+use crate::block::CompiledBlock;
+use helm_arch::aarch64::insn::Instruction;
 use helm_stats::JitPerfStats;
 use std::sync::Arc;
 
-use crate::block::{CompiledBlock, EXIT_END_OF_BLOCK};
-use crate::dynasm::emit;
-use crate::dynasm::pinned::load_guest_to_rax;
-use crate::dynasm::pinned::{emit_pinned_epilogue, emit_pinned_prologue};
-use crate::regs::{reg_offset, REG_PC, REG_X0, REG_XZR};
+// Trace code generation is the dynasm backend's; the types, stats hooks and
+// the `compile_trace` signature above and below are shared (#147).
+#[cfg(feature = "backend-dynasm")]
+use {
+    crate::block::EXIT_END_OF_BLOCK,
+    crate::dynasm::emit,
+    crate::dynasm::pinned::load_guest_to_rax,
+    crate::dynasm::pinned::{emit_pinned_epilogue, emit_pinned_prologue},
+    crate::dynasm::Assembler,
+    crate::regs::{reg_offset, REG_PC, REG_X0, REG_XZR},
+    dynasm::dynasm,
+    dynasmrt::{DynasmApi, DynasmLabelApi},
+    helm_arch::aarch64::insn::Opcode,
+};
 
 /// Base exit code for guard exits: `EXIT_GUARD_BASE + guard_id`.
 pub const EXIT_GUARD_BASE: u64 = 0x1000;
@@ -82,6 +89,7 @@ pub fn note_trace_executed(stats: &JitPerfStats) {
 ///
 /// Returns `None` if the trace contains no compilable instructions or if
 /// dynasm assembly fails.
+#[cfg(feature = "backend-dynasm")]
 pub fn compile_trace(
     arena: &Arc<CodeArena>,
     insns: &[Instruction],
@@ -232,8 +240,20 @@ pub fn compile_trace(
     })
 }
 
+/// Without the dynasm backend there is no trace code generator: every
+/// compile misses, so traces are recorded but never run (#147).
+#[cfg(not(feature = "backend-dynasm"))]
+pub fn compile_trace(
+    _arena: &Arc<CodeArena>,
+    _insns: &[Instruction],
+    _start_pc: u64,
+) -> Option<CompiledTrace> {
+    None
+}
+
 /// Emit a conditional jump to `exit_label` based on `insn`'s condition.
 /// The jump is taken when the branch IS taken (guard fires).
+#[cfg(feature = "backend-dynasm")]
 fn emit_guard_jcc(ops: &mut Assembler, insn: &Instruction, exit_label: dynasmrt::DynamicLabel) {
     match insn.opcode {
         Opcode::BCond => emit_guard_bcond(ops, insn.cond, exit_label),
@@ -245,6 +265,7 @@ fn emit_guard_jcc(ops: &mut Assembler, insn: &Instruction, exit_label: dynasmrt:
     }
 }
 
+#[cfg(feature = "backend-dynasm")]
 #[inline]
 fn src_slot(reg: u32) -> usize {
     if reg == 31 {
@@ -254,6 +275,7 @@ fn src_slot(reg: u32) -> usize {
     }
 }
 
+#[cfg(feature = "backend-dynasm")]
 fn emit_guard_bcond(ops: &mut Assembler, cond: u32, exit_label: dynasmrt::DynamicLabel) {
     use crate::dynasm::lazy_nzcv::emit_materialize_nzcv;
     emit_materialize_nzcv(ops);
@@ -313,6 +335,7 @@ fn emit_guard_bcond(ops: &mut Assembler, cond: u32, exit_label: dynasmrt::Dynami
     }
 }
 
+#[cfg(feature = "backend-dynasm")]
 fn emit_guard_cbz(
     ops: &mut Assembler,
     insn: &Instruction,
@@ -333,6 +356,7 @@ fn emit_guard_cbz(
     }
 }
 
+#[cfg(feature = "backend-dynasm")]
 fn emit_guard_tbz(
     ops: &mut Assembler,
     insn: &Instruction,
@@ -348,7 +372,7 @@ fn emit_guard_tbz(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "backend-dynasm"))]
 mod tests {
     use super::*;
     use crate::regs::REG_COUNT;
