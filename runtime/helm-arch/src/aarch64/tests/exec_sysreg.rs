@@ -814,3 +814,84 @@ fn unknown_sysreg_access_still_logs_a_stub() {
     assert_eq!(stubs.len(), 1, "got: {stubs:?}");
     assert!(stubs[0].contains("s3_0_c15_c15_7"), "got: {stubs:?}");
 }
+
+// A privilege UNDEF raised from inside `read_sysreg`/`write_sysreg` set PC to
+// the vector, but `exec_sysreg` never learned an exception had been taken: it
+// returned `Ok(false)` ("PC not written") so the step loop added 4 and the
+// guest entered its handler at vector + 4, and MRS also zeroed Xt after the
+// fact. The other traps in those arms (TVM, missing feature) return `Ok(true)`.
+// Issue #117.
+const UNDEF_VBAR: u64 = 0x4000_0000;
+const SYNC_SAME_EL_SPX: u64 = 0x200;
+const ESR_IL: u32 = 1 << 25;
+
+#[test]
+fn mrs_of_a_higher_el_register_enters_the_handler_at_the_vector_and_leaves_xt_alone() {
+    let (mut c, mut m) = cpu_with_code(&[encode_mrs(1, 1, 4, 4, 0, 1)]); // MRS X1, ELR_EL2
+    c.current_el = 1;
+    c.spsel = true;
+    c.vbar_el1 = UNDEF_VBAR;
+    c.x[1] = 0x5E47_1E1;
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(
+        c.pc,
+        UNDEF_VBAR + SYNC_SAME_EL_SPX,
+        "handler entered at vector + 4?"
+    );
+    assert_eq!(
+        c.x[1], 0x5E47_1E1,
+        "Xt must not be written by a refused MRS"
+    );
+    assert_eq!(c.esr_el1 >> 26, 0, "EC must be 0 (unknown reason)");
+    assert_ne!(c.esr_el1 & ESR_IL, 0, "IL must be set");
+}
+
+#[test]
+fn msr_to_a_higher_el_register_enters_the_handler_at_the_vector() {
+    let (mut c, mut m) = cpu_with_code(&[encode_msr(2, 1, 4, 4, 0, 0)]); // MSR SPSR_EL2, X2
+    c.current_el = 1;
+    c.spsel = true;
+    c.vbar_el1 = UNDEF_VBAR;
+    c.x[2] = 0xFFFF;
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(
+        c.pc,
+        UNDEF_VBAR + SYNC_SAME_EL_SPX,
+        "handler entered at vector + 4?"
+    );
+    assert_eq!(c.esr_el1 >> 26, 0, "EC must be 0 (unknown reason)");
+    assert_ne!(c.esr_el1 & ESR_IL, 0, "IL must be set");
+}
+
+#[test]
+fn el2_mrs_of_an_el3_register_enters_the_el2_handler_at_the_vector() {
+    let (mut c, mut m) = cpu_with_code(&[encode_mrs(1, 1, 6, 1, 1, 0)]); // MRS X1, SCR_EL3
+    c.current_el = 2;
+    c.spsel = true;
+    c.vbar_el2 = UNDEF_VBAR;
+    c.x[1] = 0x5E47_1E1;
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(
+        c.pc,
+        UNDEF_VBAR + SYNC_SAME_EL_SPX,
+        "handler entered at vector + 4?"
+    );
+    assert_eq!(
+        c.x[1], 0x5E47_1E1,
+        "Xt must not be written by a refused MRS"
+    );
+    assert_eq!(c.esr_el2 >> 26, 0, "EC must be 0 (unknown reason)");
+}
+
+// Neighbouring case: an access that IS permitted must still read the register
+// and advance PC by 4, so the fix cannot over-correct. Issue #117.
+#[test]
+fn el2_mrs_of_an_el2_register_still_reads_and_advances_pc() {
+    let (mut c, mut m) = cpu_with_code(&[encode_mrs(1, 1, 4, 4, 0, 1)]); // MRS X1, ELR_EL2
+    c.current_el = 2;
+    c.vbar_el2 = UNDEF_VBAR;
+    c.elr_el2 = 0xABCD_0000;
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[1], 0xABCD_0000);
+    assert_eq!(c.pc, CODE_BASE + 4);
+}

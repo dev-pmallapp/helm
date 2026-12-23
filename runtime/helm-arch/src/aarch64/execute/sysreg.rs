@@ -65,6 +65,15 @@ pub fn exec_sysreg(
         // ── MRS / MSR ────────────────────────────────────────────────────────
         Mrs => {
             let encoded = insn.imm as u32;
+            // Insufficient privilege is UNDEFINED, and outranks every trap below.
+            // Taken here, not inside read/write_sysreg, so the step loop sees the
+            // PC the exception wrote and Xt is left alone (#117).
+            if sysreg_access_undefs_on_privilege(a, redirect_sysreg(a, encoded)) {
+                let target_el = a.current_el.max(1);
+                let syndrome = exception::EC_UNKNOWN | (1 << 25);
+                exception::exception_entry(a, target_el, syndrome, 0);
+                return Ok(true);
+            }
             if should_tvm_trap(a, encoded, false) {
                 let syndrome = exception::EC_SYSREG_TRAP | sysreg_trap_iss(insn.raw);
                 exception::exception_entry(a, 2, syndrome, 0);
@@ -84,6 +93,15 @@ pub fn exec_sysreg(
         Msr => {
             let val = a.read_x(insn.rd);
             let encoded = insn.imm as u32;
+            // Insufficient privilege is UNDEFINED, and outranks every trap below.
+            // Taken here, not inside read/write_sysreg, so the step loop sees the
+            // PC the exception wrote and Xt is left alone (#117).
+            if sysreg_access_undefs_on_privilege(a, redirect_sysreg(a, encoded)) {
+                let target_el = a.current_el.max(1);
+                let syndrome = exception::EC_UNKNOWN | (1 << 25);
+                exception::exception_entry(a, target_el, syndrome, 0);
+                return Ok(true);
+            }
             if should_tvm_trap(a, encoded, true) {
                 let syndrome = exception::EC_SYSREG_TRAP | sysreg_trap_iss(insn.raw);
                 exception::exception_entry(a, 2, syndrome, 0);
