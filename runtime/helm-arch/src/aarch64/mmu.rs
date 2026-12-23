@@ -70,6 +70,10 @@ pub struct Tlb {
     misses: helm_stats::PerfCounter,
     stage1_walks: helm_stats::PerfCounter,
     stage2_walks: helm_stats::PerfCounter,
+    /// Set while a debug build re-runs a TLB hit through the full path to
+    /// check it: that second lookup must not count as another hit.
+    #[cfg(debug_assertions)]
+    quiet: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -115,6 +119,22 @@ impl Tlb {
             misses: helm_stats::PerfCounter::new(),
             stage1_walks: helm_stats::PerfCounter::new(),
             stage2_walks: helm_stats::PerfCounter::new(),
+            #[cfg(debug_assertions)]
+            quiet: false,
+        }
+    }
+
+    /// Whether lookups and walks are being counted (always, except while a
+    /// debug build checks a TLB hit against the full path).
+    #[inline(always)]
+    fn counting(&self) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            !self.quiet
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            true
         }
     }
 
@@ -145,7 +165,9 @@ impl Tlb {
         let va_page = va & !0xFFF;
         let entry = self.entries[i];
         if entry.va_page == va_page && self.tags[i] == tag && self.vmids[i] == vmid {
-            self.hits.inc();
+            if self.counting() {
+                self.hits.inc();
+            }
             Some(TranslateResult {
                 pa: entry.pa_page | (va & 0xFFF),
                 attr_idx: entry.attr_idx,
@@ -154,9 +176,30 @@ impl Tlb {
                 uxn: entry.uxn,
             })
         } else {
-            self.misses.inc();
+            if self.counting() {
+                self.misses.inc();
+            }
             None
         }
+    }
+
+    /// [`Tlb::lookup_vmid`] without counting a hit or a miss: for a caller
+    /// that falls back to a counted lookup when it cannot use the answer, so
+    /// that each translation is counted once.
+    #[inline]
+    fn peek_vmid(&self, va: u64, tag: u64, vmid: u32) -> Option<TranslateResult> {
+        let i = Self::idx(va);
+        let entry = &self.entries[i];
+        if entry.va_page != va & !0xFFF || self.tags[i] != tag || self.vmids[i] != vmid {
+            return None;
+        }
+        Some(TranslateResult {
+            pa: entry.pa_page | (va & 0xFFF),
+            attr_idx: entry.attr_idx,
+            ap: entry.ap,
+            pxn: entry.pxn,
+            uxn: entry.uxn,
+        })
     }
 
     /// Insert a (VA page, PA page) pair with the given normalized TLB tag.
@@ -294,12 +337,16 @@ impl Tlb {
 
     #[inline]
     pub fn note_stage1_walk(&mut self) {
-        self.stage1_walks.inc();
+        if self.counting() {
+            self.stage1_walks.inc();
+        }
     }
 
     #[inline]
     pub fn note_stage2_walk(&mut self) {
-        self.stage2_walks.inc();
+        if self.counting() {
+            self.stage2_walks.inc();
+        }
     }
 
     /// Snapshot the per-counter values into a plain `TlbStats`.
@@ -645,6 +692,96 @@ pub fn translate_cfg(
     va: u64,
     access: MmuAccess,
     mem: &mut impl MemInterface,
+    mut tlb: Option<&mut Tlb>,
+) -> Result<u64, MmuFault> {
+    if let Some(tlb) = tlb.as_deref_mut() {
+        if let Some(pa) = tlb_hit(cfg, va, access, tlb) {
+            #[cfg(debug_assertions)]
+            {
+                tlb.quiet = true;
+                let full = translate_full(cfg, va, access, mem, Some(&mut *tlb));
+                tlb.quiet = false;
+                debug_assert_eq!(
+                    full.ok(),
+                    Some(pa),
+                    "TLB hit path disagrees with the full translation for {va:#x}"
+                );
+            }
+            return Ok(pa);
+        }
+    }
+    translate_full(cfg, va, access, mem, tlb)
+}
+
+/// Answer a translation from the TLB alone, or `None` to say the full path
+/// must run: a miss, a hit the access may not use (only the full path knows
+/// which stage denied it and so how to report it), the MMU off, or a VA that
+/// faults before the TLB is consulted.
+///
+/// It is the TLB fast path of [`translate_inner`] taken out on its own: the
+/// same tag and VMID for this VA, the same lookup and the same permission rule.
+/// Issue #116: deriving those through `translate_inner`'s fifteen-argument
+/// path cost ~16 ns of an ~18 ns hit.
+#[inline]
+fn tlb_hit(cfg: &MmuConfig, va: u64, access: MmuAccess, tlb: &mut Tlb) -> Option<u64> {
+    let el = cfg.current_el;
+    let (tag, vmid) =
+        if (cfg.hcr_el2 & HCR_VM) != 0 && (el == 0 || (el == 1 && (cfg.hcr_el2 & HCR_TGE) == 0)) {
+            let tge_el0 = el == 0 && (cfg.hcr_el2 & HCR_TGE) != 0;
+            let stage1_ttbr = if tge_el0 || (cfg.sctlr_el1 & 1) == 0 {
+                1u64 << 4
+            } else {
+                select_stage1_el1_ttbr(va, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1)
+            };
+            (
+                tlb_tag(stage1_ttbr, el, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1),
+                u32::from(vttbr_vmid(cfg.vttbr_el2)),
+            )
+        } else {
+            let regime = active_regime(
+                el,
+                cfg.sctlr_el1,
+                cfg.sctlr_el2,
+                cfg.sctlr_el3,
+                cfg.tcr_el1,
+                cfg.tcr_el2,
+                cfg.tcr_el3,
+                cfg.ttbr0_el1,
+                cfg.ttbr0_el2,
+                cfg.ttbr0_el3,
+                cfg.ttbr1_el1,
+                cfg.ttbr1_el2,
+                cfg.hcr_el2,
+            );
+            if !regime.mmu_enabled {
+                return None;
+            }
+            let (ttbr, _, _) = if regime.split {
+                select_ttbr(va, regime.tcr, regime.ttbr0, regime.ttbr1)
+            } else {
+                select_ttbr_single(va, regime.tcr, regime.ttbr0, regime.ha)
+            }
+            .ok()?;
+            (
+                tlb_tag(ttbr, el, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1),
+                TLB_VMID_NONE,
+            )
+        };
+    let hit = tlb.peek_vmid(va, tag, vmid)?;
+    if !permits(hit.ap, hit.pxn, hit.uxn, access, el) {
+        return None;
+    }
+    tlb.hits.inc();
+    Some(hit.pa)
+}
+
+/// [`translate_cfg`] without the TLB fast path.
+#[inline]
+fn translate_full(
+    cfg: &MmuConfig,
+    va: u64,
+    access: MmuAccess,
+    mem: &mut impl MemInterface,
     tlb: Option<&mut Tlb>,
 ) -> Result<u64, MmuFault> {
     translate_inner(
@@ -695,7 +832,9 @@ fn translate_inner(
     mut tlb: Option<&mut Tlb>,
 ) -> Result<TranslateResult, MmuFault> {
     #[cfg(test)]
-    FULL_TRANSLATIONS.with(|n| n.set(n.get() + 1));
+    if tlb.as_deref().is_none_or(Tlb::counting) {
+        FULL_TRANSLATIONS.with(|n| n.set(n.get() + 1));
+    }
     // Stage-2 applies for EL0 when VM=1, even if TGE=1 (ARM DDI0487 D8.2.3).
     // TGE=1 only suppresses stage-2 for EL1 accesses, not for EL0.
     // When TGE=1, EL0 stage-1 is architecturally bypassed (IPA = VA).
@@ -1528,47 +1667,24 @@ fn check_permissions(
     access: MmuAccess,
     current_el: u8,
 ) -> Result<(), MmuFault> {
-    match current_el {
-        0 => match access {
-            MmuAccess::Read => {
-                if ap & 0x1 == 0 {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-            MmuAccess::Write => {
-                if ap != 0b01 {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-            MmuAccess::Execute => {
-                if ap & 0x1 == 0 || uxn {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-        },
-        _ => match access {
-            MmuAccess::Read => Ok(()),
-            MmuAccess::Write => {
-                if ap & 0x2 != 0 {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-            MmuAccess::Execute => {
-                if pxn {
-                    Err(stage1_fault(va, level, FaultKind::Permission))
-                } else {
-                    Ok(())
-                }
-            }
-        },
+    if permits(ap, pxn, uxn, access, current_el) {
+        Ok(())
+    } else {
+        Err(stage1_fault(va, level, FaultKind::Permission))
+    }
+}
+
+/// The rule [`check_permissions`] enforces, as a plain answer: may an access
+/// of this kind at `current_el` use a page with these cached permissions.
+#[inline]
+fn permits(ap: u8, pxn: bool, uxn: bool, access: MmuAccess, current_el: u8) -> bool {
+    match (current_el, access) {
+        (0, MmuAccess::Read) => ap & 0x1 != 0,
+        (0, MmuAccess::Write) => ap == 0b01,
+        (0, MmuAccess::Execute) => ap & 0x1 != 0 && !uxn,
+        (_, MmuAccess::Read) => true,
+        (_, MmuAccess::Write) => ap & 0x2 == 0,
+        (_, MmuAccess::Execute) => !pxn,
     }
 }
 

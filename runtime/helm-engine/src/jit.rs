@@ -321,6 +321,7 @@ impl<T: TimingModel> HelmEngine<T> {
             });
             if !current {
                 vcpu.fs.jit_tlb.clear();
+                vcpu.fs.jit_fetch.clear();
                 vcpu.fs.jit_tlb_key = Some(crate::fs::JitTlbKey {
                     mmu: ctx.mmu_cfg,
                     tlb_generation,
@@ -328,7 +329,14 @@ impl<T: TimingModel> HelmEngine<T> {
                 });
             } else {
                 #[cfg(feature = "jit-tlb-verify")]
-                crate::fs::audit_jit_tlb(&ctx.mmu_cfg, &vcpu.fs.jit_tlb, &mut board.sys_mem);
+                {
+                    crate::fs::audit_jit_tlb(&ctx.mmu_cfg, &vcpu.fs.jit_tlb, &mut board.sys_mem);
+                    crate::fs::audit_jit_fetch(
+                        &ctx.mmu_cfg,
+                        &vcpu.fs.jit_fetch,
+                        &mut board.sys_mem,
+                    );
+                }
             }
             return Some(ctx as *mut crate::fs::JitFsMem as *mut u8);
         }
@@ -361,11 +369,15 @@ impl<T: TimingModel> HelmEngine<T> {
             };
             if fs.jit_tlb_key != Some(key) {
                 fs.jit_tlb.clear();
+                fs.jit_fetch.clear();
                 fs.jit_tlb_key = Some(key);
             } else {
                 // The entries claim to be current: check that they are.
                 #[cfg(feature = "jit-tlb-verify")]
-                crate::fs::audit_jit_tlb(&mmu_cfg, &fs.jit_tlb, sys_mem);
+                {
+                    crate::fs::audit_jit_tlb(&mmu_cfg, &fs.jit_tlb, sys_mem);
+                    crate::fs::audit_jit_fetch(&mmu_cfg, &fs.jit_fetch, sys_mem);
+                }
             }
             let fs_tlb = (!mmu_probed).then_some(fs.jit_tlb.entries.as_mut_ptr());
             let ctx = fs_mem.insert(crate::fs::JitFsMem {
@@ -844,6 +856,37 @@ impl<T: TimingModel> HelmEngine<T> {
     /// Translate `va` for instruction fetch through the active vCPU's TLB, as
     /// the interpreter's fetch does. Identity while the MMU is off; `None` when
     /// the translation faults.
+    /// The physical address a dispatch at `va` fetches from, for its block key.
+    /// Answered from the vCPU's [`crate::fs::JitFetchCache`] when it holds the
+    /// page; that is sound only here, after `build_aarch64_jit_dispatch_context`
+    /// has brought the cache's key up to date for this dispatch. An MMU probe
+    /// must see every translation, so a probed run always translates.
+    fn translate_aarch64_jit_dispatch_fetch(&mut self, va: u64) -> Option<u64> {
+        let mmu_probed = self.probes.mmu.has_listeners();
+        if !mmu_probed {
+            let active_fs_vcpu = self.active_fs_vcpu;
+            let board = self
+                .session
+                .aarch64_mut()
+                .and_then(Aarch64Core::machine_mut)?;
+            let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
+            if let Some(pa) = board.vcpus[vcpu_idx].fs.jit_fetch.lookup(va) {
+                return Some(pa);
+            }
+        }
+        let pa = self.translate_aarch64_jit_fetch(va)?;
+        if !mmu_probed {
+            let active_fs_vcpu = self.active_fs_vcpu;
+            let board = self
+                .session
+                .aarch64_mut()
+                .and_then(Aarch64Core::machine_mut)?;
+            let vcpu_idx = active_fs_vcpu.min(board.vcpus.len().saturating_sub(1));
+            board.vcpus[vcpu_idx].fs.jit_fetch.insert(va, pa);
+        }
+        Some(pa)
+    }
+
     fn translate_aarch64_jit_fetch(&mut self, va: u64) -> Option<u64> {
         let active_fs_vcpu = self.active_fs_vcpu;
         let (pa, mmu_stats) = {
@@ -1557,7 +1600,7 @@ impl<T: TimingModel> HelmEngine<T> {
             // PC that does not translate is not compiled: the interpreter
             // takes the instruction abort.
             let key = if fs_mode {
-                match self.translate_aarch64_jit_fetch(pc) {
+                match self.translate_aarch64_jit_dispatch_fetch(pc) {
                     Some(pa) => helm_jit::cache::BlockKey::tagged(pc, pa >> 12),
                     None => {
                         match self.interpret_one_aarch64_jit_insn(
