@@ -579,4 +579,101 @@ mod tests {
         assert_eq!(uart.read(UARTDR, 4), u64::from(b'h'));
         assert_eq!(uart.read(UARTDR, 4), u64::from(b'i'));
     }
+
+    // ── #121: register offsets as the PL011 TRM (ARM DDI 0183) places them ──
+    //
+    // Every register from UARTILPR on used to sit 4 bytes above its real
+    // offset (ILPR at 0x24 instead of 0x20, ... ICR at 0x48 instead of 0x44).
+    // The tests above go through this file's own `UART*` constants, so they
+    // agreed with the wrong map and could not notice. A guest uses the TRM
+    // offsets: Fiasco's `IMSC = RXIM` write (0x38) landed in IFLS, IMSC stayed
+    // 0, and the receive interrupt never fired, so the L4Re console took no
+    // input (#121). Output kept working because UARTDR (0x00) and UARTFR
+    // (0x18) were right. These tests spell the offsets as literals on purpose.
+
+    /// TRM offsets, written out rather than taken from the constants under test.
+    const TRM_ILPR: u64 = 0x20;
+    const TRM_IBRD: u64 = 0x24;
+    const TRM_FBRD: u64 = 0x28;
+    const TRM_LCR_H: u64 = 0x2C;
+    const TRM_CR: u64 = 0x30;
+    const TRM_IFLS: u64 = 0x34;
+    const TRM_IMSC: u64 = 0x38;
+    const TRM_RIS: u64 = 0x3C;
+    const TRM_MIS: u64 = 0x40;
+    const TRM_ICR: u64 = 0x44;
+    const TRM_DMACR: u64 = 0x48;
+    const RXIM: u64 = 1 << 4;
+    const TXIM: u64 = 1 << 5;
+
+    #[test]
+    fn rx_interrupt_enabled_at_the_trm_imsc_offset_fires_when_input_arrives() {
+        let mut uart = uart_with_rx(b"\r");
+        uart.write(TRM_IMSC, 4, RXIM);
+        assert_eq!(uart.read(TRM_IMSC, 4), RXIM, "IMSC reads back at 0x38");
+
+        uart.poll_backend();
+
+        assert!(
+            uart.irq_out.is_asserted(),
+            "a byte arriving with RXIM set at 0x38 must raise the RX interrupt"
+        );
+        assert_ne!(uart.read(TRM_RIS, 4) & RXIM, 0, "RIS at 0x3C shows RX");
+        assert_ne!(uart.read(TRM_MIS, 4) & RXIM, 0, "MIS at 0x40 shows RX");
+        assert_eq!(uart.read(UARTDR, 4), u64::from(b'\r'));
+        assert!(!uart.irq_out.is_asserted(), "draining it drops the line");
+    }
+
+    #[test]
+    fn icr_at_the_trm_offset_clears_a_pending_interrupt() {
+        let mut uart = uart_with_rx(b"");
+        uart.write(TRM_IMSC, 4, TXIM);
+        uart.write(UARTDR, 4, u64::from(b'x'));
+        assert!(
+            uart.irq_out.is_asserted(),
+            "TX done with TXIM set raises the line"
+        );
+
+        uart.write(TRM_ICR, 4, TXIM);
+
+        assert!(
+            !uart.irq_out.is_asserted(),
+            "writing TXIC to ICR at 0x44 must clear the interrupt"
+        );
+        assert_eq!(uart.read(TRM_RIS, 4) & TXIM, 0);
+    }
+
+    #[test]
+    fn cr_at_the_trm_offset_gates_transmission() {
+        let shared = Arc::new(Mutex::new(BufferCharBackend::new()));
+        let mut uart = Pl011::new(Box::new(SharedCharBackend::new(Arc::clone(&shared))));
+
+        uart.write(TRM_CR, 4, 0); // UART disabled
+        uart.write(UARTDR, 4, u64::from(b'a'));
+        uart.write(TRM_CR, 4, 0x301); // UARTEN | TXE | RXE
+        uart.write(UARTDR, 4, u64::from(b'b'));
+
+        assert_eq!(
+            shared.lock().unwrap().drain_tx(),
+            b"b".to_vec(),
+            "CR at 0x30 must stop transmission while UARTEN/TXE are clear, and allow it once set"
+        );
+        assert_eq!(uart.read(TRM_CR, 4), 0x301);
+    }
+
+    #[test]
+    fn line_control_baud_and_fifo_registers_read_back_at_their_trm_offsets() {
+        let mut uart = make_uart();
+        for (offset, value) in [
+            (TRM_ILPR, 0x12),
+            (TRM_IBRD, 0x1A),
+            (TRM_FBRD, 0x03),
+            (TRM_LCR_H, 0x70), // WLEN = 8 bits, FEN
+            (TRM_IFLS, 0x12),
+            (TRM_DMACR, 0x03),
+        ] {
+            uart.write(offset, 4, value);
+            assert_eq!(uart.read(offset, 4), value, "register at {offset:#x}");
+        }
+    }
 }
