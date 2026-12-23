@@ -10,17 +10,17 @@
 //! | 0x000  | UARTDR    | RW  | Data register (TX write / RX read)    |
 //! | 0x004  | UARTRSR   | RW  | Receive status / error clear          |
 //! | 0x018  | UARTFR    | R   | Flag register                         |
-//! | 0x024  | UARTILPR  | RW  | IrDA low-power counter                |
-//! | 0x028  | UARTIBRD  | RW  | Integer baud rate divisor             |
-//! | 0x02C  | UARTFBRD  | RW  | Fractional baud rate divisor          |
-//! | 0x030  | UARTLCR_H | RW  | Line control register                 |
-//! | 0x034  | UARTCR    | RW  | Control register                      |
-//! | 0x038  | UARTIFLS  | RW  | Interrupt FIFO level select           |
-//! | 0x03C  | UARTIMSC  | RW  | Interrupt mask set/clear              |
-//! | 0x040  | UARTRIS   | R   | Raw interrupt status                  |
-//! | 0x044  | UARTMIS   | R   | Masked interrupt status               |
-//! | 0x048  | UARTICR   | W   | Interrupt clear register              |
-//! | 0x04C  | UARTDMACR | RW  | DMA control register                  |
+//! | 0x020  | UARTILPR  | RW  | IrDA low-power counter                |
+//! | 0x024  | UARTIBRD  | RW  | Integer baud rate divisor             |
+//! | 0x028  | UARTFBRD  | RW  | Fractional baud rate divisor          |
+//! | 0x02C  | UARTLCR_H | RW  | Line control register                 |
+//! | 0x030  | UARTCR    | RW  | Control register                      |
+//! | 0x034  | UARTIFLS  | RW  | Interrupt FIFO level select           |
+//! | 0x038  | UARTIMSC  | RW  | Interrupt mask set/clear              |
+//! | 0x03C  | UARTRIS   | R   | Raw interrupt status                  |
+//! | 0x040  | UARTMIS   | R   | Masked interrupt status               |
+//! | 0x044  | UARTICR   | W   | Interrupt clear register              |
+//! | 0x048  | UARTDMACR | RW  | DMA control register                  |
 //! | 0xFE0  | PeriphID0 | R   | Peripheral ID byte 0                  |
 //! | 0xFE4  | PeriphID1 | R   | Peripheral ID byte 1                  |
 //! | 0xFE8  | PeriphID2 | R   | Peripheral ID byte 2                  |
@@ -39,17 +39,17 @@ use helm_devices::{CharBackend, Device, InterruptPin};
 const UARTDR: u64 = 0x000;
 const UARTRSR: u64 = 0x004;
 const UARTFR: u64 = 0x018;
-const UARTILPR: u64 = 0x024;
-const UARTIBRD: u64 = 0x028;
-const UARTFBRD: u64 = 0x02C;
-const UARTLCR_H: u64 = 0x030;
-const UARTCR: u64 = 0x034;
-const UARTIFLS: u64 = 0x038;
-const UARTIMSC: u64 = 0x03C;
-const UARTRIS: u64 = 0x040;
-const UARTMIS: u64 = 0x044;
-const UARTICR: u64 = 0x048;
-const UARTDMACR: u64 = 0x04C;
+const UARTILPR: u64 = 0x020;
+const UARTIBRD: u64 = 0x024;
+const UARTFBRD: u64 = 0x028;
+const UARTLCR_H: u64 = 0x02C;
+const UARTCR: u64 = 0x030;
+const UARTIFLS: u64 = 0x034;
+const UARTIMSC: u64 = 0x038;
+const UARTRIS: u64 = 0x03C;
+const UARTMIS: u64 = 0x040;
+const UARTICR: u64 = 0x044;
+const UARTDMACR: u64 = 0x048;
 
 // Identification registers (PL011 r1p5)
 const PERIPH_ID0: u64 = 0xFE0;

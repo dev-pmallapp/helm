@@ -2238,8 +2238,8 @@ mod tests {
             .unwrap(); // PMR=all
                        // Enable UART TX interrupt in IMSC
         sys_mem
-            .write(UART_BASE + 0x3C, 4, 1 << 5, AccessType::Store)
-            .unwrap(); // UARTIMSC (0x03C) TX bit
+            .write(UART_BASE + 0x38, 4, 1 << 5, AccessType::Store)
+            .unwrap(); // UARTIMSC (0x038, per the PL011 TRM; #121) TX bit
                        // Write a byte to UART DR — triggers ris|=INT_TX -> update_irq -> assert
         sys_mem
             .write(UART_BASE, 4, b'A' as u64, AccessType::Store)
