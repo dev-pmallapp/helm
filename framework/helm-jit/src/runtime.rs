@@ -390,6 +390,9 @@ pub enum TraceDispatch {
     Miss,
     /// A compiled trace exists, but live dispatch remains disabled.
     SkippedDisabled,
+    /// A compiled trace exists, but it could retire more instructions than
+    /// the caller has left in its budget (#119).
+    SkippedBudget,
     /// A compiled trace executed and returned an exit code.
     Executed {
         /// Exit code returned by the trace body.
@@ -560,6 +563,11 @@ pub unsafe fn dispatch_trace(
         let trace = cache
             .lookup_mut(pc)
             .expect("trace lookup should stay stable");
+        // A trace runs to its end unless a guard exits it: never enter one
+        // that could retire more than the caller has left (#119).
+        if u64::from(trace.insn_count) > *budget_remaining {
+            return TraceDispatch::SkippedBudget;
+        }
         note_trace_executed(stats);
         exit_code = unsafe { (trace.block.entry)(flat_regs.as_mut_ptr(), mem_ptr) };
 
@@ -704,6 +712,13 @@ pub unsafe fn execute_compiled_block(
     retired: &mut u64,
     budget_remaining: &mut u64,
 ) -> u64 {
+    // Start the per-exit retired slot at the chain bias rather than 0 (see
+    // below). The bias is 0 unless fewer than a chain budget's worth of
+    // instructions are left; only then can the block itself be too long.
+    let bias = crate::block::chain_bias(*budget_remaining);
+    if bias != 0 && u64::from(block.insn_count) > *budget_remaining {
+        return crate::block::EXIT_BUDGET;
+    }
     stats.blocks_executed.inc();
     debug_assert!(
         match (block.arena(), block.generation()) {
@@ -712,10 +727,13 @@ pub unsafe fn execute_compiled_block(
         },
         "block compiled before an arena flush is about to run"
     );
-    // Clear per-exit retired slot so stale values from earlier blocks
-    // don't affect retirement when the current block doesn't set it.
+    // Starting the per-exit retired slot at the bias rather than 0 keeps
+    // stale values from earlier blocks out of the count when the current
+    // block doesn't set it, and makes chained exits stop jumping on once the
+    // dispatch could not retire one more block without overrunning the
+    // budget (#119). Every exit adds to the slot; the bias comes off below.
     if let Some(slot) = flat_regs.get_mut(crate::regs::REG_JIT_RETIRED) {
-        *slot = 0;
+        *slot = bias;
     }
     let exit_code = (block.entry)(flat_regs.as_mut_ptr(), mem_ptr);
     // Re-zero XZR: stencils like SUBS_IMM (used for CMP) write their result
@@ -729,8 +747,7 @@ pub unsafe fn execute_compiled_block(
     // trace, test stubs).
     let actual_retired = flat_regs
         .get(crate::regs::REG_JIT_RETIRED)
-        .copied()
-        .unwrap_or(0);
+        .map_or(0, |slot| slot.saturating_sub(bias));
     // A faulting access exits before the block's own epilogue, so the count
     // it wrote is authoritative even when it is zero -- the faulting
     // instruction has not retired and the engine is about to re-run it

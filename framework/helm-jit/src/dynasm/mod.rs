@@ -49,7 +49,7 @@ pub(crate) fn private_arena(capacity: usize) -> Arc<CodeArena> {
 }
 
 /// Maximum number of guest instructions per compiled block.
-const MAX_BLOCK_INSNS: usize = 64;
+const MAX_BLOCK_INSNS: usize = crate::block::MAX_BLOCK_INSNS as usize;
 
 /// Reject reason for opcodes that only the interpreter implements fully in FS
 /// mode. See [`interpreter_only_in_fs`].
@@ -280,13 +280,8 @@ pub fn compile_block_in(
     dynasm!(ops
         ; add QWORD [rdi + retired_off], insn_count as i32
     );
-    // Guard against infinite chained loops on the fall-through path.
-    dynasm!(ops
-        ; mov rax, QWORD [rdi + retired_off]
-        ; cmp rax, crate::block::MAX_CHAIN_BUDGET
-        ; jge >bail
-        ; mov rax, QWORD EXIT_END_OF_BLOCK as i64
-    );
+    // Chain guard on the fall-through path (#119).
+    emit::branch::emit_chain_guard(&mut ops);
 
     // ── 5-byte patch site for block chaining (Phase 2-B) ───────────────────
     // Emit `ret + nop×4` as the default unlinked exit.

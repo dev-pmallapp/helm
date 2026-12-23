@@ -4,7 +4,7 @@ use helm_arch::aarch64_decode;
 use helm_arch::{riscv_decode, riscv_expand_c};
 use helm_core::{AccessType, MemInterface};
 use helm_jit::block::{
-    EXIT_EL_CHANGE, EXIT_EXCEPTION, EXIT_EXIT, EXIT_PSCI, EXIT_SYSCALL, EXIT_WFI,
+    EXIT_BUDGET, EXIT_EL_CHANGE, EXIT_EXCEPTION, EXIT_EXIT, EXIT_PSCI, EXIT_SYSCALL, EXIT_WFI,
 };
 use helm_jit::runtime::{
     dispatch_trace, ensure_aarch64_jit_runtime_state, execute_cache_hit, handoff_to_interpreter,
@@ -940,7 +940,7 @@ impl<T: TimingModel> HelmEngine<T> {
         insns.clear();
         let mut decode_pc = pc;
         let fs_mode = self.active_mode() == ExecMode::System;
-        for _ in 0..64 {
+        for _ in 0..helm_jit::block::MAX_BLOCK_INSNS {
             // An FS block is keyed by the physical page of its first
             // instruction, and the next virtual page may sit in any frame.
             if fs_mode && decode_pc != pc && decode_pc & 0xFFF == 0 {
@@ -1527,7 +1527,8 @@ impl<T: TimingModel> HelmEngine<T> {
                 } {
                     TraceDispatch::NotAvailable
                     | TraceDispatch::Miss
-                    | TraceDispatch::SkippedDisabled => {}
+                    | TraceDispatch::SkippedDisabled
+                    | TraceDispatch::SkippedBudget => {}
                     TraceDispatch::Executed { exit_code, guard } => {
                         let trace_retired = retired.saturating_sub(trace_retired_before) as u32;
                         if self.jit_probes.any_active() && self.jit_debug.is_window_active() {
@@ -1716,7 +1717,11 @@ impl<T: TimingModel> HelmEngine<T> {
                     {
                         let next_pc = flat_regs[regs::REG_PC];
                         let blk_retired = retired.saturating_sub(retired_before) as u32;
-                        if self.jit_probes.any_active() && self.jit_debug.is_window_active() {
+                        // A block left unentered for the budget (#119) did not run.
+                        if self.jit_probes.any_active()
+                            && self.jit_debug.is_window_active()
+                            && exit_code != EXIT_BUDGET
+                        {
                             helm_probe::update_probe_insn_count(
                                 self.insns_retired.saturating_add(retired),
                             );
@@ -1732,7 +1737,7 @@ impl<T: TimingModel> HelmEngine<T> {
                                 }
                             );
                         }
-                        if self.plugins.has_jit_block_callbacks() {
+                        if self.plugins.has_jit_block_callbacks() && exit_code != EXIT_BUDGET {
                             let ctx = Self::jit_block_context_from_flat(&flat_regs);
                             self.plugins.fire_jit_block(&helm_plugin::JitBlockInfo {
                                 pc,
@@ -1848,6 +1853,20 @@ impl<T: TimingModel> HelmEngine<T> {
                                 &mut flat_regs,
                                 &mut retired,
                                 &mut budget_remaining,
+                            ) {
+                                Ok(()) => continue,
+                                Err(stop) => return stop,
+                            }
+                        }
+                        EXIT_BUDGET => {
+                            // The block holds more instructions than are left:
+                            // take the rest one at a time, so `run_jit(n)`
+                            // stops exactly where `run(n)` does (#119).
+                            match self.interpret_one_aarch64_jit_insn(
+                                &mut flat_regs,
+                                &mut retired,
+                                &mut budget_remaining,
+                                "budget-tail",
                             ) {
                                 Ok(()) => continue,
                                 Err(stop) => return stop,
@@ -2083,6 +2102,16 @@ impl<T: TimingModel> HelmEngine<T> {
                 };
                 match exit_code {
                     EXIT_END_OF_BLOCK => continue,
+                    EXIT_BUDGET => {
+                        // Fewer instructions left than the block holds (#119).
+                        let remaining = max_insns.saturating_sub(retired);
+                        return self.handoff_rv64_jit_to_interpreter(
+                            &mut flat_regs,
+                            &mut retired,
+                            remaining,
+                            Some("budget-tail"),
+                        );
+                    }
                     EXIT_EXCEPTION => {
                         // Re-run the faulting load/store through the
                         // interpreter so the trap is raised by the same path

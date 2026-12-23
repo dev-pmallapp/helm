@@ -1578,7 +1578,9 @@ fn jit_aarch64_branchy_loop_reports_longer_compiled_blocks() {
         a64.write_x(2, 0);
     }
 
-    let stop = engine.run_jit(4);
+    // The whole 5-instruction block: `run_jit(n)` no longer enters a block
+    // that holds more than `n` instructions (#119).
+    let stop = engine.run_jit(5);
     assert_eq!(stop, crate::StopReason::Quantum);
 
     let stats = engine.jit_perf_stats();
@@ -2230,7 +2232,10 @@ fn jit_trace_guard_exit_retires_after_repeated_se_hits() {
         a64.write_x(0, 1);
     }
 
-    let stop = engine.run_jit(u64::from(GUARD_MISS_THRESHOLD) * 3 + 2);
+    // 16 x (2-instruction trace + 1-instruction block), then the
+    // 2-instruction block and the 1-instruction block once more. (This was
+    // `* 3 + 2` while `run_jit` ran the last block past the budget, #119.)
+    let stop = engine.run_jit(u64::from(GUARD_MISS_THRESHOLD) * 3 + 3);
     assert_eq!(stop, crate::StopReason::Quantum);
 
     let a64 = engine

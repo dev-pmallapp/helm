@@ -11,7 +11,7 @@
 
 #![allow(missing_docs)]
 
-use crate::block::{PatchSite, EXIT_END_OF_BLOCK, MAX_CHAIN_BUDGET};
+use crate::block::{PatchSite, EXIT_END_OF_BLOCK};
 use crate::dynasm::fusion::FusedPair;
 use crate::dynasm::pinned::{emit_pinned_epilogue, load_guest_to_rax};
 use crate::regs::{
@@ -55,13 +55,7 @@ fn emit_chainable_exit(
     let retired_off = reg_offset(REG_JIT_RETIRED);
     // Accumulate retired count so chained blocks sum correctly.
     dynasm!(ops ; add QWORD [rdi + retired_off], retired_count as i32);
-    // Guard against infinite chained loops.
-    dynasm!(ops
-        ; mov rax, QWORD [rdi + retired_off]
-        ; cmp rax, MAX_CHAIN_BUDGET
-        ; jge >bail
-        ; mov rax, QWORD EXIT_END_OF_BLOCK as i64
-    );
+    super::branch::emit_chain_guard(ops);
     let patch_offset = ops.offset().0;
     dynasm!(ops
         ; ret
