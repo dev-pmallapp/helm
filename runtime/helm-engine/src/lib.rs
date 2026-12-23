@@ -911,7 +911,36 @@ impl<T: TimingModel> HelmEngine<T> {
         vcpu.fs.irq_pending || helm_arch::aarch64::vgic::virtual_irq_pending(&vcpu.arch)
     }
 
+    /// The vCPU to run next, round robin over those that can run, after
+    /// syncing every vCPU's IRQ line and waking the WFI-idle ones it wakes.
+    ///
+    /// This runs before every FS JIT dispatch and every interpreter FS step
+    /// -- 1.34 times per dispatch on an idle L4Re guest -- so a board with one
+    /// vCPU, which has nothing to choose, takes a straight-line path inlined
+    /// into the caller with exactly the round robin's result and side
+    /// effects (#127).
+    #[inline]
     fn pick_next_fs_vcpu(machine: &mut HelmBoard) -> Option<usize> {
+        if let [vcpu] = machine.vcpus.as_mut_slice() {
+            vcpu.fs.irq_pending = machine
+                .irq_lines
+                .first()
+                .is_some_and(|l| l.load(std::sync::atomic::Ordering::Relaxed));
+            if vcpu.fs.wfi_idle && Self::wfi_wake_pending(vcpu) {
+                vcpu.fs.wfi_idle = false;
+            }
+            machine.running = 1;
+            let picked = vcpu.powered_on && !vcpu.fs.wfi_idle;
+            if picked {
+                machine.next_vcpu = 0;
+            }
+            return picked.then_some(0);
+        }
+        Self::pick_next_fs_vcpu_round_robin(machine)
+    }
+
+    #[inline(never)]
+    fn pick_next_fs_vcpu_round_robin(machine: &mut HelmBoard) -> Option<usize> {
         if machine.vcpus.is_empty() {
             return None;
         }
