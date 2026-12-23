@@ -52,7 +52,7 @@ helm-spy.workspace    = true
 helm-report.workspace = true
 helm-devices.workspace = true
 helm-platform.workspace = true
-pyo3 = { version = "0.22", features = ["abi3-py39"] }
+pyo3 = { version = "0.22", features = ["abi3-py39", "multiple-pymethods"] }
 log.workspace = true
 thiserror.workspace = true
 indexmap = "2"
