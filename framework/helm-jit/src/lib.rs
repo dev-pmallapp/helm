@@ -42,13 +42,14 @@ pub mod helpers;
 pub mod regs;
 pub mod runtime;
 
-#[cfg(feature = "backend-dynasm")]
+// Executable memory and the trace machinery are backend-independent: the
+// stencil backend and the shared block/cache/runtime code use them in every
+// feature set, so they are not behind `backend-dynasm` (#147).
 pub mod arena;
 
 #[cfg(feature = "backend-dynasm")]
 pub mod dynasm;
 
-#[cfg(feature = "backend-dynasm")]
 pub mod trace;
 
 #[cfg(feature = "backend-stencil")]

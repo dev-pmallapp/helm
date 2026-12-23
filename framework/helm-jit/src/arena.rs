@@ -89,6 +89,14 @@ pub struct CodeArena {
 unsafe impl Send for CodeArena {}
 unsafe impl Sync for CodeArena {}
 
+/// A private arena for the convenience helpers and zero-argument constructors.
+///
+/// Lives here rather than in `dynasm` so code that builds without the dynasm
+/// backend (the trace cache, the block cache's tests) can map one (#147).
+pub(crate) fn private_arena(capacity: usize) -> Arc<CodeArena> {
+    CodeArena::new(capacity).expect("CodeArena: mmap failed")
+}
+
 impl CodeArena {
     /// Map a new RWX arena of `capacity` bytes (rounded up to a multiple of 16).
     pub fn new(capacity: usize) -> io::Result<Arc<Self>> {

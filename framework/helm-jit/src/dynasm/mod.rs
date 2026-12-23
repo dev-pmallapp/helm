@@ -44,9 +44,7 @@ pub type Assembler = dynasmrt::VecAssembler<dynasmrt::x64::X64Relocation>;
 const HELPER_ARENA_CAPACITY: usize = 1024 * 1024;
 
 /// A private arena for the convenience helpers and zero-argument constructors.
-pub(crate) fn private_arena(capacity: usize) -> Arc<CodeArena> {
-    CodeArena::new(capacity).expect("CodeArena: mmap failed")
-}
+pub(crate) use crate::arena::private_arena;
 
 /// Maximum number of guest instructions per compiled block.
 const MAX_BLOCK_INSNS: usize = crate::block::MAX_BLOCK_INSNS as usize;
