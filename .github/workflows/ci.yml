@@ -94,6 +94,41 @@ jobs:
       - name: Run helm-engine tests
         run: cargo test -p helm-engine --features ${{ matrix.backend }}
 
+  # Every feature combination helm-jit declares must build on its own, not only
+  # the default set the other jobs use: backend-stencil alone, stats alone and
+  # --no-default-features broke silently because nothing built them (#147).
+  helm-jit-features:
+    name: helm-jit features (${{ matrix.features }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - "--no-default-features"
+          - "--no-default-features --features backend-dynasm"
+          - "--no-default-features --features backend-stencil"
+          - "--no-default-features --features stats"
+          - "default"
+          - "--all-features"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check helm-jit (${{ matrix.features }})
+        shell: bash
+        run: |
+          if [ "${{ matrix.features }}" = "default" ]; then
+            cargo check -p helm-jit --all-targets
+          else
+            cargo check -p helm-jit --all-targets ${{ matrix.features }}
+          fi
+
   stats:
     name: Stats
     runs-on: ubuntu-latest
