@@ -333,7 +333,7 @@ fn emit_tlb_load(ops: &mut Assembler, size: u32, fs: bool) {
         ; mov rsi, QWORD [rsi + tlb_off]             // rsi = tlb entries base ptr
         ; mov ecx, size as i32                       // arg4: size
         ; lea r8, [rsp]                              // arg5: output ptr
-        ; mov rax, QWORD crate::helpers::jit_se_tlb_fill_and_read as *const () as i64
+        ; mov rax, QWORD se_load_slow_helper()
         ; call rax
         ; mov rcx, [rsp]                             // output value
         ; add rsp, 8
@@ -349,6 +349,25 @@ fn emit_tlb_load(ops: &mut Assembler, size: u32, fs: bool) {
         ; tlb_done:
         ; mov r9, QWORD [rdi + tmp_off]
     );
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only replacement for the SE load slow-path helper, read when a
+    /// block is *compiled*. The real helper can never report a fault (issue
+    /// #172, load twin of #96), so the fault exit of an SE load is otherwise
+    /// unreachable.
+    pub(crate) static SE_LOAD_SLOW_HELPER_OVERRIDE: std::cell::Cell<Option<i64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Address of the helper the SE load's TLB-miss path calls.
+fn se_load_slow_helper() -> i64 {
+    #[cfg(test)]
+    if let Some(addr) = SE_LOAD_SLOW_HELPER_OVERRIDE.with(|c| c.get()) {
+        return addr;
+    }
+    crate::helpers::jit_se_tlb_fill_and_read as *const () as i64
 }
 
 #[cfg(test)]
