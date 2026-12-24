@@ -23,6 +23,7 @@ mod sysreg;
 mod timer_fp;
 mod tracker;
 mod translating_mem;
+mod unprivileged;
 
 fn make_fs_env() -> (
     Aarch64ArchState,

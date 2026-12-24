@@ -414,3 +414,67 @@ fn jit_se_munmap_drops_compiled_blocks() {
         "a block outside the unmapped range must stay"
     );
 }
+
+/// LDTR at EL1 must check the page as EL0 would (issue #38): on a page only
+/// EL1 may read, the privileged LDUR beside it succeeds and the LDTR takes a
+/// permission fault. The JIT copies the interpreter's decode, which folded
+/// LDTR into LDUR, so a compiled block would have read the page the same way;
+/// it must end up where the interpreter does.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_ldtr_at_el1_faults_on_an_el1_only_page_like_the_interpreter() {
+    const DATA_VA: u64 = 0x20000;
+    const SENTINEL: u64 = 0xDEAD_BEEF_0BAD_F00D;
+    let code = [
+        0xF840_0041u32, // LDUR X1, [X2]
+        0xF840_0843u32, // LDTR X3, [X2]
+        encode_b(0),    // B .
+    ];
+    let setup = |m: &mut HelmAddressSpace, a: &mut Aarch64ArchState| {
+        // AP[2:1] = 0b00: read/write at EL1, no access at EL0.
+        fs_test_map(m, DATA_VA, 0x30000);
+        m.ram
+            .load_bytes(0x30000, &0x1122_3344_5566_7788u64.to_le_bytes());
+        // Vector for a synchronous exception from EL1 with SPx: VBAR + 0x200.
+        fs_load_words(m, 0x1200, &[encode_b(0)]);
+        a.write_x(2, DATA_VA);
+        a.write_x(3, SENTINEL);
+    };
+    let run = |jit: bool| {
+        let mut engine = build_fs_mmu_engine(jit, &code, setup);
+        fs_a64(&mut engine).vbar_el1 = 0x1000;
+        let stop = if jit {
+            engine.run_jit(20)
+        } else {
+            engine.run(20)
+        };
+        assert_eq!(stop, crate::StopReason::Quantum);
+        let a = fs_a64(&mut engine);
+        (
+            a.read_x(1),
+            a.read_x(3),
+            a.elr_el1,
+            a.esr_el1,
+            a.far_el1,
+            a.pc,
+        )
+    };
+    let interp = run(false);
+    assert_eq!(
+        interp.0, 0x1122_3344_5566_7788,
+        "interpreter: LDUR reads the page"
+    );
+    assert_eq!(
+        interp.1, SENTINEL,
+        "interpreter: the faulting LDTR leaves X3"
+    );
+    assert_eq!(interp.2, 0x1004, "interpreter: ELR_EL1 is the LDTR");
+    assert_eq!(
+        interp.3 & 0x3F,
+        0b00_1111,
+        "interpreter: permission fault, level 3"
+    );
+    assert_eq!(interp.4, DATA_VA, "interpreter: FAR_EL1");
+    assert_eq!(interp.5, 0x1200, "interpreter: PC at the vector");
+    assert_eq!(run(true), interp, "X1, X3, ELR_EL1, ESR_EL1, FAR_EL1, PC");
+}
