@@ -94,8 +94,10 @@ impl<T: TimingModel> HelmEngine<T> {
             helm_probe::MmuTranslateEvent {
                 va,
                 access: match access {
-                    MmuAccess::Read => helm_probe::MmuAccessKind::Read,
-                    MmuAccess::Write => helm_probe::MmuAccessKind::Write,
+                    MmuAccess::Read | MmuAccess::ReadUnpriv => helm_probe::MmuAccessKind::Read,
+                    MmuAccess::Write | MmuAccess::WriteUnpriv => {
+                        helm_probe::MmuAccessKind::Write
+                    }
                     MmuAccess::Execute => helm_probe::MmuAccessKind::Execute,
                 },
                 tlb_hit,

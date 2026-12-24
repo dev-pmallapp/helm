@@ -105,11 +105,13 @@ pub(super) fn decode_ldst(raw: u32, i: &mut Instruction) {
     }
 
     // ── Unscaled immediate: bit24=0, bit21=0, no writeback ────────────────
-    // bits[11:10]: 00 = LDUR/STUR, 10 = LDTR/STTR. The latter should check
-    // permissions as EL0 does; that is not modelled.
+    // bits[11:10]: 00 = LDUR/STUR, 10 = LDTR/STTR. The unprivileged forms
+    // execute as LDUR/STUR but are marked, so the access is checked with EL0
+    // permissions where the architecture says so (issue #38).
     if bit(raw, 24) == 0 && bit(raw, 21) == 0 && bit(raw, 10) == 0 {
         let imm9 = bits(raw, 20, 12);
         i.imm = sext(imm9 as u64, 9);
+        i.unprivileged = bit(raw, 11) != 0;
         let store = opc & 1 == 0;
         let signed = opc & 2 != 0;
         i.signed_load = signed;

@@ -375,3 +375,71 @@ fn attr_index_extracted() {
 // -----------------------------------------------------------------------
 // Issue #116: the TLB hit path.
 // -----------------------------------------------------------------------
+
+/// LDTR/STTR are checked with EL0 permissions at EL1, and at EL2 only when
+/// HCR_EL2.{E2H,TGE} = {1,1}; anywhere else they are ordinary accesses.
+/// Issue #38: there was no way to ask the MMU for that check at all.
+#[test]
+fn unprivileged_access_uses_el0_permissions_only_where_the_architecture_says() {
+    let base = MmuConfig::from_arch(&make_state_mmu_on());
+    let at = |el: u8, hcr: u64| MmuConfig {
+        current_el: el,
+        hcr_el2: hcr,
+        ..base
+    };
+    let tge = 1u64 << 27;
+    assert_eq!(at(1, 0).unprivileged_access(false), MmuAccess::ReadUnpriv);
+    assert_eq!(at(1, 0).unprivileged_access(true), MmuAccess::WriteUnpriv);
+    assert_eq!(
+        at(2, HCR_E2H | tge).unprivileged_access(false),
+        MmuAccess::ReadUnpriv
+    );
+    assert_eq!(
+        at(2, HCR_E2H | tge).unprivileged_access(true),
+        MmuAccess::WriteUnpriv
+    );
+    // The neighbouring levels keep the ordinary access.
+    assert_eq!(at(0, 0).unprivileged_access(false), MmuAccess::Read);
+    assert_eq!(at(0, 0).unprivileged_access(true), MmuAccess::Write);
+    assert_eq!(at(2, 0).unprivileged_access(false), MmuAccess::Read);
+    assert_eq!(at(2, HCR_E2H).unprivileged_access(true), MmuAccess::Write);
+    assert_eq!(at(3, 0).unprivileged_access(false), MmuAccess::Read);
+}
+
+/// An unprivileged access must not ride a TLB entry filled by a privileged
+/// one: the hit path re-checks the cached AP bits with the EL0 rule. Issue #38.
+#[test]
+fn unprivileged_read_after_a_privileged_one_still_faults_on_an_el1_only_page() {
+    let mut a = make_state_mmu_on();
+    let mut mem = TestMem::new();
+    // AP[2:1] = 0b00: read/write at EL1, no access at EL0.
+    map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x8_0000, 1 << 10);
+    let cfg = MmuConfig::from_arch(&a);
+    let mut tlb = Tlb::new();
+    assert!(translate_cfg(&cfg, 0x4000, MmuAccess::Read, &mut mem, Some(&mut tlb)).is_ok());
+    for access in [MmuAccess::ReadUnpriv, MmuAccess::WriteUnpriv] {
+        let fault = translate_cfg(&cfg, 0x4000, access, &mut mem, Some(&mut tlb))
+            .expect_err("EL0 may not touch an AP=00 page");
+        assert_eq!(fault.kind, FaultKind::Permission, "{access:?}");
+        assert_eq!(fault.level, 3, "{access:?}");
+    }
+}
+
+/// The neighbouring case: on a page EL0 may read and write, the unprivileged
+/// accesses translate. Issue #38.
+#[test]
+fn unprivileged_access_translates_on_a_page_el0_may_use() {
+    let mut a = make_state_mmu_on();
+    let mut mem = TestMem::new();
+    // AP[2:1] = 0b01: read/write at EL1 and EL0.
+    map_lower_l3_page(&mut a, &mut mem, 0x4000, 0x8_0000, (1 << 10) | (0b01 << 6));
+    let cfg = MmuConfig::from_arch(&a);
+    let mut tlb = Tlb::new();
+    for access in [MmuAccess::ReadUnpriv, MmuAccess::WriteUnpriv] {
+        assert_eq!(
+            translate_cfg(&cfg, 0x4000, access, &mut mem, Some(&mut tlb)).ok(),
+            Some(0x8_0000),
+            "{access:?}"
+        );
+    }
+}

@@ -459,6 +459,9 @@ pub struct Instruction {
     pub pre_index: bool,
     pub post_index: bool,
     pub signed_load: bool,
+    /// LDTR/STTR family: the access is checked with EL0 permissions when
+    /// executed at EL1 (issue #38).
+    pub unprivileged: bool,
     pub pair_second: u32, // Rt2 for LDP/STP
     pub acquire: bool,
     pub release: bool,
@@ -501,6 +504,7 @@ impl Instruction {
             pre_index: false,
             post_index: false,
             signed_load: false,
+            unprivileged: false,
             pair_second: 0,
             acquire: false,
             release: false,

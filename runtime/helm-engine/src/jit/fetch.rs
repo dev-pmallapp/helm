@@ -149,6 +149,10 @@ impl<T: TimingModel> HelmEngine<T> {
                 break;
             };
             match aarch64_decode(raw, decode_pc) {
+                // LDTR/STTR check EL0 permissions at EL1 (issue #38); the
+                // compiled memory paths check only the current level's, so
+                // the block ends before one and the interpreter takes it.
+                Ok(insn) if fs_mode && insn.unprivileged => break,
                 Ok(insn) => {
                     let terminates_block = if self.active_mode() == ExecMode::System {
                         Self::is_aarch64_jit_fs_block_terminator(&insn)

@@ -97,6 +97,27 @@ impl MmuConfig {
         }
     }
 
+    /// The access an unprivileged load or store (LDTR/STTR family) makes
+    /// from this configuration's exception level.
+    ///
+    /// At EL1, and at EL2 when HCR_EL2.{E2H,TGE} = {1,1}, the access is
+    /// checked with EL0 permissions; anywhere else it is an ordinary access.
+    /// PSTATE.UAO would turn the EL0 check off, but it is not implemented
+    /// here (ID_AA64MMFR2_EL1.UAO reads 0), so it is always 0. PAN restricts
+    /// only privileged accesses, so it never applies. Issue #38.
+    #[inline]
+    pub fn unprivileged_access(&self, write: bool) -> MmuAccess {
+        let el0_permissions = self.current_el == 1
+            || (self.current_el == 2
+                && self.hcr_el2 & (regime::HCR_E2H | HCR_TGE) == regime::HCR_E2H | HCR_TGE);
+        match (el0_permissions, write) {
+            (true, false) => MmuAccess::ReadUnpriv,
+            (true, true) => MmuAccess::WriteUnpriv,
+            (false, false) => MmuAccess::Read,
+            (false, true) => MmuAccess::Write,
+        }
+    }
+
     #[inline]
     pub fn mmu_enabled(&self) -> bool {
         match self.current_el {
@@ -114,6 +135,20 @@ pub enum MmuAccess {
     Read,
     Write,
     Execute,
+    /// A data read checked with EL0 permissions from a higher exception level:
+    /// an LDTR-family load at EL1. Made by [`MmuConfig::unprivileged_access`].
+    ReadUnpriv,
+    /// A data write checked with EL0 permissions from a higher exception
+    /// level: an STTR-family store at EL1.
+    WriteUnpriv,
+}
+
+impl MmuAccess {
+    /// Whether the access writes memory (ESR WnR, stage-2 write permission).
+    #[inline]
+    pub fn is_write(self) -> bool {
+        matches!(self, MmuAccess::Write | MmuAccess::WriteUnpriv)
+    }
 }
 
 /// Result of a successful address translation.
