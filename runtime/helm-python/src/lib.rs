@@ -79,6 +79,7 @@ pub fn _helm_ng(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<devices::PciVirtioRngMmio>()?;
     m.add_class::<devices::PciVirtioRng>()?;
     m.add_class::<devices::PciVirtioBlk>()?;
+    m.add_class::<devices::PciVirtio9p>()?;
     m.add_class::<devices::PciVirtioNet>()?;
     m.add_class::<devices::PciVirtioConsole>()?;
 

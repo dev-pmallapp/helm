@@ -47,6 +47,15 @@ pub const GICV_REGION_SIZE: u64 = 0x1_0000;
 pub const GICV2M_BASE: u64 = 0x0802_0000;
 /// `GICv2m` MSI frame region size.
 pub const GICV2M_REGION_SIZE: u64 = 0x1_000;
+/// `GICv2m` doorbell (`MSI_SETSPI_NS`) a Linux guest programs into MSI-X
+/// vectors when the device tree describes the frame.
+pub const GICV2M_MSI_DOORBELL: u64 = GICV2M_BASE + 0x40;
+/// First SPI INTID the `GICv2m` frame hands out for MSIs. Chosen clear of
+/// every fixed arm-virt SPI (UART 33 .. ACPI GED 41, virtio-mmio 48..79,
+/// SMMU 106..109).
+pub const GICV2M_SPI_BASE: u32 = 144;
+/// Number of SPIs behind the `GICv2m` frame.
+pub const GICV2M_SPI_COUNT: u32 = 64;
 /// `GICv3` ITS window base address.
 pub const GITS_BASE: u64 = 0x0808_0000;
 /// `GICv3` ITS window region size.
@@ -172,6 +181,9 @@ pub struct ArmVirtMachinePolicy {
 pub struct ArmVirtPciMsiRoute {
     /// Synthetic MSI doorbell address accepted by the current platform path.
     pub target_addr: u64,
+    /// The `GICv2m` frame's `MSI_SETSPI_NS` doorbell, also accepted: it is
+    /// what a guest that found the frame in the device tree programs (#192).
+    pub v2m_doorbell: u64,
     /// First routable SPI INTID.
     pub spi_base: u32,
     /// Number of routable SPIs behind this contract.
@@ -181,7 +193,7 @@ pub struct ArmVirtPciMsiRoute {
 impl ArmVirtPciMsiRoute {
     /// Translate one MSI `(addr, data)` pair into a routable SPI INTID.
     pub fn translate(&self, addr: u64, data: u32) -> Option<u32> {
-        if addr != self.target_addr || data < self.spi_base {
+        if (addr != self.target_addr && addr != self.v2m_doorbell) || data < self.spi_base {
             return None;
         }
         let offset = data - self.spi_base;
@@ -646,6 +658,7 @@ impl ArmVirtPlatform {
     pub fn pci_msi_route(&self, num_irqs: u32) -> ArmVirtPciMsiRoute {
         ArmVirtPciMsiRoute {
             target_addr: PCIE_MSI_ADDR,
+            v2m_doorbell: GICV2M_MSI_DOORBELL,
             spi_base: 32,
             spi_count: num_irqs.saturating_sub(32),
         }
@@ -1232,6 +1245,9 @@ mod tests {
         assert_eq!(route.translate(PCIE_MSI_ADDR, 31), None);
         assert_eq!(route.translate(PCIE_MSI_ADDR, 128), None);
         assert_eq!(route.translate(0, 65), None);
+        // The GICv2m doorbell a Linux guest programs routes the same way.
+        assert_eq!(route.translate(GICV2M_MSI_DOORBELL, 65), Some(65));
+        assert_eq!(route.translate(GICV2M_BASE, 65), None);
     }
 
     #[test]

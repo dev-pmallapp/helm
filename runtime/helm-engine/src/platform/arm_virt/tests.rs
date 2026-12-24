@@ -127,8 +127,8 @@ fn build_arm_virt_creates_devices() {
     assert_eq!(devs.rtc_idx, Some(4));
     assert_eq!(devs.secure_uart_idx, None);
     assert_eq!(devs.smmu_idx, None);
-    // GICD, GICC, UART, fw_cfg, RTC, PCI host, GICH, GICV.
-    assert_eq!(sys_mem.devices.len(), 8);
+    // GICD, GICC, UART, fw_cfg, RTC, PCI host, GICv2m frame, GICH, GICV.
+    assert_eq!(sys_mem.devices.len(), 9);
     assert!(sys_mem.address_map.lookup(PCIE_ECAM_BASE).is_some());
 }
 
@@ -314,8 +314,8 @@ fn platform_quirk_can_disable_rtc_installation() {
     assert_eq!(devs.rtc_idx, None);
     assert_eq!(devs.fw_cfg_idx, 3);
     assert_eq!(devs.secure_uart_idx, None);
-    // GICD, GICC, UART, fw_cfg, PCI host, GICH, GICV.
-    assert_eq!(sys_mem.devices.len(), 7);
+    // GICD, GICC, UART, fw_cfg, PCI host, GICv2m frame, GICH, GICV.
+    assert_eq!(sys_mem.devices.len(), 8);
     assert!(sys_mem.address_map.lookup(PCIE_ECAM_BASE).is_some());
 }
 
@@ -579,6 +579,83 @@ fn arm_virt_helper_installs_standard_pci_virtio_blk() {
     assert!(sys_mem
         .address_map
         .lookup(PCIE_MMIO_BASE + 0x6000)
+        .is_some());
+}
+
+/// Without an MSI controller a Linux guest cannot take interrupts from any
+/// virtio-pci function: the transport is MSI-X only and neither GIC model
+/// has an ITS (#192). The PCI bus therefore comes with a GICv2m frame whose
+/// MSI_TYPER matches the SPI window the device tree advertises.
+#[test]
+fn arm_virt_pci_bus_comes_with_a_readable_gicv2m_frame() {
+    use helm_platform::aarch64::virt::{GICV2M_BASE, GICV2M_SPI_BASE, GICV2M_SPI_COUNT};
+    for gicv3 in [false, true] {
+        let (mut sys_mem, ..) = if gicv3 {
+            let (m, d, i, _g) = build_arm_virt_gicv3(256, 1, Box::new(NullCharBackend));
+            (m, d, i)
+        } else {
+            let (m, d, i, _g) = build_arm_virt(256, Box::new(NullCharBackend));
+            (m, d, i)
+        };
+        let typer = sys_mem
+            .read(GICV2M_BASE + 0x8, 4, AccessType::Load)
+            .unwrap();
+        assert_eq!(
+            typer,
+            u64::from((GICV2M_SPI_BASE << 16) | GICV2M_SPI_COUNT),
+            "gicv3={gicv3}"
+        );
+        assert_eq!(
+            sys_mem
+                .read(GICV2M_BASE + 0xFCC, 4, AccessType::Load)
+                .unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn arm_virt_helper_installs_standard_pci_virtio_9p() {
+    let (mut sys_mem, _devs, _irqs, _gic) = build_arm_virt(256, Box::new(NullCharBackend));
+    let share = std::env::temp_dir().join(format!("helm-p9-install-{}", std::process::id()));
+    std::fs::create_dir_all(&share).unwrap();
+
+    let res = install_arm_virt_pci_virtio_9p(
+        &mut sys_mem,
+        0,
+        6,
+        0,
+        PCIE_MMIO_BASE + 0xA000,
+        &share,
+        "host0",
+        false,
+    );
+    let missing = install_arm_virt_pci_virtio_9p(
+        &mut sys_mem,
+        0,
+        7,
+        0,
+        PCIE_MMIO_BASE + 0xC000,
+        &share.join("missing"),
+        "host0",
+        false,
+    );
+    std::fs::remove_dir_all(&share).unwrap();
+    res.expect("virtio 9p helper should install");
+    assert!(missing.is_err(), "a missing share root must be refused");
+
+    // Modern virtio-pci device ID 0x1040 + 9.
+    let vendor_device = sys_mem
+        .read(PCIE_ECAM_BASE + (6u64 << 15), 4, AccessType::Load)
+        .unwrap() as u32;
+    assert_eq!(vendor_device, 0x1049_1AF4);
+    assert!(sys_mem
+        .address_map
+        .lookup(PCIE_MMIO_BASE + 0xA000)
+        .is_some());
+    assert!(sys_mem
+        .address_map
+        .lookup(PCIE_MMIO_BASE + 0xB000)
         .is_some());
 }
 

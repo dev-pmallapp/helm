@@ -19,8 +19,8 @@
 use crate::cache::Cache;
 use crate::cpu::Cpu;
 use crate::devices::{
-    GicV2, PciRamBar, PciVirtioBlk, PciVirtioConsole, PciVirtioNet, PciVirtioRng, PciVirtioRngMmio,
-    Pl011,
+    GicV2, PciRamBar, PciVirtio9p, PciVirtioBlk, PciVirtioConsole, PciVirtioNet, PciVirtioRng,
+    PciVirtioRngMmio, Pl011,
 };
 use crate::memory_space::MemorySpace;
 use crate::ram::Ram;
@@ -140,6 +140,20 @@ pub(crate) fn collect_params(
                     ("slot".to_string(), format!("{}", dev.slot)),
                     ("function".to_string(), format!("{}", dev.function)),
                     ("seed".to_string(), format!("{}", dev.seed)),
+                ],
+            ));
+        } else if let Ok(cell) = child_obj.downcast_bound::<PciVirtio9p>(py) {
+            let dev = cell.borrow();
+            out.push((
+                path,
+                "PciVirtio9p".to_string(),
+                vec![
+                    ("bus".to_string(), format!("{}", dev.bus)),
+                    ("slot".to_string(), format!("{}", dev.slot)),
+                    ("function".to_string(), format!("{}", dev.function)),
+                    ("path".to_string(), dev.path.clone()),
+                    ("mount_tag".to_string(), dev.mount_tag.clone()),
+                    ("readonly".to_string(), format!("{}", dev.readonly)),
                 ],
             ));
         } else if let Ok(cell) = child_obj.downcast_bound::<PciVirtioBlk>(py) {

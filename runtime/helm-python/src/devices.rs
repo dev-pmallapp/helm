@@ -442,6 +442,65 @@ impl PciVirtioBlk {
     }
 }
 
+/// Standard modern `virtio-pci` 9P function: shares the host directory
+/// `path` with the guest under `mount_tag` (QEMU `-virtfs`, #192).
+///
+/// The guest mounts it with
+/// `mount -t 9p -o trans=virtio,version=9p2000.L <mount_tag> /mnt`.
+/// Every host access stays beneath `path`; with `readonly=True` every
+/// mutating request fails with `EROFS`. The device is not checkpointable.
+#[pyclass(name = "PciVirtio9p", extends = SimObject)]
+pub struct PciVirtio9p {
+    #[pyo3(get, set)]
+    pub bus: u8,
+    #[pyo3(get, set)]
+    pub slot: u8,
+    #[pyo3(get, set)]
+    pub function: u8,
+    #[pyo3(get, set)]
+    pub path: String,
+    #[pyo3(get, set)]
+    pub mount_tag: String,
+    #[pyo3(get, set)]
+    pub readonly: bool,
+}
+
+#[pymethods]
+impl PciVirtio9p {
+    #[new]
+    #[pyo3(signature = (
+        name,
+        *,
+        path,
+        mount_tag = "host0",
+        readonly = false,
+        bus = 0,
+        slot = 6,
+        function = 0
+    ))]
+    fn new(
+        name: &str,
+        path: String,
+        mount_tag: &str,
+        readonly: bool,
+        bus: u8,
+        slot: u8,
+        function: u8,
+    ) -> (Self, SimObject) {
+        (
+            PciVirtio9p {
+                bus,
+                slot,
+                function,
+                path,
+                mount_tag: mount_tag.to_owned(),
+                readonly,
+            },
+            SimObject::new(name),
+        )
+    }
+}
+
 /// Standard modern `virtio-pci` network function.
 #[pyclass(name = "PciVirtioNet", extends = SimObject)]
 pub struct PciVirtioNet {

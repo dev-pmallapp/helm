@@ -5,6 +5,7 @@ use helm_hw_pci::{build_pci_bar0_endpoint, Bdf};
 use helm_hw_virtio::blk::VirtioBlk;
 use helm_hw_virtio::console::VirtioConsole;
 use helm_hw_virtio::net::VirtioNet;
+use helm_hw_virtio::p9::Virtio9p;
 use helm_hw_virtio::proto::transport::VirtioMmioTransport;
 use helm_hw_virtio::proto::virtqueue::RamBlockBackend;
 use helm_hw_virtio::rng::VirtioRng;
@@ -106,6 +107,41 @@ pub fn install_arm_virt_pci_virtio_blk(
         Box::new(bar4),
     )?;
     Ok(stats)
+}
+
+/// Install a standard PCI VirtIO 9P function sharing the host directory
+/// `root` under `mount_tag` (QEMU `-virtfs`), with BAR0 common config at
+/// `base` and BAR4 MSI-X at `base + 0x1000` (#192).
+///
+/// The guest mounts it with `mount -t 9p -o trans=virtio <mount_tag> <dir>`.
+/// The device is not checkpointable (it holds open host files).
+pub fn install_arm_virt_pci_virtio_9p(
+    sys_mem: &mut HelmAddressSpace,
+    bus: u8,
+    slot: u8,
+    function: u8,
+    base: u64,
+    root: &std::path::Path,
+    mount_tag: &str,
+    read_only: bool,
+) -> Result<(), ArmVirtPciInstallError> {
+    let bdf = Bdf::new(bus, slot, function);
+    let pci_idx =
+        find_arm_virt_pci_bus_index(sys_mem).ok_or(ArmVirtPciInstallError::NoLivePciBus)?;
+    let dev = Virtio9p::new(root, mount_tag, read_only)
+        .map_err(|e| ArmVirtPciInstallError::Virtio9p(e.to_string()))?;
+    let (endpoint, bar0, bar4) = helm_hw_virtio::pci::build_virtio_pci_pair(Box::new(dev), base)?;
+    attach_pci_endpoint(sys_mem, pci_idx, bdf, Box::new(endpoint))?;
+    register_arm_virt_pci_bar_device(sys_mem, bdf, 0, base, "PciVirtio9p", Box::new(bar0))?;
+    register_arm_virt_pci_bar_device(
+        sys_mem,
+        bdf,
+        4,
+        base + 0x1000,
+        "PciVirtio9p MSI-X",
+        Box::new(bar4),
+    )?;
+    Ok(())
 }
 
 /// Install a standard PCI VirtIO network function with BAR0 common config and BAR4 MSI-X.
