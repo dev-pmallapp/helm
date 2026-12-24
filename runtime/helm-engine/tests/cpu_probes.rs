@@ -38,7 +38,7 @@ fn subscribe(engine: &mut HelmEngine<VirtualTiming>) -> Arc<Mutex<Seen>> {
         .subscribe(move |e: &CpuStepEvent| s.lock().unwrap().post.push((e.pc, e.raw)));
     let s = Arc::clone(&seen);
     engine.probes.branch.subscribe(move |e: &BranchEvent| {
-        s.lock().unwrap().branches.push((e.pc, e.target, e.taken))
+        s.lock().unwrap().branches.push((e.pc, e.target, e.taken));
     });
     seen
 }

@@ -11,6 +11,7 @@ const ERET: u32 = 0xD69F_03E0;
 /// `(op1, CRn, CRm, op2)` of the registers the FS JIT compiles (op0 = 3).
 #[cfg(feature = "jit")]
 mod sr {
+    #[cfg(feature = "jit-dynasm")]
     pub const NZCV: (u32, u32, u32, u32) = (3, 4, 2, 0);
     pub const DAIF: (u32, u32, u32, u32) = (3, 4, 2, 1);
     pub const SP_EL0: (u32, u32, u32, u32) = (0, 4, 1, 0);

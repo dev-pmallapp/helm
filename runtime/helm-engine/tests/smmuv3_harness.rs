@@ -20,7 +20,7 @@ fn build_smmu_harness() -> SmmuState<HelmAddressSpace> {
 
     let ste_dw0: u64 = 0x1 | (0b111 << 1) | (CD_BASE & 0x000F_FFFF_FFFF_FFC0);
     let ste_dw2: u64 =
-        (28u64 & 0x3F) | ((1u64 & 0x3) << 56) | (S2_L1_64K_TABLE & 0x000F_FFFF_FFFF_FFF0);
+        (0x1Cu64 & 0x3F) | ((1u64 & 0x3) << 56) | (S2_L1_64K_TABLE & 0x000F_FFFF_FFFF_FFF0);
     mem.write_bytes(STRTAB_BASE, &ste_dw0.to_le_bytes())
         .unwrap();
     mem.write_bytes(STRTAB_BASE + 8, &0u64.to_le_bytes())
@@ -99,7 +99,7 @@ fn generic_requester_sees_explicit_translation_faults() {
 fn s2_only_no_longer_bypasses() {
     let mut mem = HelmAddressSpace::new(FlatMem::new(0, 0x10_0000));
     let ste_dw0: u64 = 0x1 | (0b110 << 1);
-    let ste_dw2: u64 = (25u64 & 0x3F) | (0x30_000u64 & 0x000F_FFFF_FFFF_FFF0);
+    let ste_dw2: u64 = (0x19u64 & 0x3F) | (0x30_000u64 & 0x000F_FFFF_FFFF_FFF0);
     mem.write_bytes(STRTAB_BASE, &ste_dw0.to_le_bytes())
         .unwrap();
     mem.write_bytes(STRTAB_BASE + 16, &ste_dw2.to_le_bytes())
