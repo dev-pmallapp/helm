@@ -11,6 +11,30 @@ Guest-side plumbing for running benchmarks unattended on QEMU and helm (#191).
   checks that the guest mounted the share, ran the script and powered off.
   `KEEP_LOG=<file>` saves the console log.
 
+- `helm-smoke.sh [BENCH_DIR [RUN_SH]]` is the same check on helm (#192): it boots
+  `examples/fs/virt.py --virtfs <share>,mount_tag=host0` with
+  `target/release/helm-system-aarch64` (override with `HELM=`), `JIT=1` for
+  `--jit`, `MAX_INSNS` (default 3e9). The default `run.sh` writes `uname -a`
+  and a host-written file into `out.txt`.
+
+## Running the image on helm
+
+helm's virtio-9p device stands in for QEMU's `-virtfs` (#192):
+
+    cargo build --release -p helm-cli
+    target/release/helm-system-aarch64 examples/fs/virt.py \
+        --kernel tmp/bench/vmlinuz-virt --initrd tmp/bench/bench-initramfs.gz \
+        --virtfs /path/to/share[,mount_tag=host0][,readonly] [--jit]
+
+`--virtfs` boots with helm's generated device tree (the PCI host plus the
+GICv2m MSI frame the virtio-pci function needs); it cannot be combined with
+`--dtb`. From Python, call `sim.add_virtio_9p(path, mount_tag="host0",
+readonly=False)` after `load_kernel()` without a DTB, or map a
+`PciVirtio9p(name, path=..., mount_tag=...)` in a `System`. The share is
+confined to `path` (no `..` or symlink escapes) and is not checkpointable.
+A smoke run takes about 0.94e9 guest instructions: ~25-35 s with `--jit`,
+~3 min without.
+
 ## The image
 
 The stock Alpine `initramfs-virt` with a second cpio appended (the kernel unpacks
