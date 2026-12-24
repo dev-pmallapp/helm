@@ -98,7 +98,7 @@ impl<'a> TranslatingMem<'a> {
 /// Convert an MMU fault to a `MemFault`, preserving the ISS for correct ESR injection.
 #[inline]
 pub(super) fn mmu_fault_to_mem_fault(fault: &MmuFault, access: MmuAccess) -> MemFault {
-    let is_write = access == MmuAccess::Write;
+    let is_write = access.is_write();
     let iss = fault.iss_data(is_write);
     MemFault::PageFault {
         addr: fault.va,
@@ -141,8 +141,8 @@ impl MmuActivityDelta {
 #[inline]
 pub(super) fn mmu_access_kind(access: MmuAccess) -> helm_probe::MmuAccessKind {
     match access {
-        MmuAccess::Read => helm_probe::MmuAccessKind::Read,
-        MmuAccess::Write => helm_probe::MmuAccessKind::Write,
+        MmuAccess::Read | MmuAccess::ReadUnpriv => helm_probe::MmuAccessKind::Read,
+        MmuAccess::Write | MmuAccess::WriteUnpriv => helm_probe::MmuAccessKind::Write,
         MmuAccess::Execute => helm_probe::MmuAccessKind::Execute,
     }
 }
@@ -190,9 +190,12 @@ pub(super) fn insn_abort_ec(source_el: u8, target_el: u8) -> u32 {
 
 impl<'a> MemInterface for TranslatingMem<'a> {
     fn read(&mut self, addr: u64, size: usize, ty: AccessType) -> Result<u64, MemFault> {
-        let mmu_access = match ty {
-            AccessType::Fetch => MmuAccess::Execute,
-            _ => MmuAccess::Read,
+        let (mmu_access, ty) = match ty {
+            AccessType::Fetch => (MmuAccess::Execute, ty),
+            // LDTR family: translated with EL0 permissions where they apply,
+            // then an ordinary load to the memory system (issue #38).
+            AccessType::Unprivileged => (self.mmu_cfg.unprivileged_access(false), AccessType::Load),
+            _ => (MmuAccess::Read, ty),
         };
         let mut remaining = size;
         let mut cur_addr = addr;
@@ -212,13 +215,20 @@ impl<'a> MemInterface for TranslatingMem<'a> {
     }
 
     fn write(&mut self, addr: u64, size: usize, val: u64, ty: AccessType) -> Result<(), MemFault> {
+        // STTR family: translated with EL0 permissions where they apply, then
+        // an ordinary store to the memory system (issue #38).
+        let (mmu_access, ty) = if ty == AccessType::Unprivileged {
+            (self.mmu_cfg.unprivileged_access(true), AccessType::Store)
+        } else {
+            (MmuAccess::Write, ty)
+        };
         let mut remaining = size;
         let mut cur_addr = addr;
         let mut shift = 0usize;
         while remaining > 0 {
             let page_remaining = 0x1000usize - ((cur_addr as usize) & 0xFFF);
             let chunk = remaining.min(page_remaining);
-            let pa = self.translate_va(cur_addr, MmuAccess::Write)?;
+            let pa = self.translate_va(cur_addr, mmu_access)?;
             let chunk_bits = chunk * 8;
             let chunk_mask = if chunk_bits >= 64 {
                 u64::MAX
@@ -295,9 +305,15 @@ impl<'a> InstrumentedTranslatingMem<'a> {
 
 impl<'a> MemInterface for InstrumentedTranslatingMem<'a> {
     fn read(&mut self, addr: u64, size: usize, ty: AccessType) -> Result<u64, MemFault> {
-        let mmu_access = match ty {
-            AccessType::Fetch => MmuAccess::Execute,
-            _ => MmuAccess::Read,
+        let (mmu_access, ty) = match ty {
+            AccessType::Fetch => (MmuAccess::Execute, ty),
+            // LDTR family: translated with EL0 permissions where they apply,
+            // then an ordinary load to the memory system (issue #38).
+            AccessType::Unprivileged => (
+                self.inner.mmu_cfg.unprivileged_access(false),
+                AccessType::Load,
+            ),
+            _ => (MmuAccess::Read, ty),
         };
         let mut remaining = size;
         let mut cur_addr = addr;
@@ -327,13 +343,23 @@ impl<'a> MemInterface for InstrumentedTranslatingMem<'a> {
     }
 
     fn write(&mut self, addr: u64, size: usize, val: u64, ty: AccessType) -> Result<(), MemFault> {
+        // STTR family: translated with EL0 permissions where they apply, then
+        // an ordinary store to the memory system (issue #38).
+        let (mmu_access, ty) = if ty == AccessType::Unprivileged {
+            (
+                self.inner.mmu_cfg.unprivileged_access(true),
+                AccessType::Store,
+            )
+        } else {
+            (MmuAccess::Write, ty)
+        };
         let mut remaining = size;
         let mut cur_addr = addr;
         let mut shift = 0usize;
         while remaining > 0 {
             let page_remaining = 0x1000usize - ((cur_addr as usize) & 0xFFF);
             let chunk = remaining.min(page_remaining);
-            let pa = self.inner.translate_va(cur_addr, MmuAccess::Write)?;
+            let pa = self.inner.translate_va(cur_addr, mmu_access)?;
             let old = self
                 .inner
                 .sys_mem

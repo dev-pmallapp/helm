@@ -13,6 +13,11 @@ pub enum AccessType {
     Store,
     /// Atomic read-modify-write (LR/SC, AMO).
     Atomic,
+    /// Unprivileged data load or store (AArch64 LDTR/STTR family): the
+    /// direction is given by `read` or `write`. A memory system that checks
+    /// permissions checks it as the least-privileged level would, where the
+    /// architecture says so; one that checks none treats it as `Load`/`Store`.
+    Unprivileged,
 }
 
 /// A memory fault returned from `MemInterface` operations.

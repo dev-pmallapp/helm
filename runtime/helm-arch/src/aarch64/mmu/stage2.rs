@@ -28,11 +28,10 @@ pub(super) fn walk_stage2_and_check(
         FaultKind::AddressSize => stage2_fault(va, ipa, fault.level, FaultKind::AddressSize),
     })?;
 
-    if !walk.perms.check(
-        current_el,
-        access == MmuAccess::Write,
-        access == MmuAccess::Execute,
-    ) {
+    if !walk
+        .perms
+        .check(current_el, access.is_write(), access == MmuAccess::Execute)
+    {
         return Err(stage2_fault(va, ipa, walk.level, FaultKind::Permission));
     }
 

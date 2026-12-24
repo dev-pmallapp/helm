@@ -43,9 +43,12 @@ pub fn exec_ldst(
             } else {
                 sz
             };
-            let raw_val = mem
-                .read(ea, sz, AccessType::Load)
-                .map_err(|e| mem_fault_load(e, ea))?;
+            let ty = if insn.unprivileged {
+                AccessType::Unprivileged
+            } else {
+                AccessType::Load
+            };
+            let raw_val = mem.read(ea, sz, ty).map_err(|e| mem_fault_load(e, ea))?;
             let val = if signed {
                 let extended = sign_extend(raw_val, sz);
                 // For W-target signed loads (sf=false), mask to 32 bits
@@ -68,8 +71,12 @@ pub fn exec_ldst(
             // For W-register stores (sf=false), use 4 bytes max
             let sz = if !insn.sf && sz == 8 { 4 } else { sz };
             let val = a.read_x(insn.rd);
-            write_mem(a, mem, ea, sz, val, AccessType::Store)
-                .map_err(|e| mem_fault_store(e, ea))?;
+            let ty = if insn.unprivileged {
+                AccessType::Unprivileged
+            } else {
+                AccessType::Store
+            };
+            write_mem(a, mem, ea, sz, val, ty).map_err(|e| mem_fault_store(e, ea))?;
             writeback_pre(a, insn, base, ea);
             writeback_post(a, insn, ea);
         }

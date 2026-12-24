@@ -176,6 +176,10 @@ pub(super) fn permits(ap: u8, pxn: bool, uxn: bool, access: MmuAccess, current_e
         (_, MmuAccess::Read) => true,
         (_, MmuAccess::Write) => ap & 0x2 == 0,
         (_, MmuAccess::Execute) => !pxn,
+        // The EL0 rules, whatever the current level: the caller made these
+        // only where the architecture checks the access as EL0 would.
+        (_, MmuAccess::ReadUnpriv) => ap & 0x1 != 0,
+        (_, MmuAccess::WriteUnpriv) => ap == 0b01,
     }
 }
 
