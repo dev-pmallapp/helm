@@ -10,6 +10,7 @@ pub mod dp;
 pub mod fp;
 mod fp_exc;
 mod fp_nan;
+mod fp_round;
 pub mod helpers;
 pub mod ldst;
 pub mod mul_div;

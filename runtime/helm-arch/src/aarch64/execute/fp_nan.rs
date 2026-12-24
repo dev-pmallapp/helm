@@ -27,8 +27,9 @@ pub(super) const F32: Fmt = Fmt { bits: 32, frac: 23 };
 pub(super) const F64: Fmt = Fmt { bits: 64, frac: 52 };
 
 impl Fmt {
+    /// The sign bit.
     #[inline]
-    fn sign(self) -> u64 {
+    pub(super) fn sign(self) -> u64 {
         1 << (self.bits - 1)
     }
 
@@ -76,6 +77,18 @@ impl Fmt {
     #[inline]
     pub(super) fn min_normal(self) -> u64 {
         1 << self.frac
+    }
+
+    /// The largest finite magnitude.
+    #[inline]
+    pub(super) fn max_finite(self) -> u64 {
+        self.exp_mask() - 1
+    }
+
+    /// A nonzero value with a zero exponent field.
+    #[inline]
+    pub(super) fn is_subnormal(self, x: u64) -> bool {
+        x & self.exp_mask() == 0 && x & self.frac_mask() != 0
     }
 
     /// `FPDefaultNaN`: sign 0, quiet bit set, zero payload.
