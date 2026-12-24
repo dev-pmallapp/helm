@@ -51,7 +51,7 @@ fn run_se_store_that_misses(
     regs[1] = 0x1111_2222_3333_4444;
     regs[2] = 0xAABB_CCDD;
     regs[crate::regs::REG_JIT_SE_TLB] = tlb.entries.as_mut_ptr() as u64;
-    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&mut mem as *mut _) as *mut u8) };
+    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&raw mut mem).cast::<u8>()) };
     (exit, regs)
 }
 
