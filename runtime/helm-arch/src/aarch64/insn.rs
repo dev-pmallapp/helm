@@ -352,11 +352,24 @@ pub enum Opcode {
     SimdSt4,
     SimdLd1r, // LD1R (replicate)
     SimdXtn,  // XTN/XTN2 (vector narrow)
+    /// AdvSIMD three-different: S/UADDL, S/UADDW, S/USUBL, S/USUBW, S/UMLAL,
+    /// S/UMLSL, S/UMULL and their `2` forms. U, `size`, Q and the opcode field
+    /// are read from `raw` (issue #49).
+    SimdLongDiff,
+    /// AdvSIMD vector-by-element long multiply: S/UMLAL, S/UMLSL, S/UMULL and
+    /// their `2` forms (issue #49).
+    SimdLongElem,
+    /// SRI — shift right and insert (vector, and scalar D). `imm` = immh:immb.
+    SimdSri,
     // Catch-all for unimplemented SIMD
     SimdOther,
 
     // ── Scalar SIMD ──────────────────────────────────────────────────────────
     ScalarAddp, // ADDP Dd, Vn.2D — scalar pair-wise add (sums two D lanes)
+    /// FABD Sd/Dd, Sn/Dn, Sm/Dm — scalar absolute difference (`ftype` 0 = S, 1 = D).
+    ScalarFabd,
+    /// UQSUB Bd/Hd/Sd/Dd — scalar unsigned saturating subtract (`size` = element).
+    ScalarUqsub,
     /// SCVTF Sd/Dd, Sn/Dn — scalar AdvSIMD two-reg-misc, S/D in V registers
     /// (`ftype` 0 = S, 1 = D).
     ScalarScvtf,

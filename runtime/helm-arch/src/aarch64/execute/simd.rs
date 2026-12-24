@@ -1,6 +1,7 @@
 //! AArch64 execute — simd group.
 #![allow(unused_imports, unused_variables)]
 use super::helpers::*;
+use super::{simd_long, simd_misc};
 use crate::aarch64::arch_state::Aarch64ArchState;
 use crate::aarch64::exception;
 use crate::aarch64::insn::{Instruction, Opcode};
@@ -1039,11 +1040,23 @@ pub fn exec_simd(
         SimdLd1 | SimdSt1 | SimdLd2 | SimdSt2 | SimdLd3 | SimdSt3 | SimdLd4 | SimdSt4
         | SimdLd1r => exec_simd_struct(insn, a, mem)?,
 
-        // ── Catch-all SIMD — silently skip unimplemented ─────────────────
-        SimdOther | FcvtzsVec | FcvtzuVec | SimdMvni | SimdFmov | SimdAddv | SimdCnt | SimdClz
-        | SimdSxtl | SimdUxtl | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdFadd | SimdFsub
-        | SimdFmul | SimdFdiv | SimdFabs | SimdFneg | SimdFsqrt | SimdFcmeq | SimdFcmgt
-        | SimdFcmge | SimdFcvtzs | SimdFcvtzu | SimdScvtf | SimdUcvtf | SimdFrintm | SimdFrintn
+        // ── Widening ops, SRI and the misc forms added for issue #49 ─────────
+        SimdLongDiff => simd_long::exec_long_diff(insn, a)?,
+        SimdLongElem => simd_long::exec_long_elem(insn, a)?,
+        SimdSxtl | SimdUxtl => simd_long::exec_shll(insn, a)?,
+        SimdSri => simd_misc::exec_sri(insn, a)?,
+        SimdClz => simd_misc::exec_clz(insn, a)?,
+        SimdCnt => simd_misc::exec_cnt(insn, a)?,
+        SimdAddv => simd_misc::exec_addv(insn, a)?,
+        SimdSmin | SimdUmin | SimdSmax | SimdUmax => simd_misc::exec_minmax(insn, a)?,
+        SimdFneg => simd_misc::exec_fneg_vec(insn, a)?,
+        ScalarFabd => simd_misc::exec_fabd(insn, a),
+        ScalarUqsub => simd_misc::exec_uqsub(insn, a),
+
+        // ── Catch-all SIMD — still unimplemented ─────────────────────────
+        SimdOther | FcvtzsVec | FcvtzuVec | SimdMvni | SimdFmov | SimdFadd | SimdFsub
+        | SimdFmul | SimdFdiv | SimdFabs | SimdFsqrt | SimdFcmeq | SimdFcmgt | SimdFcmge
+        | SimdFcvtzs | SimdFcvtzu | SimdScvtf | SimdUcvtf | SimdFrintm | SimdFrintn
         | SimdFrintp | SimdFrintz => {
             return Err(HartException::IllegalInstruction {
                 pc: a.pc,
