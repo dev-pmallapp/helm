@@ -50,6 +50,7 @@ impl<T: TimingModel> HelmEngine<T> {
                 .irq_lines
                 .first()
                 .is_some_and(|l| l.load(std::sync::atomic::Ordering::Relaxed));
+            vcpu.fs.sample_gic_virq(&mut vcpu.arch);
             if vcpu.fs.wfi_idle && Self::wfi_wake_pending(vcpu) {
                 vcpu.fs.wfi_idle = false;
             }
@@ -78,6 +79,8 @@ impl<T: TimingModel> HelmEngine<T> {
                 .irq_lines
                 .get(i)
                 .map_or(false, |l| l.load(std::sync::atomic::Ordering::Relaxed));
+            let vcpu = &mut machine.vcpus[i];
+            vcpu.fs.sample_gic_virq(&mut vcpu.arch);
             // Auto-wake WFI-idle vCPUs when an IRQ arrives. A pending
             // interrupt ends WFI even when PSTATE.I masks it.
             if machine.vcpus[i].fs.wfi_idle && Self::wfi_wake_pending(&machine.vcpus[i]) {

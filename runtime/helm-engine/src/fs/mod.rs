@@ -44,6 +44,10 @@ use translating_mem::*;
 pub struct FsState {
     /// Whether an external IRQ is pending (set by GIC irq_line AtomicBool).
     pub irq_pending: bool,
+    /// The VIRQ output of this core's GICv2 virtual CPU interface, when the
+    /// board has one. Sampled into `Aarch64ArchState::gic_virq` before each
+    /// step, like `irq_pending` (#128).
+    pub gic_virq_line: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// CPU executed WFI and is waiting for an interrupt before resuming.
     /// Cleared when `irq_pending` becomes true or a timer fires.
     pub wfi_idle: bool,
@@ -83,10 +87,20 @@ pub struct FsState {
 }
 
 impl FsState {
+    /// Copy this core's GICv2 VIRQ line into the PE's virtual IRQ input. A
+    /// board without a GICv2 virtual interface leaves the input alone.
+    #[inline]
+    pub(crate) fn sample_gic_virq(&self, a64: &mut Aarch64ArchState) {
+        if let Some(line) = &self.gic_virq_line {
+            a64.gic_virq = line.load(std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// Create a new FS state.
     pub fn new() -> Self {
         Self {
             irq_pending: false,
+            gic_virq_line: None,
             wfi_idle: false,
             tick: 0,
             tick_scale: 1,

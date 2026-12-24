@@ -300,7 +300,7 @@ pub fn virtual_irq_pending(a: &Aarch64ArchState) -> bool {
     if a.hcr_el2 & (HCR_IMO | HCR_TGE) != HCR_IMO || a.current_el > 1 {
         return false;
     }
-    a.hcr_el2 & HCR_VI != 0 || signalled_virtual_irq(a).is_some()
+    a.hcr_el2 & HCR_VI != 0 || a.gic_virq || signalled_virtual_irq(a).is_some()
 }
 
 /// Whether a virtual IRQ is to be taken now: pending and not masked by
@@ -675,6 +675,31 @@ mod tests {
         assert!(!virtual_irq_pending(&a), "VI is ignored without IMO");
         a.hcr_el2 = HCR_IMO | HCR_TGE | HCR_VI;
         assert!(!virtual_irq_pending(&a), "VI is ignored under TGE");
+    }
+
+    // #128: a GICv2 virtual CPU interface lives in the GIC, not in ICH_*_EL2,
+    // so its VIRQ output reaches the PE as an input line. Nothing consulted
+    // that line, so a hypervisor's list registers never interrupted its guest.
+    // Routed like HCR_EL2.VI: to a guest only, never under TGE or at EL2.
+    #[test]
+    fn gicv2_virq_input_raises_a_virtual_irq_for_a_guest_only() {
+        let mut a = guest_with_lr0(0);
+        a.hcr_el2 = HCR_IMO;
+        assert!(!virtual_irq_pending(&a));
+        a.gic_virq = true;
+        assert!(virtual_irq_pending(&a));
+        assert!(virtual_irq_taken(&a));
+        a.daif |= 0x2;
+        assert!(!virtual_irq_taken(&a), "masked by PSTATE.I");
+        assert!(virtual_irq_pending(&a), "but still ends WFI");
+        a.daif &= !0x2;
+        a.hcr_el2 = 0;
+        assert!(!virtual_irq_pending(&a), "ignored without IMO");
+        a.hcr_el2 = HCR_IMO | HCR_TGE;
+        assert!(!virtual_irq_pending(&a), "ignored under TGE");
+        a.hcr_el2 = HCR_IMO;
+        a.current_el = 2;
+        assert!(!virtual_irq_pending(&a), "never signalled at EL2");
     }
 
     #[test]
