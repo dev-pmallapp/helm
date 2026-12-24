@@ -91,6 +91,12 @@ pub struct RejectedStart {
     pub opcode: Option<&'static str>,
 }
 
+/// One entry of the reject table, aligned so that the lookup a missed probe
+/// makes reads a single host cache line (#126).
+#[derive(Clone, Copy)]
+#[repr(align(64))]
+struct RejectSlot(Option<RejectedStart>);
+
 /// `name` as a string that lives for the rest of the run, allocated once per
 /// distinct name.
 ///
@@ -248,7 +254,7 @@ pub struct JitCache {
     /// Direct-mapped memory of block starts that cannot be compiled, so that
     /// the dispatcher does not decode and retry them on every visit. A stale
     /// entry only costs speed: its instruction is interpreted.
-    rejects: Vec<Option<RejectedStart>>,
+    rejects: Vec<RejectSlot>,
 }
 
 /// Remove `idx` from the list stored under `key`, and the list once it is empty.
@@ -293,7 +299,7 @@ impl JitCache {
             evictions: 0,
             page_blocks: HashMap::new(),
             callers: HashMap::new(),
-            rejects: vec![None; REJECT_SIZE],
+            rejects: vec![RejectSlot(None); REJECT_SIZE],
         }
     }
 
@@ -395,12 +401,16 @@ impl JitCache {
         {
             use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
             let line = (&raw const self.hot[Self::set_index(key)]).cast::<i8>();
+            // A probe that misses goes on to the reject table; a third of the
+            // probes of an idle guest do (#126).
+            let reject = (&raw const self.rejects[Self::reject_index(key)]).cast::<i8>();
             // SAFETY: a prefetch reads nothing architecturally and cannot
-            // fault; `line` points into `self.hot` anyway. SSE is part of the
-            // x86-64 baseline.
+            // fault; both pointers point into the cache's own tables anyway.
+            // SSE is part of the x86-64 baseline.
             #[allow(unused_unsafe)]
             unsafe {
                 _mm_prefetch::<_MM_HINT_T0>(line);
+                _mm_prefetch::<_MM_HINT_T0>(reject);
             };
         }
         #[cfg(not(target_arch = "x86_64"))]
@@ -551,7 +561,7 @@ impl JitCache {
         opcode: Option<&'static str>,
     ) {
         let key = key.into();
-        self.rejects[Self::reject_index(key)] = Some(RejectedStart {
+        self.rejects[Self::reject_index(key)].0 = Some(RejectedStart {
             key,
             reason,
             opcode,
@@ -562,6 +572,7 @@ impl JitCache {
     pub fn rejected(&self, key: impl Into<BlockKey>) -> Option<&RejectedStart> {
         let key = key.into();
         self.rejects[Self::reject_index(key)]
+            .0
             .as_ref()
             .filter(|rejected| rejected.key == key)
     }
@@ -637,7 +648,7 @@ impl JitCache {
         self.count = 0;
         self.page_blocks.clear();
         self.callers.clear();
-        self.rejects.fill(None);
+        self.rejects.fill(RejectSlot(None));
     }
 
     // ── Block chaining (Phase 2-B) ───────────────────────────────────────────
