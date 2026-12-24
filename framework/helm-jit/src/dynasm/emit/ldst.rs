@@ -343,6 +343,9 @@ fn emit_tlb_load(ops: &mut Assembler, size: u32, fs: bool) {
         ; pop r8
         ; pop rsi
         ; pop rdi
+        // r9 held the VPN across the call; restore guest X1 before the
+        // fault exit can flush it (issue #172, load twin of #96).
+        ; mov r9, QWORD [rdi + tmp_off]
         ; test rax, rax
         ; jnz >fault
         ; mov rax, rcx
