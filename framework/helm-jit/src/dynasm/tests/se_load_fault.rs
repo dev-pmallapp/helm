@@ -38,7 +38,11 @@ fn run_se_load_that_misses(
     helper: extern "C" fn(*mut u8, *mut u8, u64, u32, *mut u64) -> u64,
 ) -> (u64, [u64; crate::regs::REG_COUNT]) {
     let insn = aarch64_decode(0xF940_0002, 0x1000).expect("decode LDR X2, [X0]");
-    assert!(matches!(insn.opcode, Opcode::Ldr), "opcode: {:?}", insn.opcode);
+    assert!(
+        matches!(insn.opcode, Opcode::Ldr),
+        "opcode: {:?}",
+        insn.opcode
+    );
     let block = {
         let _guard = HelperOverride::set(helper);
         DynasmBackend::new()
