@@ -1,13 +1,17 @@
 //! RISC-V step, exception handling and syscall dispatch for `HelmEngine`.
 
 use super::HelmEngine;
-use crate::classify::{classify_riscv_timing_class, predict_riscv_branch, riscv_branch_taken};
+use crate::classify::{
+    classify_riscv_timing_class, predict_riscv_branch, riscv_branch_taken, riscv_probe_branch_kind,
+    timing_to_probe_class,
+};
 use crate::se::SyscallArgs;
 use crate::session::Aarch64Core;
 use crate::timing_mem::riscv_timing_info_for;
 use crate::{ExecMode, Isa, StopReason};
 use helm_arch::{riscv_decode, riscv_execute, DecodeError};
 use helm_core::{HartException, MemInterface};
+use helm_probe::{probe, BranchEvent, CpuStepEvent};
 use helm_timing::TimingModel;
 
 impl<T: TimingModel> HelmEngine<T> {
@@ -15,6 +19,16 @@ impl<T: TimingModel> HelmEngine<T> {
         use helm_arch::riscv_expand_c;
 
         let pc = self.riscv().pc;
+
+        probe!(
+            self.probes.pre_step,
+            CpuStepEvent {
+                pc,
+                raw: 0,
+                insn_class: helm_probe::InsnClass::Unknown,
+                is_stub: false,
+            }
+        );
 
         // 1. Fetch: probe bits[1:0] to detect RVC (C extension) instructions.
         //    All 32-bit RISC-V instructions have bits[1:0] == 0b11.
@@ -57,11 +71,31 @@ impl<T: TimingModel> HelmEngine<T> {
         }
 
         let timing_class = classify_riscv_timing_class(&insn);
+
+        probe!(
+            self.probes.post_step,
+            CpuStepEvent {
+                pc,
+                raw: raw32,
+                insn_class: timing_to_probe_class(timing_class),
+                is_stub: false,
+            }
+        );
+
         if insn.is_control_flow() {
             let target = self.riscv().pc;
-            self.timing.on_branch(
-                riscv_branch_taken(&insn, target, pc.wrapping_add(insn_size)),
-                predict_riscv_branch(&insn, pc, target),
+            let taken = riscv_branch_taken(&insn, target, pc.wrapping_add(insn_size));
+            self.timing
+                .on_branch(taken, predict_riscv_branch(&insn, pc, target));
+
+            probe!(
+                self.probes.branch,
+                BranchEvent {
+                    pc,
+                    target,
+                    taken,
+                    kind: riscv_probe_branch_kind(&insn),
+                }
             );
         }
 
