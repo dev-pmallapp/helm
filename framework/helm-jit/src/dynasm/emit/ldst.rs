@@ -351,6 +351,24 @@ fn emit_tlb_load(ops: &mut Assembler, size: u32, fs: bool) {
     );
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only replacement for the SE store slow-path helper, read when a
+    /// block is *compiled*. The real helper can never report a fault (issue
+    /// #96), so the fault exit of an SE store is otherwise unreachable.
+    pub(crate) static SE_STORE_SLOW_HELPER_OVERRIDE: std::cell::Cell<Option<i64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Address of the helper the SE store's TLB-miss path calls.
+fn se_store_slow_helper() -> i64 {
+    #[cfg(test)]
+    if let Some(addr) = SE_STORE_SLOW_HELPER_OVERRIDE.with(|c| c.get()) {
+        return addr;
+    }
+    crate::helpers::jit_se_tlb_fill_and_write as *const () as i64
+}
+
 /// Emit an inline TLB store (SE mode).
 ///
 /// Input: `rax` = guest effective address, `rcx` = value to write.
@@ -418,7 +436,7 @@ fn emit_tlb_store(ops: &mut Assembler, size: u32, fs: bool) {
         ; mov rsi, QWORD [rsi + tlb_off]             // rsi = tlb ptr
         ; mov rcx, r9                                // rcx = value
         ; mov r8d, size as i32                       // r8 = size
-        ; mov rax, QWORD crate::helpers::jit_se_tlb_fill_and_write as *const () as i64
+        ; mov rax, QWORD se_store_slow_helper()
         ; call rax
         ; add rsp, 8
         ; pop r11
@@ -427,6 +445,9 @@ fn emit_tlb_store(ops: &mut Assembler, size: u32, fs: bool) {
         ; pop r8
         ; pop rsi
         ; pop rdi
+        // The pushed r9 is the VPN, not X1: reload X1 before the fault exit
+        // can flush r9 into its slot (#96).
+        ; mov r9, QWORD [rdi + tmp_off]
         ; test rax, rax
         ; jnz >fault
         ; tlb_store_done:
