@@ -11,6 +11,31 @@ use helm_core::AccessType;
 use helm_core::MemInterface;
 use helm_timing::TimingModel;
 impl<T: TimingModel> HelmEngine<T> {
+    /// Start loading the block-cache lines the dispatch of `next_pc` will
+    /// probe (#126). `last` is the key of the previous block start: on its
+    /// virtual page the code comes from the same physical page, elsewhere the
+    /// fetch cache is asked. A wrong guess, such as a PC an interrupt is about
+    /// to replace, only wastes the loads; nothing a lookup returns changes.
+    #[inline]
+    pub(super) fn prefetch_next_dispatch(
+        &self,
+        last: Option<helm_jit::cache::BlockKey>,
+        next_pc: u64,
+    ) {
+        let (Some(cache), Some(last)) = (self.jit_cache.as_ref(), last) else {
+            return;
+        };
+        let page =
+            if last.page == helm_jit::cache::BlockKey::UNTAGGED || (next_pc ^ last.pc) >> 12 == 0 {
+                Some(last.page)
+            } else {
+                self.peek_aarch64_jit_fetch_page(next_pc)
+            };
+        if let Some(page) = page {
+            cache.prefetch(helm_jit::cache::BlockKey::tagged(next_pc, page));
+        }
+    }
+
     /// The physical page the active vCPU's fetch cache maps `va` to, if it
     /// holds `va`'s page: a guess for prefetching, not a translation (#126).
     /// Before `build_aarch64_jit_dispatch_context` the cache may still be

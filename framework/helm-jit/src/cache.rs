@@ -14,6 +14,9 @@ use std::sync::Arc;
 const CACHE_SIZE: usize = 65536;
 /// Number of ways per set.
 const CACHE_WAYS: usize = 2;
+// The probe finds the other way of a set as `way ^ 1`, and one `recent` flag
+// per way is the whole LRU order: both hold only for two ways.
+const _: () = assert!(CACHE_WAYS == 2);
 /// Number of cache sets.
 const CACHE_SETS: usize = CACHE_SIZE / CACHE_WAYS;
 
@@ -87,6 +90,12 @@ pub struct RejectedStart {
     /// reference count (#126).
     pub opcode: Option<&'static str>,
 }
+
+/// One entry of the reject table, aligned so that the lookup a missed probe
+/// makes reads a single host cache line (#126).
+#[derive(Clone, Copy)]
+#[repr(align(64))]
+struct RejectSlot(Option<RejectedStart>);
 
 /// `name` as a string that lives for the rest of the run, allocated once per
 /// distinct name.
@@ -245,7 +254,7 @@ pub struct JitCache {
     /// Direct-mapped memory of block starts that cannot be compiled, so that
     /// the dispatcher does not decode and retry them on every visit. A stale
     /// entry only costs speed: its instruction is interpreted.
-    rejects: Vec<Option<RejectedStart>>,
+    rejects: Vec<RejectSlot>,
 }
 
 /// Remove `idx` from the list stored under `key`, and the list once it is empty.
@@ -290,7 +299,7 @@ impl JitCache {
             evictions: 0,
             page_blocks: HashMap::new(),
             callers: HashMap::new(),
-            rejects: vec![None; REJECT_SIZE],
+            rejects: vec![RejectSlot(None); REJECT_SIZE],
         }
     }
 
@@ -344,6 +353,14 @@ impl JitCache {
         base..base + std::mem::size_of::<HotSet>()
     }
 
+    /// Host addresses the reject lookup of `key` reads.
+    #[cfg(test)]
+    fn reject_footprint(&self, key: BlockKey) -> std::ops::Range<usize> {
+        let slot = &self.rejects[Self::reject_index(key)];
+        let base = std::ptr::from_ref(slot) as usize;
+        base..base + std::mem::size_of_val(slot)
+    }
+
     /// Look up a compiled block (immutable, no heat tracking).
     pub fn lookup(&self, key: impl Into<BlockKey>) -> Option<Arc<CompiledBlock>> {
         self.find_entry_index(key.into())
@@ -384,12 +401,16 @@ impl JitCache {
         {
             use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
             let line = (&raw const self.hot[Self::set_index(key)]).cast::<i8>();
+            // A probe that misses goes on to the reject table; a third of the
+            // probes of an idle guest do (#126).
+            let reject = (&raw const self.rejects[Self::reject_index(key)]).cast::<i8>();
             // SAFETY: a prefetch reads nothing architecturally and cannot
-            // fault; `line` points into `self.hot` anyway. SSE is part of the
-            // x86-64 baseline.
+            // fault; both pointers point into the cache's own tables anyway.
+            // SSE is part of the x86-64 baseline.
             #[allow(unused_unsafe)]
             unsafe {
                 _mm_prefetch::<_MM_HINT_T0>(line);
+                _mm_prefetch::<_MM_HINT_T0>(reject);
             };
         }
         #[cfg(not(target_arch = "x86_64"))]
@@ -458,7 +479,11 @@ impl JitCache {
         }
     }
 
-    /// `block.insn_count` as [`HotWay::insn_count`] holds it.
+    /// `block.insn_count` as [`HotWay::insn_count`] holds it. Blocks are far
+    /// shorter than `u16::MAX` instructions; a longer one would make a release
+    /// build clamp the count (the debug assertion catches it), so that the
+    /// budget check and the retired count of a block that does not report its
+    /// own would see fewer instructions than the block holds.
     fn hot_insn_count(block: &CompiledBlock) -> u16 {
         debug_assert!(u16::try_from(block.insn_count).is_ok());
         u16::try_from(block.insn_count).unwrap_or(u16::MAX)
@@ -536,7 +561,7 @@ impl JitCache {
         opcode: Option<&'static str>,
     ) {
         let key = key.into();
-        self.rejects[Self::reject_index(key)] = Some(RejectedStart {
+        self.rejects[Self::reject_index(key)].0 = Some(RejectedStart {
             key,
             reason,
             opcode,
@@ -547,6 +572,7 @@ impl JitCache {
     pub fn rejected(&self, key: impl Into<BlockKey>) -> Option<&RejectedStart> {
         let key = key.into();
         self.rejects[Self::reject_index(key)]
+            .0
             .as_ref()
             .filter(|rejected| rejected.key == key)
     }
@@ -622,7 +648,7 @@ impl JitCache {
         self.count = 0;
         self.page_blocks.clear();
         self.callers.clear();
-        self.rejects.fill(None);
+        self.rejects.fill(RejectSlot(None));
     }
 
     // ── Block chaining (Phase 2-B) ───────────────────────────────────────────
@@ -1353,6 +1379,24 @@ mod tests {
     }
 
     /// #126: a hit cloned the block's `Arc`, an atomic on another cache line.
+    /// #126: a probe that misses reads the reject table next, and on an idle
+    /// guest a third of the probes do. Its 56-byte entries were packed back to
+    /// back, so most of them straddled two host cache lines.
+    #[test]
+    fn a_reject_lookup_reads_one_host_cache_line() {
+        let cache = JitCache::new();
+        for pc in (0x4000_0000u64..).step_by(4).take(4096) {
+            for key in [BlockKey::from(pc), BlockKey::tagged(pc, 0x1234)] {
+                let span = cache.reject_footprint(key);
+                assert_eq!(
+                    span.start / 64,
+                    (span.end - 1) / 64,
+                    "reject lookup of {key:?} reads {span:x?}, more than one 64-byte line"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_cache_hit_takes_no_reference_on_the_block() {
         let mut cache = JitCache::new();

@@ -222,19 +222,7 @@ impl<T: TimingModel> HelmEngine<T> {
             // comes from the same physical page; elsewhere the page is not
             // known until the fetch is translated. A wrong guess, such as a
             // PC an interrupt is about to replace, only wastes the load.
-            if let (Some(cache), Some(last)) = (self.jit_cache.as_ref(), last_key) {
-                let next_pc = flat_regs[regs::REG_PC];
-                let page = if last.page == helm_jit::cache::BlockKey::UNTAGGED
-                    || (next_pc ^ last.pc) >> 12 == 0
-                {
-                    Some(last.page)
-                } else {
-                    self.peek_aarch64_jit_fetch_page(next_pc)
-                };
-                if let Some(page) = page {
-                    cache.prefetch(helm_jit::cache::BlockKey::tagged(next_pc, page));
-                }
-            }
+            self.prefetch_next_dispatch(last_key, flat_regs[regs::REG_PC]);
 
             // SE has no address spaces to tell when the guest wrote code:
             // the `IC` it ran (in the interpreter, as compiled code never
@@ -492,6 +480,21 @@ impl<T: TimingModel> HelmEngine<T> {
                 Some(cache) => probe_block_cache(cache, &self.jit_stats, key),
                 None => return StopReason::Unsupported,
             };
+            // Start loading the lines of the dispatch after this one before
+            // the work in between runs (#126): a block most often leaves at
+            // its fall-through end -- the end of a block cut short in front
+            // of an instruction only the interpreter runs -- and an
+            // interpreted start goes on to the next instruction.
+            match &probe {
+                BlockCacheProbe::Hit(hit) => self.prefetch_next_dispatch(
+                    Some(key),
+                    pc.wrapping_add(4 * u64::from(hit.insn_count())),
+                ),
+                BlockCacheProbe::Rejected(_) => {
+                    self.prefetch_next_dispatch(Some(key), pc.wrapping_add(4));
+                }
+                BlockCacheProbe::Miss => {}
+            }
             let rejected = match probe {
                 BlockCacheProbe::Hit(hit) => {
                     helm_probe::update_probe_insn_count(self.insns_retired.saturating_add(retired));
@@ -556,6 +559,11 @@ impl<T: TimingModel> HelmEngine<T> {
                             )
                         }
                     };
+
+                    // The next PC is known now: start loading its probe's
+                    // cache lines before the bookkeeping below runs, so that
+                    // they arrive before the next dispatch reads them (#126).
+                    self.prefetch_next_dispatch(last_key, flat_regs[regs::REG_PC]);
 
                     #[cfg(feature = "jit")]
                     if !fs_mode && exit_code == EXIT_END_OF_BLOCK {
