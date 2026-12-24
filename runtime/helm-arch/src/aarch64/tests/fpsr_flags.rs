@@ -741,3 +741,58 @@ fn flags_accumulate_across_instructions_and_only_msr_fpsr_clears_them() {
     step(&mut c, &mut mem).unwrap();
     assert_eq!(c.read_x(6), 0, "MRS FPSR reads them back clear");
 }
+
+// ── FDIV by infinity is exact (#187) ────────────────────────────────────────
+
+/// FDIV D on V1 / V2 under an explicit FPCR with FPSR clear: (V0, FPSR).
+fn fdiv_d_fpcr(fpcr: u32, n: u64, m: u64) -> (u64, u32) {
+    let (mut c, mut mem) = cpu_with_code(&[FDIV_D]);
+    c.v[1] = u128::from(n);
+    c.v[2] = u128::from(m);
+    c.fpcr = fpcr;
+    c.fpsr = 0;
+    step(&mut c, &mut mem).unwrap();
+    (c.v[0] as u64, c.fpsr)
+}
+
+// #187: a zero result looked possibly tiny, so `div` ran the rounding-error
+// closure, and `err_div_d(n, inf, 0.0)` dropped the 0 * inf term and reported a
+// nonzero error: x / inf wrongly raised UFC|IXC. The quotient is exact.
+#[test]
+fn fdiv_finite_by_infinity_is_an_exact_signed_zero_and_raises_nothing() {
+    for (rmode, name) in [
+        (0u32, "RN"),
+        (1 << 22, "RP"),
+        (2 << 22, "RM"),
+        (3 << 22, "RZ"),
+    ] {
+        let fpcr = rmode;
+        let (r, f) = fdiv_d_fpcr(fpcr, ONE, PINF);
+        bits(r, PZERO, &format!("{name} 1 / +inf"));
+        flags(f, NONE, &format!("{name} 1 / +inf"));
+        let (r, f) = fdiv_d_fpcr(fpcr, 0xC008_0000_0000_0000, NINF);
+        bits(r, PZERO, &format!("{name} -3 / -inf"));
+        flags(f, NONE, &format!("{name} -3 / -inf"));
+        let (r, f) = fdiv_d_fpcr(fpcr, THREE, NINF);
+        bits(r, NZERO, &format!("{name} 3 / -inf"));
+        flags(f, NONE, &format!("{name} 3 / -inf"));
+    }
+}
+
+#[test]
+fn fdiv_s_finite_by_infinity_raises_nothing() {
+    let (r, f) = op2_s(FDIV_S, ONE_S, 0x7F80_0000);
+    assert_eq!(r, 0, "S 1 / +inf");
+    flags(f, NONE, "S 1 / +inf");
+    let (r, f) = op2_s(FDIV_S, ONE_S, 0xFF80_0000);
+    assert_eq!(r, 0x8000_0000, "S 1 / -inf");
+    flags(f, NONE, "S 1 / -inf");
+}
+
+// The neighbouring case that must keep raising: a genuinely tiny inexact
+// quotient is still UFC|IXC, so the #187 fix cannot over-correct.
+#[test]
+fn fdiv_tiny_inexact_quotient_still_raises_underflow_and_inexact() {
+    let (_, f) = op2(FDIV_D, MIN_NORMAL, THREE);
+    flags(f, UFC | IXC, "FDIV MIN_POSITIVE / 3");
+}
