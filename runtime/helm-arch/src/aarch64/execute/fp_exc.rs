@@ -639,6 +639,10 @@ pub(super) fn div(fpcr: u32, fpsr: u32, double: bool, nb: u64, mb: u64) -> FpOut
         if m == 0.0 {
             return (rb, if n.is_finite() { FPSR_DZC } else { 0 } | idc);
         }
+        if m.is_infinite() && n.is_finite() {
+            // x / inf is an exact signed zero in every rounding mode (#187).
+            return (rb, idc);
+        }
         let finite = n.is_finite() && m.is_finite();
         round(
             F64,
@@ -661,6 +665,10 @@ pub(super) fn div(fpcr: u32, fpsr: u32, double: bool, nb: u64, mb: u64) -> FpOut
         }
         if m == 0.0 {
             return (rb, if n.is_finite() { FPSR_DZC } else { 0 } | idc);
+        }
+        if m.is_infinite() && n.is_finite() {
+            // x / inf is an exact signed zero in every rounding mode (#187).
+            return (rb, idc);
         }
         let finite = n.is_finite() && m.is_finite();
         round(
