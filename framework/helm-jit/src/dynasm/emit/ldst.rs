@@ -445,6 +445,9 @@ fn emit_tlb_store(ops: &mut Assembler, size: u32, fs: bool) {
         ; pop r8
         ; pop rsi
         ; pop rdi
+        // The pushed r9 is the VPN, not X1: reload X1 before the fault exit
+        // can flush r9 into its slot (#96).
+        ; mov r9, QWORD [rdi + tmp_off]
         ; test rax, rax
         ; jnz >fault
         ; tlb_store_done:
