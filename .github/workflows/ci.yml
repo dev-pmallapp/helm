@@ -55,6 +55,17 @@ jobs:
       - name: Run clippy
         run: cargo clippy --workspace --lib --bins -- -D warnings
 
+      # The step above never builds test code, so lints in tests, helpers and
+      # integration harnesses went unseen (#158). Lint every helm-engine target
+      # under each feature set whose cfgs gate different test code.
+      - name: Run clippy on helm-engine test targets
+        run: |
+          set -e
+          cargo clippy -p helm-engine --all-targets -- -D warnings
+          for f in jit-tiered jit-stencil jit-dynasm instrumentation; do
+            cargo clippy -p helm-engine --all-targets --features "$f" -- -D warnings
+          done
+
   test:
     name: Test
     runs-on: ubuntu-latest
