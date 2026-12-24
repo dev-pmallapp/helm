@@ -129,15 +129,9 @@ pub fn exec_fp(
             }
         }
         Fnmul => {
-            if insn.ftype == 1 {
-                let rn = f64::from_bits(a.v[insn.rn as usize] as u64);
-                let rm = f64::from_bits(a.v[insn.rm as usize] as u64);
-                a.v[insn.rd as usize] = (-(rn * rm)).to_bits() as u128;
-            } else {
-                let rn = f32::from_bits(a.v[insn.rn as usize] as u32);
-                let rm = f32::from_bits(a.v[insn.rm as usize] as u32);
-                a.v[insn.rd as usize] = (-(rn * rm)).to_bits() as u128;
-            }
+            // FPNeg(FPMul(n, m)): the NaN rules apply to the product, then the
+            // sign flips, of a NaN too (issue #180).
+            a.v[insn.rd as usize] = u128::from(exec_fnmul_bits(a.fpcr, insn, a));
         }
 
         // ── FJCVTZS (v8.3 JSCVT): float64 → JS ToInt32 ──────────────────

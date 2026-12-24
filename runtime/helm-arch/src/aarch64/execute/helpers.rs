@@ -6,6 +6,11 @@ use helm_core::{AccessType, HartException, MemFault, MemInterface};
 #[allow(unused_imports)]
 use helm_diag::{sim_stub, sim_warn};
 
+use super::fp_nan::{
+    convert_nan_d_to_s, convert_nan_s_to_d, fix_nan1, fix_nan2, fix_nan_muladd, fp_max, fp_max_num,
+    process_nan, F32, F64,
+};
+
 // ── Helpers: arithmetic ───────────────────────────────────────────────────────
 
 #[inline]
@@ -1097,85 +1102,98 @@ pub(super) fn fp_compare(ftype: u32, n_bits: u64, m_bits: u64) -> (bool, bool, b
     (lt, eq, !lt || unordered, unordered)
 }
 
+/// FADD/FSUB/FMUL/FDIV/FMAX/FMIN/FMAXNM/FMINNM on S or D. NaN results follow
+/// the Arm rules, not the host's (issue #180; see `fp_nan`).
 pub(super) fn exec_fp_binary(a: &mut Aarch64ArchState, i: &Instruction) {
+    let fpcr = a.fpcr;
     if i.ftype == 1 {
         // Double precision
-        let rn = f64::from_bits(a.v[i.rn as usize] as u64);
-        let rm = f64::from_bits(a.v[i.rm as usize] as u64);
-        let res: f64 = match i.opcode {
-            Opcode::Fadd => rn + rm,
-            Opcode::Fsub => rn - rm,
-            Opcode::Fmul => rn * rm,
-            Opcode::Fdiv => rn / rm,
-            Opcode::Fmax => {
-                if rn >= rm {
-                    rn
-                } else {
-                    rm
-                }
-            }
-            Opcode::Fmin => {
-                if rn <= rm {
-                    rn
-                } else {
-                    rm
-                }
-            }
-            Opcode::Fmaxnm => rn.max(rm),
-            Opcode::Fminnm => rn.min(rm),
-            _ => 0.0,
+        let (nb, mb) = (a.v[i.rn as usize] as u64, a.v[i.rm as usize] as u64);
+        let (rn, rm) = (f64::from_bits(nb), f64::from_bits(mb));
+        let res = match i.opcode {
+            Opcode::Fadd => fix_nan2(fpcr, F64, (rn + rm).to_bits(), nb, mb),
+            Opcode::Fsub => fix_nan2(fpcr, F64, (rn - rm).to_bits(), nb, mb),
+            Opcode::Fmul => fix_nan2(fpcr, F64, (rn * rm).to_bits(), nb, mb),
+            Opcode::Fdiv => fix_nan2(fpcr, F64, (rn / rm).to_bits(), nb, mb),
+            Opcode::Fmax => fp_max(fpcr, F64, nb, mb, true),
+            Opcode::Fmin => fp_max(fpcr, F64, nb, mb, false),
+            Opcode::Fmaxnm => fp_max_num(fpcr, F64, nb, mb, true),
+            Opcode::Fminnm => fp_max_num(fpcr, F64, nb, mb, false),
+            _ => 0,
         };
-        a.v[i.rd as usize] = res.to_bits() as u128;
+        a.v[i.rd as usize] = u128::from(res);
     } else {
         // Single precision
-        let rn = f32::from_bits(a.v[i.rn as usize] as u32);
-        let rm = f32::from_bits(a.v[i.rm as usize] as u32);
-        let res: f32 = match i.opcode {
-            Opcode::Fadd => rn + rm,
-            Opcode::Fsub => rn - rm,
-            Opcode::Fmul => rn * rm,
-            Opcode::Fdiv => rn / rm,
-            Opcode::Fmax => {
-                if rn >= rm {
-                    rn
-                } else {
-                    rm
-                }
-            }
-            Opcode::Fmin => {
-                if rn <= rm {
-                    rn
-                } else {
-                    rm
-                }
-            }
-            Opcode::Fmaxnm => rn.max(rm),
-            Opcode::Fminnm => rn.min(rm),
-            _ => 0.0,
+        let (nb, mb) = (a.v[i.rn as usize] as u32, a.v[i.rm as usize] as u32);
+        let (rn, rm) = (f32::from_bits(nb), f32::from_bits(mb));
+        let (nb, mb) = (u64::from(nb), u64::from(mb));
+        let host = |x: f32| u64::from(x.to_bits());
+        let res = match i.opcode {
+            Opcode::Fadd => fix_nan2(fpcr, F32, host(rn + rm), nb, mb),
+            Opcode::Fsub => fix_nan2(fpcr, F32, host(rn - rm), nb, mb),
+            Opcode::Fmul => fix_nan2(fpcr, F32, host(rn * rm), nb, mb),
+            Opcode::Fdiv => fix_nan2(fpcr, F32, host(rn / rm), nb, mb),
+            Opcode::Fmax => fp_max(fpcr, F32, nb, mb, true),
+            Opcode::Fmin => fp_max(fpcr, F32, nb, mb, false),
+            Opcode::Fmaxnm => fp_max_num(fpcr, F32, nb, mb, true),
+            Opcode::Fminnm => fp_max_num(fpcr, F32, nb, mb, false),
+            _ => 0,
         };
-        a.v[i.rd as usize] = res.to_bits() as u128;
+        a.v[i.rd as usize] = u128::from(res);
     }
 }
 
+/// FSQRT/FABS/FNEG on S or D. FABS and FNEG only touch the sign bit; FSQRT's
+/// NaN result follows the Arm rules (issue #180).
 pub(super) fn exec_fp_unary(a: &mut Aarch64ArchState, i: &Instruction) {
+    let fpcr = a.fpcr;
     if i.ftype == 1 {
-        let rn = f64::from_bits(a.v[i.rn as usize] as u64);
-        let res: f64 = match i.opcode {
-            Opcode::Fsqrt => rn.sqrt(),
-            Opcode::Fabs => rn.abs(),
-            Opcode::Fneg => -rn,
-            _ => rn,
+        let nb = a.v[i.rn as usize] as u64;
+        let res = match i.opcode {
+            Opcode::Fsqrt => fix_nan1(fpcr, F64, f64::from_bits(nb).sqrt().to_bits(), nb),
+            Opcode::Fabs => F64.abs(nb),
+            Opcode::Fneg => F64.neg(nb),
+            _ => nb,
         };
-        a.v[i.rd as usize] = res.to_bits() as u128;
+        a.v[i.rd as usize] = u128::from(res);
     } else {
-        let rn = f32::from_bits(a.v[i.rn as usize] as u32);
-        let res: f32 = match i.opcode {
-            Opcode::Fsqrt => rn.sqrt(),
-            Opcode::Fabs => rn.abs(),
-            Opcode::Fneg => -rn,
-            _ => rn,
+        let nb = u64::from(a.v[i.rn as usize] as u32);
+        let res = match i.opcode {
+            Opcode::Fsqrt => {
+                let host = u64::from(f32::from_bits(nb as u32).sqrt().to_bits());
+                fix_nan1(fpcr, F32, host, nb)
+            }
+            Opcode::Fabs => F32.abs(nb),
+            Opcode::Fneg => F32.neg(nb),
+            _ => nb,
         };
-        a.v[i.rd as usize] = res.to_bits() as u128;
+        a.v[i.rd as usize] = u128::from(res);
+    }
+}
+
+/// FNMUL's result bits: `FPNeg(FPMul(n, m))` with the Arm NaN rules.
+pub(super) fn exec_fnmul_bits(fpcr: u32, i: &Instruction, a: &Aarch64ArchState) -> u64 {
+    if i.ftype == 1 {
+        let (nb, mb) = (a.v[i.rn as usize] as u64, a.v[i.rm as usize] as u64);
+        let host = (f64::from_bits(nb) * f64::from_bits(mb)).to_bits();
+        F64.neg(fix_nan2(fpcr, F64, host, nb, mb))
+    } else {
+        let (nb, mb) = (a.v[i.rn as usize] as u32, a.v[i.rm as usize] as u32);
+        let host = u64::from((f32::from_bits(nb) * f32::from_bits(mb)).to_bits());
+        F32.neg(fix_nan2(fpcr, F32, host, u64::from(nb), u64::from(mb)))
+    }
+}
+
+/// FABD's result bits: `FPAbs(FPSub(n, m))` with the Arm NaN rules; the sign
+/// of a NaN result is cleared too (issue #180).
+pub(super) fn fabd_bits(fpcr: u32, ftype: u32, nb: u64, mb: u64) -> u64 {
+    if ftype == 1 {
+        let host = (f64::from_bits(nb) - f64::from_bits(mb)).to_bits();
+        F64.abs(fix_nan2(fpcr, F64, host, nb, mb))
+    } else {
+        let (n, m) = (nb as u32, mb as u32);
+        let host = u64::from((f32::from_bits(n) - f32::from_bits(m)).to_bits());
+        F32.abs(fix_nan2(fpcr, F32, host, u64::from(n), u64::from(m)))
     }
 }
 
@@ -1194,12 +1212,21 @@ pub(super) fn exec_fcvt(a: &mut Aarch64ArchState, i: &Instruction) {
     // FCVT between FP sizes — simplified
     if i.ftype == 0 && (i.raw >> 15) & 3 == 1 {
         // SP → DP
-        let rn = f32::from_bits(a.v[i.rn as usize] as u32);
-        a.v[i.rd as usize] = f64::from(rn).to_bits() as u128;
+        // A NaN converts by FPConvertNaN, not by the host (issue #180).
+        let nb = a.v[i.rn as usize] as u32;
+        a.v[i.rd as usize] = if F32.is_nan(u64::from(nb)) {
+            u128::from(convert_nan_s_to_d(a.fpcr, nb))
+        } else {
+            f64::from(f32::from_bits(nb)).to_bits() as u128
+        };
     } else if i.ftype == 1 && (i.raw >> 15) & 3 == 0 {
         // DP → SP
-        let rn = f64::from_bits(a.v[i.rn as usize] as u64);
-        a.v[i.rd as usize] = (rn as f32).to_bits() as u128;
+        let nb = a.v[i.rn as usize] as u64;
+        a.v[i.rd as usize] = if F64.is_nan(nb) {
+            u128::from(convert_nan_d_to_s(a.fpcr, nb))
+        } else {
+            (f64::from_bits(nb) as f32).to_bits() as u128
+        };
     }
 }
 
@@ -1274,35 +1301,45 @@ pub(super) fn exec_fp_gpr_convert(a: &mut Aarch64ArchState, i: &Instruction) {
 /// FMADD/FMSUB/FNMADD/FNMSUB with a single rounding. Decode is the only gate
 /// for ftype: H (0b11) and 0b10 are mapped to `SimdOther` there and never
 /// reach this function. Issue #53.
+/// FMADD/FMSUB/FNMADD/FNMSUB on S or D: `FPMulAdd(addend, n, m)` with the
+/// opcode's negations applied to the operands first (`FPNeg` flips a NaN's
+/// sign too), so a NaN result follows the Arm rules (issue #180).
 pub(super) fn exec_fp_fused(a: &mut Aarch64ArchState, i: &Instruction) {
     let (rn, rm, ra, rd) = (i.rn as usize, i.rm as usize, i.ra as usize, i.rd as usize);
-    match i.ftype {
-        0 => {
-            let n = f32::from_bits(a.v[rn] as u32);
-            let m = f32::from_bits(a.v[rm] as u32);
-            let r = f32::from_bits(a.v[ra] as u32);
-            let res = match i.opcode {
-                Opcode::Fmadd => n.mul_add(m, r),
-                Opcode::Fmsub => (-n).mul_add(m, r),
-                Opcode::Fnmadd => (-n).mul_add(m, -r),
-                _ => n.mul_add(m, -r),
-            };
-            a.v[rd] = res.to_bits() as u128;
-        }
-        1 => {
-            let n = f64::from_bits(a.v[rn] as u64);
-            let m = f64::from_bits(a.v[rm] as u64);
-            let r = f64::from_bits(a.v[ra] as u64);
-            let res = match i.opcode {
-                Opcode::Fmadd => n.mul_add(m, r),
-                Opcode::Fmsub => (-n).mul_add(m, r),
-                Opcode::Fnmadd => (-n).mul_add(m, -r),
-                _ => n.mul_add(m, -r),
-            };
-            a.v[rd] = res.to_bits() as u128;
-        }
-        _ => {}
-    }
+    let f = match i.ftype {
+        0 => F32,
+        1 => F64,
+        _ => return,
+    };
+    let mask = if i.ftype == 1 {
+        u64::MAX
+    } else {
+        u64::from(u32::MAX)
+    };
+    let (n, m, r) = (
+        a.v[rn] as u64 & mask,
+        a.v[rm] as u64 & mask,
+        a.v[ra] as u64 & mask,
+    );
+    let (addend, n) = match i.opcode {
+        Opcode::Fmadd => (r, n),
+        Opcode::Fmsub => (r, f.neg(n)),
+        Opcode::Fnmadd => (f.neg(r), f.neg(n)),
+        _ => (f.neg(r), n),
+    };
+    let host = if i.ftype == 1 {
+        f64::from_bits(n)
+            .mul_add(f64::from_bits(m), f64::from_bits(addend))
+            .to_bits()
+    } else {
+        let (n, m, r) = (n as u32, m as u32, addend as u32);
+        u64::from(
+            f32::from_bits(n)
+                .mul_add(f32::from_bits(m), f32::from_bits(r))
+                .to_bits(),
+        )
+    };
+    a.v[rd] = u128::from(fix_nan_muladd(a.fpcr, f, host, addend, n, m));
 }
 
 /// Scalar AdvSIMD SCVTF/UCVTF/FCVTZS/FCVTZU on S (`ftype` 0) or D (`ftype` 1)
@@ -1356,6 +1393,16 @@ pub(super) fn exec_frint(a: &mut Aarch64ArchState, i: &Instruction) {
         _ => (a.fpcr >> 22) & 3,
     };
     let src = a.v[i.rn as usize];
+    // A NaN is quieted (or replaced under FPCR.DN), not rounded (issue #180).
+    let (f, bits) = if i.ftype == 1 {
+        (F64, src as u64)
+    } else {
+        (F32, u64::from(src as u32))
+    };
+    if f.is_nan(bits) {
+        a.v[i.rd as usize] = u128::from(process_nan(a.fpcr, f, bits));
+        return;
+    }
     a.v[i.rd as usize] = if i.ftype == 1 {
         round_f64(f64::from_bits(src as u64), mode).to_bits() as u128
     } else {

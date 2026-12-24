@@ -164,13 +164,9 @@ pub(super) fn exec_fneg_vec(
 pub(super) fn exec_fabd(insn: &Instruction, a: &mut Aarch64ArchState) {
     let n = a.v[insn.rn as usize];
     let m = a.v[insn.rm as usize];
-    a.v[insn.rd as usize] = if insn.ftype == 1 {
-        let d = f64::from_bits(n as u64) - f64::from_bits(m as u64);
-        d.abs().to_bits() as u128
-    } else {
-        let d = f32::from_bits(n as u32) - f32::from_bits(m as u32);
-        d.abs().to_bits() as u128
-    };
+    // NaN results follow the Arm rules, then FPAbs clears the sign (#180).
+    let bits = super::helpers::fabd_bits(a.fpcr, insn.ftype, n as u64, m as u64);
+    a.v[insn.rd as usize] = u128::from(bits);
 }
 
 /// UQSUB Bd/Hd/Sd/Dd: unsigned saturating subtract; sets FPSR.QC when it clamps.
