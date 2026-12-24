@@ -14,6 +14,9 @@ use std::sync::Arc;
 const CACHE_SIZE: usize = 65536;
 /// Number of ways per set.
 const CACHE_WAYS: usize = 2;
+// The probe finds the other way of a set as `way ^ 1`, and one `recent` flag
+// per way is the whole LRU order: both hold only for two ways.
+const _: () = assert!(CACHE_WAYS == 2);
 /// Number of cache sets.
 const CACHE_SETS: usize = CACHE_SIZE / CACHE_WAYS;
 
@@ -466,7 +469,11 @@ impl JitCache {
         }
     }
 
-    /// `block.insn_count` as [`HotWay::insn_count`] holds it.
+    /// `block.insn_count` as [`HotWay::insn_count`] holds it. Blocks are far
+    /// shorter than `u16::MAX` instructions; a longer one would make a release
+    /// build clamp the count (the debug assertion catches it), so that the
+    /// budget check and the retired count of a block that does not report its
+    /// own would see fewer instructions than the block holds.
     fn hot_insn_count(block: &CompiledBlock) -> u16 {
         debug_assert!(u16::try_from(block.insn_count).is_ok());
         u16::try_from(block.insn_count).unwrap_or(u16::MAX)
