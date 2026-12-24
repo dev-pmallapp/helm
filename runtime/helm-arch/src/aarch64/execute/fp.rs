@@ -1,5 +1,6 @@
 //! AArch64 execute — fp group.
 #![allow(unused_imports, unused_variables)]
+use super::fp_exc::{FPSR_IOC, FPSR_IXC};
 use super::helpers::*;
 use crate::aarch64::arch_state::Aarch64ArchState;
 use crate::aarch64::exception;
@@ -117,94 +118,76 @@ pub fn exec_fp(
         // ── FP conditional compare ───────────────────────────────────────
         Fccmp | Fccmpe => {
             if a.eval_cond(insn.cond) {
-                let (n, z, c, v) = fp_compare(
-                    insn.ftype,
-                    a.v[insn.rn as usize] as u64,
-                    a.v[insn.rm as usize] as u64,
-                );
-                a.set_nzcv(n, z, c, v);
+                // Compares, and so may raise IOC, only when the condition
+                // holds (issue #181).
+                let n = a.v[insn.rn as usize] as u64;
+                let m = a.v[insn.rm as usize] as u64;
+                let mask = if insn.ftype == 1 {
+                    u64::MAX
+                } else {
+                    u64::from(u32::MAX)
+                };
+                let signal = matches!(insn.opcode, Fccmpe);
+                fp_compare_and_flag(a, insn.ftype, n & mask, m & mask, signal);
             } else {
                 let nz = insn.nzcv_imm;
                 a.set_nzcv(nz & 8 != 0, nz & 4 != 0, nz & 2 != 0, nz & 1 != 0);
             }
         }
-        Fnmul => {
-            // FPNeg(FPMul(n, m)): the NaN rules apply to the product, then the
-            // sign flips, of a NaN too (issue #180).
-            a.v[insn.rd as usize] = u128::from(exec_fnmul_bits(a.fpcr, insn, a));
-        }
+        Fnmul => exec_fnmul(a, insn),
 
         // ── FJCVTZS (v8.3 JSCVT): float64 → JS ToInt32 ──────────────────
         Fjcvtzs => {
             // Arm ARM FPToFixedJS: truncate toward zero, take the integer
             // modulo 2^32 (no saturation). Z = 1 only when the input was
             // finite, the truncation exact, and the value an int32 that is
-            // not -0.0; N = C = V = 0.
+            // not -0.0; N = C = V = 0. IOC for a NaN, infinity or a value
+            // outside int32, else IXC when inexact (issue #181).
             let d = f64::from_bits(a.v[insn.rn as usize] as u64);
-            let (result, z) = if d.is_finite() {
+            let (result, z, flags) = if d.is_finite() {
                 let t = d.trunc();
                 // fmod by 2^32 is exact, so this wraps without rounding.
                 let m = t % 4294967296.0;
                 let w = (m as i64) as u32;
+                let in_range = (-2147483648.0..=2147483647.0).contains(&t);
+                let flags = if !in_range {
+                    FPSR_IOC
+                } else if t != d {
+                    FPSR_IXC
+                } else {
+                    0
+                };
                 let exact = t == d && !(d == 0.0 && d.is_sign_negative());
-                (w, exact && (-2147483648.0..=2147483647.0).contains(&d))
+                (w, exact && in_range, flags)
             } else {
-                (0, false)
+                (0, false, FPSR_IOC)
             };
             a.write_w(insn.rd, result);
             a.nzcv = if z { 0x4000_0000 } else { 0 };
+            a.fpsr |= flags;
         }
 
         // ── FP rounding-mode converts ────────────────────────────────────
         FcvtnsGpr | FcvtnuGpr | FcvtmsGpr | FcvtmuGpr | FcvtpsGpr | FcvtpuGpr | FcvtasGpr
         | FcvtauGpr => {
-            // Helper macro for correct rounding per opcode
+            // Round per opcode, then FPToFixed's saturation and flags: IOC for
+            // NaN or out of range, IXC when inexact (issue #181). An S value
+            // and its rounded integer are exact in f64.
             let signed = matches!(insn.opcode, FcvtnsGpr | FcvtmsGpr | FcvtpsGpr | FcvtasGpr);
-            if insn.ftype == 1 {
-                let rn = f64::from_bits(a.v[insn.rn as usize] as u64);
-                let rounded = match insn.opcode {
-                    FcvtnsGpr | FcvtnuGpr => rn.round_ties_even(), // round to nearest, ties to even
-                    FcvtmsGpr | FcvtmuGpr => rn.floor(),           // round toward -inf
-                    FcvtpsGpr | FcvtpuGpr => rn.ceil(),            // round toward +inf
-                    FcvtasGpr | FcvtauGpr => rn.round(),           // round ties-away from zero
-                    _ => rn.trunc(),
-                };
-                if signed {
-                    if insn.sf {
-                        a.write_x(insn.rd, rounded as i64 as u64);
-                    } else {
-                        a.write_x(insn.rd, rounded as i32 as u32 as u64);
-                    }
-                } else {
-                    if insn.sf {
-                        a.write_x(insn.rd, rounded as u64);
-                    } else {
-                        a.write_x(insn.rd, rounded as u32 as u64);
-                    }
-                }
+            let x = if insn.ftype == 1 {
+                f64::from_bits(a.v[insn.rn as usize] as u64)
             } else {
-                let rn = f32::from_bits(a.v[insn.rn as usize] as u32);
-                let rounded = match insn.opcode {
-                    FcvtnsGpr | FcvtnuGpr => rn.round_ties_even(),
-                    FcvtmsGpr | FcvtmuGpr => rn.floor(),
-                    FcvtpsGpr | FcvtpuGpr => rn.ceil(),
-                    FcvtasGpr | FcvtauGpr => rn.round(),
-                    _ => rn.trunc(),
-                };
-                if signed {
-                    if insn.sf {
-                        a.write_x(insn.rd, rounded as i64 as u64);
-                    } else {
-                        a.write_x(insn.rd, rounded as i32 as u32 as u64);
-                    }
-                } else {
-                    if insn.sf {
-                        a.write_x(insn.rd, rounded as u64);
-                    } else {
-                        a.write_x(insn.rd, rounded as u32 as u64);
-                    }
-                }
-            }
+                f64::from(f32::from_bits(a.v[insn.rn as usize] as u32))
+            };
+            let mode = match insn.opcode {
+                FcvtnsGpr | FcvtnuGpr => 0, // nearest, ties to even
+                FcvtmsGpr | FcvtmuGpr => 2, // toward -inf
+                FcvtpsGpr | FcvtpuGpr => 1, // toward +inf
+                _ => 4,                     // nearest, ties away
+            };
+            let (val, flags) = fp_to_int(x, round_f64(x, mode), signed, insn.sf);
+            a.write_x(insn.rd, val);
+            a.fpsr |= flags;
         }
 
         _ => return Err(illegal_instruction(insn)),

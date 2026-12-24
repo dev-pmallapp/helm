@@ -164,9 +164,11 @@ pub(super) fn exec_fneg_vec(
 pub(super) fn exec_fabd(insn: &Instruction, a: &mut Aarch64ArchState) {
     let n = a.v[insn.rn as usize];
     let m = a.v[insn.rm as usize];
-    // NaN results follow the Arm rules, then FPAbs clears the sign (#180).
-    let bits = super::helpers::fabd_bits(a.fpcr, insn.ftype, n as u64, m as u64);
+    // NaN results follow the Arm rules, then FPAbs clears the sign (#180);
+    // the subtraction sets the FPSR flags (#181).
+    let (bits, flags) = super::helpers::fabd(a.fpcr, a.fpsr, insn.ftype, n as u64, m as u64);
     a.v[insn.rd as usize] = u128::from(bits);
+    a.fpsr |= flags;
 }
 
 /// UQSUB Bd/Hd/Sd/Dd: unsigned saturating subtract; sets FPSR.QC when it clamps.
