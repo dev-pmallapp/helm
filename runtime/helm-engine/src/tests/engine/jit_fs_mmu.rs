@@ -6,6 +6,11 @@ use super::*;
 /// `interpreted_insns` the test deliberately leaves uncompilable may fall back.
 #[cfg(feature = "jit")]
 fn assert_ran_as_compiled_code(run: &FsMmuRun, interpreted_insns: u64) {
+    // Only the dynasm-only build can promise that nothing falls back; with the
+    // stencil backend present the fallback count is not pinned, so the figure
+    // has nothing to be compared against.
+    #[cfg(not(all(feature = "jit-dynasm", not(feature = "jit-stencil"))))]
+    let _ = interpreted_insns;
     let stats = run.engine.jit_perf_stats();
     assert!(
         stats.blocks_executed.get() >= 1,

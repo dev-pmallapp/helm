@@ -472,7 +472,7 @@ fn fs_jit_timer_cval_write_raises_its_interrupt_before_the_next_instruction() {
             arch.cntv_cval_el0 = u64::MAX;
             arch.write_x(3, 0);
         }
-        let mut run = |engine: &mut HelmEngine<VirtualTiming>, n: u64| {
+        let run = |engine: &mut HelmEngine<VirtualTiming>, n: u64| {
             let stop = if jit {
                 engine.set_jit(true).unwrap();
                 engine.run_jit(n)

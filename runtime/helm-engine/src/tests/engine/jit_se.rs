@@ -1,7 +1,7 @@
 use super::helpers::*;
 use super::*;
 
-#[cfg(feature = "jit")]
+#[cfg(all(feature = "jit-dynasm", not(feature = "jit-stencil")))]
 const DEFAULT_INFLATE_TEST: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../assets/aarch64/binaries/inflate_test"

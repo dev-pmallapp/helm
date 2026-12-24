@@ -321,7 +321,7 @@ fn jit_trace_guard_exit_retires_after_repeated_se_hits() {
     assert_eq!(stats.trace_retired.get(), 1);
     assert_eq!(stats.trace_cache_entries, 0);
     assert!(
-        stats.blocks_executed.get() >= u64::from(GUARD_MISS_THRESHOLD) + 1,
+        stats.blocks_executed.get() > u64::from(GUARD_MISS_THRESHOLD),
         "block JIT should take over after trace retirement"
     );
 }

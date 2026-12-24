@@ -81,7 +81,6 @@ impl DummyDmaRequester {
     }
 
     pub fn dma_copy_via_port(
-        &self,
         port: &dyn DmaPort,
         src: u64,
         dst: u64,

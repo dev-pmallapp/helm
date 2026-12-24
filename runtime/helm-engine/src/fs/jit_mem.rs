@@ -83,7 +83,7 @@ impl JitFetchCache {
 /// Re-derive every valid entry of `cache` and panic on any that no longer
 /// says where its page is fetched from. The fetch counterpart of
 /// [`audit_jit_tlb`].
-#[cfg(all(feature = "jit", any(test, feature = "jit-tlb-verify")))]
+#[cfg(all(feature = "jit", feature = "jit-tlb-verify"))]
 pub(crate) fn audit_jit_fetch(
     cfg: &MmuConfig,
     cache: &JitFetchCache,
@@ -106,7 +106,10 @@ pub(crate) fn audit_jit_fetch(
 /// Re-derive every valid entry of `tlb` from the page tables and panic on any
 /// that no longer describes where its page lives. For `jit-tlb-verify` runs
 /// and tests: a wrong entry is a silent miscompare, this makes it a crash.
-#[cfg(all(feature = "jit", any(test, feature = "jit-tlb-verify")))]
+#[cfg(all(
+    feature = "jit",
+    any(feature = "jit-tlb-verify", all(test, feature = "jit-dynasm"))
+))]
 pub(crate) fn audit_jit_tlb(
     cfg: &MmuConfig,
     tlb: &helm_jit::helpers::JitFsTlb,

@@ -40,7 +40,7 @@ mod live {
         /// Returns the top N entries sorted by count (descending).
         pub fn top(&self, n: usize) -> Vec<(u64, u64)> {
             let mut v: Vec<_> = self.counts.iter().map(|e| (*e.key(), *e.value())).collect();
-            v.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+            v.sort_unstable_by_key(|e| std::cmp::Reverse(e.1));
             v.truncate(n);
             v
         }

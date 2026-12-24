@@ -126,13 +126,6 @@ impl<T: TimingModel> HelmEngine<T> {
         }
     }
 
-    /// Drain any [`helm_arch::aarch64::exception::ExceptionEvent`] that the
-    /// JIT helpers (or `jit_fs_bookkeeping`'s IRQ entry) recorded on the
-    /// active aarch64 vCPU, and dispatch a plugin `on_exception` event.
-    ///
-    /// The take is unconditional so a stale event from a prior step never
-    /// replays even when no plugin is subscribed.
-    #[cfg(feature = "jit")]
     /// Whether [`Self::drain_pending_aarch64_exception_event`] has an event
     /// to hand to plugins.
     #[cfg(feature = "jit")]
@@ -147,6 +140,13 @@ impl<T: TimingModel> HelmEngine<T> {
             .is_some_and(|a64| a64.pending_exception_event.is_some())
     }
 
+    /// Drain any [`helm_arch::aarch64::exception::ExceptionEvent`] that the
+    /// JIT helpers (or `jit_fs_bookkeeping`'s IRQ entry) recorded on the
+    /// active aarch64 vCPU, and dispatch a plugin `on_exception` event.
+    ///
+    /// The take is unconditional so a stale event from a prior step never
+    /// replays even when no plugin is subscribed.
+    #[cfg(feature = "jit")]
     pub(crate) fn drain_pending_aarch64_exception_event(&mut self) {
         let active_fs_vcpu = self.active_fs_vcpu;
         let Some(a64) = self

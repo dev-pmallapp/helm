@@ -5,7 +5,7 @@ pub(super) fn encode_add_imm(sf: u32, sh: u32, imm12: u32, rn: u32, rd: u32) -> 
     (sf << 31) | (0b10001 << 24) | (sh << 22) | (imm12 << 10) | (rn << 5) | rd
 }
 
-#[cfg(feature = "jit")]
+#[cfg(all(feature = "jit-dynasm", not(feature = "jit-stencil")))]
 pub(super) fn encode_adrp(immhi: u32, immlo: u32, rd: u32) -> u32 {
     (1 << 31) | (immlo << 29) | (0b10000 << 24) | (immhi << 5) | rd
 }
@@ -24,11 +24,13 @@ pub(super) fn encode_mrs(rt: u32, o0: u32, op1: u32, crn: u32, crm: u32, op2: u3
 }
 
 /// Encode LDXR Xt, [Xn] (exclusive load - unsupported by JIT).
+#[cfg(feature = "jit")]
 pub(super) fn encode_ldxr(rt: u32, rn: u32) -> u32 {
     0xC85F_FC00 | (rn << 5) | rt
 }
 
 /// Encode MSR sysreg, Xt.
+#[cfg(feature = "jit")]
 pub(super) fn encode_msr(rt: u32, o0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
     0xD500_0000
         | (1 << 20) // o0 high bit (op0=3 when o0=1)
@@ -38,12 +40,6 @@ pub(super) fn encode_msr(rt: u32, o0: u32, op1: u32, crn: u32, crm: u32, op2: u3
         | (crm << 8)
         | (op2 << 5)
         | rt
-}
-
-/// Encode ORR Xd, Xn, #imm (logical immediate).
-pub(super) fn encode_orr_imm(rd: u32, rn: u32, imm_enc: u32) -> u32 {
-    // B2 prefix = ORR 64-bit immediate
-    0xB200_0000 | ((imm_enc & 0x1FFF) << 10) | (rn << 5) | rd
 }
 
 #[cfg(feature = "jit")]
@@ -107,7 +103,7 @@ pub(super) fn encode_rv64_jal(rd: u32, offset: i32) -> u32 {
     bit20 | bits10_1 | bit11 | bits19_12 | (rd << 7) | 0b1101111
 }
 
-#[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+#[cfg(all(feature = "jit-dynasm", not(feature = "jit-stencil")))]
 pub(super) fn make_test_trace(start_pc: u64) -> CompiledTrace {
     make_guard_test_trace(start_pc, start_pc + 0x10)
 }
@@ -140,7 +136,7 @@ pub(super) fn make_guard_test_trace(start_pc: u64, target_pc: u64) -> CompiledTr
     .unwrap()
 }
 
-#[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+#[cfg(all(feature = "jit-dynasm", not(feature = "jit-stencil")))]
 pub(super) fn make_linear_test_trace(start_pc: u64) -> CompiledTrace {
     use helm_arch::aarch64::insn::{Instruction, Opcode};
     use helm_jit::trace::compiler::compile_trace;
@@ -169,7 +165,7 @@ pub(super) fn make_linear_test_trace(start_pc: u64) -> CompiledTrace {
     .unwrap()
 }
 
-#[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
+#[cfg(all(feature = "jit-dynasm", not(feature = "jit-stencil")))]
 pub(super) fn make_fused_subs_bne_trace(start_pc: u64, target_pc: u64) -> CompiledTrace {
     use helm_arch::aarch64::insn::{Instruction, Opcode};
     use helm_jit::trace::compiler::compile_trace;
@@ -206,7 +202,7 @@ pub(super) fn make_fused_subs_bne_trace(start_pc: u64, target_pc: u64) -> Compil
 
 /// Tier that compiled the cached block starting at `pc` (see
 /// [`jit_cached_block_insns`] for `page`). Counts as one execution of it.
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit-dynasm", feature = "jit-tiered"))]
 pub(super) fn jit_cached_block_tier(
     engine: &mut HelmEngine<VirtualTiming>,
     pc: u64,
@@ -245,11 +241,13 @@ pub(super) fn jit_cached_block_insns(
 }
 
 /// Encode STR X(rt), [X(rn), #imm*8]  (64-bit unsigned offset).
+#[cfg(feature = "jit")]
 pub(super) fn encode_str_x_uimm(imm12: u32, rn: u32, rt: u32) -> u32 {
     (0b11111001_00u32 << 22) | (imm12 << 10) | (rn << 5) | rt
 }
 
 /// Encode MOVZ X(rd), #imm16, LSL #(hw*16).
+#[cfg(feature = "jit")]
 pub(super) fn encode_movz(rd: u32, imm16: u32, hw: u32) -> u32 {
     (0b110100101u32 << 23) | (hw << 21) | (imm16 << 5) | rd
 }
