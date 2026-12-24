@@ -503,6 +503,48 @@ impl HelmSystem {
         sim.set_tick_scale(scale);
         Ok(())
     }
+
+    /// Share the host directory `path` with the guest as a virtio-9p PCI
+    /// function (QEMU `-virtfs`, #192). Call after `load_kernel()` and before
+    /// the first `run()`: the guest finds the function when it enumerates
+    /// PCI. The kernel must have been loaded with the Rust-generated DTB
+    /// (no `dtb`/`dtb_bytes`), which describes the PCI host and its MSI frame.
+    ///
+    /// The guest mounts it with
+    /// `mount -t 9p -o trans=virtio,version=9p2000.L <mount_tag> /mnt`.
+    #[pyo3(signature = (path, mount_tag="host0", readonly=false, bus=0, slot=6, function=0, base=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_virtio_9p(
+        &mut self,
+        path: &str,
+        mount_tag: &str,
+        readonly: bool,
+        bus: u8,
+        slot: u8,
+        function: u8,
+        base: Option<u64>,
+    ) -> PyResult<()> {
+        let base = base.unwrap_or(helm_platform::aarch64::virt::PCIE_MMIO_BASE + 0x40_0000);
+        let sim = self.require_sim()?;
+        sim.with_system_memory_mut(|sys_mem| {
+            helm_engine::platform::arm_virt::install_arm_virt_pci_virtio_9p(
+                sys_mem,
+                bus,
+                slot,
+                function,
+                base,
+                std::path::Path::new(path),
+                mount_tag,
+                readonly,
+            )
+        })
+        .ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err(
+                "add_virtio_9p requires a loaded AArch64 FS system (call load_kernel() first)",
+            )
+        })?
+        .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
+    }
 }
 
 impl HelmSystem {

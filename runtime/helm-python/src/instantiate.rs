@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 
 use helm_engine::platform::arm_virt::{
-    install_arm_virt_pci_ram_bar, install_arm_virt_pci_virtio_blk,
+    install_arm_virt_pci_ram_bar, install_arm_virt_pci_virtio_9p, install_arm_virt_pci_virtio_blk,
     install_arm_virt_pci_virtio_console, install_arm_virt_pci_virtio_net,
     install_arm_virt_pci_virtio_rng, install_arm_virt_pci_virtio_rng_mmio, ArmVirtPciInstallError,
 };
@@ -13,11 +13,11 @@ use pyo3::prelude::*;
 use thiserror::Error;
 
 use crate::discovery::{
-    collect_port_refs, discover_children, discover_pci_ram_bars, discover_pci_virtio_blk,
-    discover_pci_virtio_console, discover_pci_virtio_net, discover_pci_virtio_rng,
-    discover_pci_virtio_rng_mmio, DiscoveredPciRamBar, DiscoveredPciVirtioBlk,
-    DiscoveredPciVirtioConsole, DiscoveredPciVirtioNet, DiscoveredPciVirtioRng,
-    DiscoveredPciVirtioRngMmio,
+    collect_port_refs, discover_children, discover_pci_ram_bars, discover_pci_virtio_9p,
+    discover_pci_virtio_blk, discover_pci_virtio_console, discover_pci_virtio_net,
+    discover_pci_virtio_rng, discover_pci_virtio_rng_mmio, DiscoveredPciRamBar,
+    DiscoveredPciVirtio9p, DiscoveredPciVirtioBlk, DiscoveredPciVirtioConsole,
+    DiscoveredPciVirtioNet, DiscoveredPciVirtioRng, DiscoveredPciVirtioRngMmio,
 };
 use crate::errors::platform_error;
 use crate::simobject::{SimObject, SimObjectState};
@@ -39,6 +39,7 @@ struct FrozenPythonSystemConfig {
     pci_virtio_rng_mmio: Vec<DiscoveredPciVirtioRngMmio>,
     pci_virtio_rng: Vec<DiscoveredPciVirtioRng>,
     pci_virtio_blk: Vec<DiscoveredPciVirtioBlk>,
+    pci_virtio_9p: Vec<DiscoveredPciVirtio9p>,
     pci_virtio_net: Vec<DiscoveredPciVirtioNet>,
     pci_virtio_console: Vec<DiscoveredPciVirtioConsole>,
 }
@@ -73,6 +74,7 @@ pub(crate) fn instantiate_system(
     install_pci_virtio_rng_mmio(&mut sim, &config.pci_virtio_rng_mmio)?;
     install_pci_virtio_rng(&mut sim, &config.pci_virtio_rng)?;
     install_pci_virtio_blk(&mut sim, &config.pci_virtio_blk)?;
+    install_pci_virtio_9p(&mut sim, &config.pci_virtio_9p)?;
     install_pci_virtio_net(&mut sim, &config.pci_virtio_net)?;
     install_pci_virtio_console(&mut sim, &config.pci_virtio_console)?;
     system.sim = Some(sim);
@@ -226,6 +228,7 @@ fn freeze_system_config(
     let pci_virtio_rng_mmio = discover_pci_virtio_rng_mmio(py, base)?;
     let pci_virtio_rng = discover_pci_virtio_rng(py, base)?;
     let pci_virtio_blk = discover_pci_virtio_blk(py, base)?;
+    let pci_virtio_9p = discover_pci_virtio_9p(py, base)?;
     let pci_virtio_net = discover_pci_virtio_net(py, base)?;
     let pci_virtio_console = discover_pci_virtio_console(py, base)?;
     Ok(FrozenPythonSystemConfig {
@@ -234,6 +237,7 @@ fn freeze_system_config(
         pci_virtio_rng_mmio,
         pci_virtio_rng,
         pci_virtio_blk,
+        pci_virtio_9p,
         pci_virtio_net,
         pci_virtio_console,
     })
@@ -509,6 +513,43 @@ fn install_pci_virtio_rng_on_system_memory(
     }
 
     Ok(out)
+}
+
+fn install_pci_virtio_9p(
+    sim: &mut helm_engine::HelmSim,
+    devices: &[DiscoveredPciVirtio9p],
+) -> PyResult<()> {
+    if devices.is_empty() {
+        return Ok(());
+    }
+    sim.with_system_memory_mut(|sys_mem| install_pci_virtio_9p_on_system_memory(sys_mem, devices))
+        .ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err(
+                "PciVirtio9p requires an instantiated AArch64 system board",
+            )
+        })?
+        .map_err(|err: InstantiateAttachmentError| {
+            pyo3::exceptions::PyValueError::new_err(err.to_string())
+        })
+}
+
+fn install_pci_virtio_9p_on_system_memory(
+    sys_mem: &mut helm_engine::address_space::HelmAddressSpace,
+    devices: &[DiscoveredPciVirtio9p],
+) -> Result<(), InstantiateAttachmentError> {
+    for dev in devices {
+        install_arm_virt_pci_virtio_9p(
+            sys_mem,
+            dev.bus,
+            dev.slot,
+            dev.function,
+            dev.base,
+            std::path::Path::new(&dev.path),
+            &dev.mount_tag,
+            dev.readonly,
+        )?;
+    }
+    Ok(())
 }
 
 fn install_pci_virtio_blk_on_system_memory(
@@ -1311,6 +1352,50 @@ mod tests {
                 .unwrap() as u32;
             assert_eq!(console_cfg & 0xFFFF, 100);
             assert_eq!(console_cfg >> 16, 40);
+        })
+        .expect("system memory should be available");
+    }
+
+    #[test]
+    fn install_pci_virtio_9p_exposes_the_mount_tag_in_device_config() {
+        let mut sim = build_simulator_from_request(
+            SimulatorBuildRequest::new(
+                Isa::AArch64,
+                ExecMode::System,
+                TimingChoice::VirtualTiming { ipc: 1.0 },
+                BuiltInPlatform::ArmVirt.default_ram_base(),
+                0x20_0000,
+            )
+            .with_platform(BuiltInPlatform::ArmVirt),
+        );
+        let share = std::env::temp_dir().join(format!("helm-p9-py-{}", std::process::id()));
+        std::fs::create_dir_all(&share).unwrap();
+        let res = install_pci_virtio_9p(
+            &mut sim,
+            &[DiscoveredPciVirtio9p {
+                base: PCIE_MMIO_BASE + 0xD000,
+                bus: 0,
+                slot: 7,
+                function: 0,
+                path: share.display().to_string(),
+                mount_tag: "host0".to_string(),
+                readonly: true,
+            }],
+        );
+        std::fs::remove_dir_all(&share).unwrap();
+        res.unwrap();
+
+        sim.with_system_memory_mut(|sys| {
+            let vendor_device = sys
+                .read(PCIE_ECAM_BASE + (7u64 << 15), 4, AccessType::Load)
+                .unwrap() as u32;
+            assert_eq!(vendor_device, 0x1049_1AF4);
+            // Device config: le16 tag_len, then the tag bytes.
+            let cfg = sys
+                .read(PCIE_MMIO_BASE + 0xD000 + 0x100, 4, AccessType::Load)
+                .unwrap() as u32;
+            assert_eq!(cfg & 0xFFFF, 5);
+            assert_eq!(cfg >> 16, u32::from(u16::from_le_bytes(*b"ho")));
         })
         .expect("system memory should be available");
     }

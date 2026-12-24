@@ -12,6 +12,7 @@
 //! | [`net`]       | Network card    | 1           |
 //! | [`console`]   | Serial console  | 3           |
 //! | [`rng`]       | Entropy source  | 4           |
+//! | [`p9`]        | 9P host share   | 9           |
 
 use crate::proto::virtqueue::VirtQueue;
 use helm_core::ByteMem;
@@ -27,6 +28,7 @@ pub mod proto;
 pub mod blk;
 pub mod console;
 pub mod net;
+pub mod p9;
 pub mod rng;
 
 /// Interrupt-producing outcomes from one pending transport processing pass.

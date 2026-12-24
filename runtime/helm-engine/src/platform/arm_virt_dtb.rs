@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use crate::platform::arm_virt::ArmVirtGicVersion;
 use helm_platform::aarch64::virt::{
     FLASH_BASE, FLASH_SIZE, FW_CFG_BASE, GICC_BASE, GICC_REGION_SIZE, GICD_BASE, GICD_REGION_SIZE,
-    GICH_BASE, GICH_REGION_SIZE, GICR_BASE, GICR_STRIDE, GICV_BASE, GICV_REGION_SIZE, GPIO_BASE,
-    GPIO_IRQ, PCIE_BUS_COUNT, PCIE_ECAM_BASE, PCIE_ECAM_SIZE, PCIE_INTX_IRQ_BASE,
-    PCIE_INTX_IRQ_COUNT, PCIE_MMIO_BASE, PCIE_MMIO_SIZE, PCIE_PIO_BASE, PCIE_PIO_SIZE, RAM_BASE,
-    RTC_BASE, SECURE_UART_BASE, SECURE_UART_IRQ, UART_BASE,
+    GICH_BASE, GICH_REGION_SIZE, GICR_BASE, GICR_STRIDE, GICV2M_BASE, GICV2M_REGION_SIZE,
+    GICV2M_SPI_BASE, GICV2M_SPI_COUNT, GICV_BASE, GICV_REGION_SIZE, GPIO_BASE, GPIO_IRQ,
+    PCIE_BUS_COUNT, PCIE_ECAM_BASE, PCIE_ECAM_SIZE, PCIE_INTX_IRQ_BASE, PCIE_INTX_IRQ_COUNT,
+    PCIE_MMIO_BASE, PCIE_MMIO_SIZE, PCIE_PIO_BASE, PCIE_PIO_SIZE, RAM_BASE, RTC_BASE,
+    SECURE_UART_BASE, SECURE_UART_IRQ, UART_BASE,
 };
 
 const FDT_MAGIC: u32 = 0xD00D_FEED;
@@ -19,6 +20,7 @@ const FDT_LAST_COMP_VERSION: u32 = 16;
 const APB_CLOCK_PHANDLE: u32 = 1;
 const GIC_PHANDLE: u32 = 2;
 const GPIO_PHANDLE: u32 = 3;
+const V2M_PHANDLE: u32 = 4;
 const INITRD_OFFSET: u64 = 0x0400_0000;
 const FDT_PCI_RANGE_IOPORT: u32 = 0x0100_0000;
 const FDT_PCI_RANGE_MMIO: u32 = 0x0200_0000;
@@ -340,6 +342,19 @@ pub(crate) fn build_baseline_arm_virt_dtb(
     fdt.property_cells("#interrupt-cells", &[3]);
     fdt.property_empty("interrupt-controller");
     fdt.property_cells("phandle", &[GIC_PHANDLE]);
+    // GICv2m MSI frame: the PCI host's MSI controller (#192). Neither GIC
+    // model has an ITS, so this is how a Linux guest gets MSI-X vectors.
+    fdt.begin_node(&format!("v2m@{GICV2M_BASE:x}"));
+    fdt.property_str("compatible", "arm,gic-v2m-frame");
+    fdt.property_empty("msi-controller");
+    fdt.property_cells(
+        "reg",
+        &[0, GICV2M_BASE as u32, 0, GICV2M_REGION_SIZE as u32],
+    );
+    fdt.property_cells("arm,msi-base-spi", &[GICV2M_SPI_BASE]);
+    fdt.property_cells("arm,msi-num-spis", &[GICV2M_SPI_COUNT]);
+    fdt.property_cells("phandle", &[V2M_PHANDLE]);
+    fdt.end_node();
     fdt.end_node();
 
     fdt.begin_node(&format!("pl011@{UART_BASE:x}"));
@@ -437,6 +452,7 @@ pub(crate) fn build_baseline_arm_virt_dtb(
     fdt.property_cells("#interrupt-cells", &[1]);
     fdt.property("interrupt-map", &arm_virt_pcie_interrupt_map());
     fdt.property_cells("interrupt-map-mask", &[(pci_devfn(3, 0)) << 8, 0, 0, 0x7]);
+    fdt.property_cells("msi-parent", &[V2M_PHANDLE]);
     fdt.end_node();
 
     fdt.end_node();
@@ -648,6 +664,33 @@ mod tests {
         ));
         let irq_map = arm_virt_pcie_interrupt_map();
         assert!(contains_subslice(&dtb, &irq_map));
+    }
+
+    /// The PCI host needs an MSI controller in the device tree or Linux
+    /// cannot give a virtio-pci function (MSI-X only) any interrupt (#192).
+    #[test]
+    fn baseline_dtb_gives_the_pcie_host_a_gicv2m_msi_parent() {
+        for gic in [ArmVirtGicVersion::V2, ArmVirtGicVersion::V3] {
+            let dtb = build_baseline_arm_virt_dtb(
+                512,
+                1,
+                gic,
+                "console=ttyAMA0",
+                None,
+                true,
+                false,
+                false,
+            );
+            assert!(contains_subslice(&dtb, b"arm,gic-v2m-frame\0"));
+            assert!(contains_subslice(&dtb, b"msi-controller\0"));
+            assert!(contains_subslice(&dtb, b"msi-parent\0"));
+            assert!(contains_subslice(
+                &dtb,
+                &be_cells(&[0, GICV2M_BASE as u32, 0, GICV2M_REGION_SIZE as u32]),
+            ));
+            assert!(contains_subslice(&dtb, &be_cells(&[GICV2M_SPI_BASE])));
+            assert!(contains_subslice(&dtb, &be_cells(&[GICV2M_SPI_COUNT])));
+        }
     }
 
     #[test]

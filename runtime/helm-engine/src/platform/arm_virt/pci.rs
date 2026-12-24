@@ -9,7 +9,8 @@ use helm_hw_iommu::smmu::SmmuState;
 use helm_hw_pci::{build_pci_ram_bar_pair, Bdf, PciBuildError, PciBus};
 use helm_hw_virtio::pci::VirtioPciBuildError;
 use helm_platform::aarch64::virt::{
-    ArmVirtPciMsiRoute, ArmVirtPlatform, PCIE_ECAM_BASE, PCIE_MMIO_BASE, PCIE_MMIO_SIZE, SMMU_BASE,
+    ArmVirtPciMsiRoute, ArmVirtPlatform, GICV2M_BASE, GICV2M_SPI_BASE, GICV2M_SPI_COUNT,
+    PCIE_ECAM_BASE, PCIE_MMIO_BASE, PCIE_MMIO_SIZE, SMMU_BASE,
 };
 use helm_platform::QuirkSet;
 
@@ -88,8 +89,19 @@ pub struct ArmVirtDevices {
     pub smmu_idx: Option<usize>,
 }
 
+/// Install the PCI host bridge and the GICv2m MSI frame that lets a guest
+/// use MSI/MSI-X on it (#192): neither helm GIC has an ITS, and the PCI
+/// transport is MSI-X only, so without the frame a Linux guest has no
+/// interrupt path from a PCI function.
 pub(super) fn install_default_arm_virt_pci_bus(sys_mem: &mut HelmAddressSpace) {
     let _ = install_arm_virt_pci_bus(sys_mem, PciBus::new("pci0"));
+    sys_mem.add_device(
+        GICV2M_BASE,
+        Box::new(helm_hw_intc::GicV2mFrame::new(
+            GICV2M_SPI_BASE,
+            GICV2M_SPI_COUNT,
+        )),
+    );
 }
 
 pub(super) fn install_live_arm_virt_smmuv3(
@@ -282,6 +294,8 @@ pub enum ArmVirtPciInstallError {
     },
     #[error("unknown PciVirtioConsole serial backend '{backend}' (expected 'null' or 'stdio')")]
     InvalidConsoleBackend { backend: String },
+    #[error("{0}")]
+    Virtio9p(String),
 }
 
 pub(super) fn register_arm_virt_pci_bar_device(

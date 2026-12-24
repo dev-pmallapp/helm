@@ -61,6 +61,11 @@ pub const VIRTIO_CONSOLE_F_SIZE: u64 = 1 << 0;
 /// Device supports multiple ports.
 pub const VIRTIO_CONSOLE_F_MULTIPORT: u64 = 1 << 1;
 
+// ── 9P transport features (VirtIO spec §5.x, Linux `virtio_9p.h`) ──────────
+
+/// The device exposes a mount tag in its config space.
+pub const VIRTIO_9P_F_MOUNT_TAG: u64 = 1 << 0;
+
 // ── Device type IDs ─────────────────────────────────────────────────────────
 
 /// Network card.
@@ -75,6 +80,8 @@ pub const VIRTIO_DEVICE_RNG: u32 = 4;
 pub const VIRTIO_DEVICE_BALLOON: u32 = 5;
 /// SCSI host.
 pub const VIRTIO_DEVICE_SCSI: u32 = 8;
+/// 9P transport (host file sharing).
+pub const VIRTIO_DEVICE_9P: u32 = 9;
 /// GPU device.
 pub const VIRTIO_DEVICE_GPU: u32 = 16;
 /// Input device.

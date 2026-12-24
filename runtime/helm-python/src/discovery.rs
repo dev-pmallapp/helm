@@ -9,8 +9,8 @@ use pyo3::prelude::*;
 
 use crate::cpu::Cpu;
 use crate::devices::{
-    GicV2, PciRamBar, PciVirtioBlk, PciVirtioConsole, PciVirtioNet, PciVirtioRng, PciVirtioRngMmio,
-    Pl011,
+    GicV2, PciRamBar, PciVirtio9p, PciVirtioBlk, PciVirtioConsole, PciVirtioNet, PciVirtioRng,
+    PciVirtioRngMmio, Pl011,
 };
 use crate::errors::platform_error;
 use crate::memory_space::{MapEntry, MemorySpace};
@@ -59,6 +59,17 @@ pub(crate) struct DiscoveredPciVirtioBlk {
     pub function: u8,
     pub capacity_bytes: usize,
     pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiscoveredPciVirtio9p {
+    pub base: u64,
+    pub bus: u8,
+    pub slot: u8,
+    pub function: u8,
+    pub path: String,
+    pub mount_tag: String,
+    pub readonly: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,6 +397,52 @@ pub(crate) fn discover_pci_virtio_blk(
                 function: dev.function,
                 capacity_bytes: dev.capacity_bytes,
                 read_only: dev.read_only,
+            });
+        }
+    }
+
+    Ok(result)
+}
+
+pub(crate) fn discover_pci_virtio_9p(
+    py: Python<'_>,
+    base: &SimObject,
+) -> PyResult<Vec<DiscoveredPciVirtio9p>> {
+    let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for child in base.children.values() {
+        let bound = child.bind(py);
+        let Ok(mem) = bound.extract::<PyRef<'_, MemorySpace>>() else {
+            continue;
+        };
+
+        for entry in &mem.entries {
+            let Ok(dev) = entry.device.bind(py).extract::<PyRef<'_, PciVirtio9p>>() else {
+                continue;
+            };
+            validate_standard_pci_virtio_entry(
+                entry,
+                dev.bus,
+                dev.slot,
+                dev.function,
+                "PciVirtio9p",
+            )?;
+            let key = (dev.bus, dev.slot, dev.function);
+            if !seen.insert(key) {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "duplicate PCI function mapping for {}:{}:{}",
+                    dev.bus, dev.slot, dev.function
+                )));
+            }
+            result.push(DiscoveredPciVirtio9p {
+                base: entry.base,
+                bus: dev.bus,
+                slot: dev.slot,
+                function: dev.function,
+                path: dev.path.clone(),
+                mount_tag: dev.mount_tag.clone(),
+                readonly: dev.readonly,
             });
         }
     }
