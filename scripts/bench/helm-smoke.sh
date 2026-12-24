@@ -47,18 +47,22 @@ rc=0
 # exit:0"); the console markers below are the pass criterion.
 echo "helm exit: $rc  wall: $(( $(date +%s) - start ))s"
 
+# Keep the logs before judging the run, so a failed run can still be inspected.
+if [ -n "${KEEP_LOG:-}" ]; then
+  cp "$log" "$KEEP_LOG"
+  [ -f "$share/run.log" ] && cp "$share/run.log" "${KEEP_LOG%.log}-run.log"
+fi
+
 fail() { echo "FAIL: $*" >&2; exit 1; }
 grep -q 'BENCH: mounted' "$log" || fail "share was not mounted"
 grep -q 'BENCH: run.sh exit=0' "$log" || fail "run.sh did not exit 0"
 grep -q 'BENCH: done' "$log" || fail "guest did not finish"
 if [ -n "$runsh" ]; then
   echo "--- run.log"; cat "$share/run.log"
-  [ -n "${KEEP_LOG:-}" ] && { cp "$log" "$KEEP_LOG"; cp "$share/run.log" "${KEEP_LOG%.log}-run.log"; }
   echo "PASS"; exit 0
 fi
 [ -s "$share/out.txt" ] || fail "out.txt missing"
 grep -q '^Linux' "$share/out.txt" || fail "out.txt lacks uname output"
 grep -q 'hello from the host' "$share/out.txt" || fail "out.txt lacks the host file"
 echo "--- out.txt"; cat "$share/out.txt"
-[ -n "${KEEP_LOG:-}" ] && cp "$log" "$KEEP_LOG"
 echo "PASS"
