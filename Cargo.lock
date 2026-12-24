@@ -650,6 +650,7 @@ dependencies = [
  "helm-hw-pci",
  "helm-memory",
  "helm-stats",
+ "libc",
  "log",
  "thiserror",
 ]
