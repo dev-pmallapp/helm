@@ -38,3 +38,41 @@ The 9p modules are taken from the modloop (their `vermagic` is checked against
 CDN, which is why the modloop is used. Point releases will replace these files; a
 sha256 mismatch fails the build loudly. These URLs are independent of
 `scripts/resources.json` (#40).
+
+## lmbench (static aarch64)
+
+`build-lmbench.sh [OUT_DIR]` cross-builds lmbench3 with the host `clang` (plus
+`ld.lld`, `llvm-ar`, `make`, `curl`, `tar`); no aarch64 gcc, root, or container
+is needed. Output: `tmp/bench/lmbench/bin/<benchmark>` (static aarch64 ELF),
+build log in `tmp/bench/lmbench/build.log`. Everything is downloaded into
+`tmp/bench/cache/dl` and checked against a pinned sha256.
+
+Pinned sources:
+
+- lmbench-3.0-a9, from SourceForge
+  (`downloads.sourceforge.net/project/lmbench/development/lmbench-3.0-a9/lmbench-3.0-a9.tgz`),
+  sha256 `cbd5777d15f44eab7666dcac418054c3c09df99826961a397d9acf43d8a2a551`.
+- Alpine v3.25 aarch64 packages, unpacked into `tmp/bench/cache/sysroot-aarch64`:
+  musl 1.2.6-r7, musl-dev 1.2.6-r7, linux-headers 7.2.1-r0, libtirpc-dev and
+  libtirpc-static 1.3.5-r1 (rpc headers and `libtirpc-nokrb.a`, which
+  `bench.h` and `lat_rpc` need), compiler-rt 23.1.6-r0 (builtins). The
+  sha256s are in the script.
+
+lmbench's `scripts/build` probes the host, so the script instead calls `make`
+on `src/` with `CC`, `OS` and `O` set and the feature macros (`HAVE_uint`,
+`HAVE_socklen_t`, `HAVE_uint64_t`, `HAVE_int64_t`) given on the command line.
+The sources are built `-std=gnu89 -w` (K&R-era C). No lmbench source is patched.
+
+All 46 programs in the Makefile's `EXES` and the optional `OPT_EXES` that
+build (including `lat_rpc`) are produced; none are left out. Only the
+programs are built, not the `lmbench` run scripts or the `results` flow, which
+need a full userland (gawk, a shell with more than busybox ash); run the
+programs directly.
+
+Run them in the guest (kernel 7.3.9 virt) by passing a run script:
+
+    scripts/bench/qemu-smoke.sh "" my-run.sh
+
+This copies `lmbench/bin` to `/mnt/bin` in the share, boots, and prints
+`run.log`. Example `my-run.sh`: `/mnt/bin/lat_syscall null`,
+`/mnt/bin/bw_mem 1m rd`, `/mnt/bin/lat_mem_rd 1 128`.

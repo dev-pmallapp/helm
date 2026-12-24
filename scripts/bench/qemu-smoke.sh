@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Boot the bench initramfs on QEMU with a 9p share and check run.sh ran.
-# Usage: qemu-smoke.sh [BENCH_DIR]    (default: <main checkout>/tmp/bench)
+# Usage: qemu-smoke.sh [BENCH_DIR [RUN_SH]]   (default: <main checkout>/tmp/bench)
+# With RUN_SH, that script replaces the built-in smoke script, the lmbench
+# binaries (BENCH_DIR/lmbench/bin) are copied into the share as /mnt/bin, and
+# run.log is printed. The default smoke checks (out.txt) are skipped.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-if [ $# -ge 1 ]; then
+if [ $# -ge 1 ] && [ -n "$1" ]; then
   bench=$1
 else
   bench=$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")/tmp/bench
@@ -13,11 +16,17 @@ fi
 
 share=$(mktemp -d "$bench/share.XXXXXX")
 trap 'rm -rf "$share"' EXIT
+runsh=${2:-}
+if [ -n "$runsh" ]; then
+  cp "$runsh" "$share/run.sh"
+  [ -d "$bench/lmbench/bin" ] && { mkdir -p "$share/bin"; cp "$bench/lmbench/bin"/* "$share/bin/"; }
+else
 cat >"$share/run.sh" <<'RUN'
 #!/bin/sh
 uname -a > /mnt/out.txt
 head -n 8 /proc/cpuinfo >> /mnt/out.txt
 RUN
+fi
 
 log=$share/console.log
 rc=0
@@ -32,6 +41,11 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 grep -q 'BENCH: mounted' "$log" || fail "share was not mounted"
 grep -q 'BENCH: run.sh exit=0' "$log" || fail "run.sh did not exit 0"
 grep -q 'BENCH: done' "$log" || fail "guest did not finish"
+if [ -n "$runsh" ]; then
+  echo "--- run.log"; cat "$share/run.log"
+  [ -n "${KEEP_LOG:-}" ] && { cp "$log" "$KEEP_LOG"; cp "$share/run.log" "${KEEP_LOG%.log}-run.log"; }
+  echo "PASS"; exit 0
+fi
 [ -s "$share/out.txt" ] || fail "out.txt missing"
 grep -q '^Linux' "$share/out.txt" || fail "out.txt lacks uname output"
 echo "--- out.txt"; cat "$share/out.txt"
