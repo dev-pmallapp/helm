@@ -174,6 +174,40 @@ pub(crate) fn to_timing_class(c: helm_plugin::runtime::InsnClass) -> TimingInsnC
     }
 }
 
+/// Map a `TimingInsnClass` to a `helm_probe::InsnClass`.
+pub(crate) fn timing_to_probe_class(c: TimingInsnClass) -> helm_probe::InsnClass {
+    use helm_probe::InsnClass as H;
+    match c {
+        TimingInsnClass::IntAlu => H::IntAlu,
+        TimingInsnClass::IntMul => H::IntMul,
+        TimingInsnClass::Branch => H::Branch,
+        TimingInsnClass::Load => H::Load,
+        TimingInsnClass::Store => H::Store,
+        TimingInsnClass::FpAlu => H::FpAlu,
+        TimingInsnClass::SimdAlu => H::SimdAlu,
+        TimingInsnClass::System => H::System,
+        TimingInsnClass::Nop => H::Nop,
+        TimingInsnClass::Atomic => H::Atomic,
+        TimingInsnClass::Unknown => H::Unknown,
+    }
+}
+
+/// Map a RISC-V instruction to a `helm_probe::BranchKind`.
+pub(crate) fn riscv_probe_branch_kind(insn: &helm_arch::riscv::Instruction) -> ProbeBranchKind {
+    use helm_arch::riscv::Instruction::*;
+    match insn {
+        BEQ { .. } | BNE { .. } | BLT { .. } | BGE { .. } | BLTU { .. } | BGEU { .. } => {
+            ProbeBranchKind::DirectCond
+        }
+        JAL { rd, .. } if *rd == 1 || *rd == 5 => ProbeBranchKind::Call,
+        JAL { .. } => ProbeBranchKind::DirectUncond,
+        JALR { rd, rs1, .. } if *rd == 0 && (*rs1 == 1 || *rs1 == 5) => ProbeBranchKind::Return,
+        JALR { rd, .. } if *rd == 1 || *rd == 5 => ProbeBranchKind::IndirectCall,
+        JALR { .. } => ProbeBranchKind::IndirectJump,
+        _ => ProbeBranchKind::DirectUncond,
+    }
+}
+
 pub(crate) fn predict_riscv_branch(
     insn: &helm_arch::riscv::Instruction,
     pc: u64,
