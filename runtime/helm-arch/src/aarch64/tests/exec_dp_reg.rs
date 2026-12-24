@@ -234,7 +234,7 @@ fn rev_64() {
 }
 #[test]
 fn rev_32() {
-    let (mut c, mut m) = cpu_with_code(&[encode_dp1(0, 0b000011, 1, 0)]);
+    let (mut c, mut m) = cpu_with_code(&[encode_dp1(0, 0b000010, 1, 0)]);
     c.x[1] = 0x01_02_03_04;
     step(&mut c, &mut m).unwrap();
     assert_eq!(c.x[0], 0x04_03_02_01);

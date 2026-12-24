@@ -395,3 +395,180 @@ fn extr_x_with_n_set_still_decodes() {
     // EXTR X0, X1, X2, #4
     assert_eq!(opcode_of(0x93C2_1020), Opcode::Extr);
 }
+
+// ── Data processing (register): unallocated encodings ────────────────────────
+//
+// The register-form decoder ignored fields the Arm ARM fixes (S, sf, o2/o3,
+// imm6<5>, imm3, opcode2, op54, ...) and ran an unallocated encoding as its
+// neighbour instead of raising an illegal instruction, so a guest that should
+// have taken UNDEF got a silently wrong result. Issue #101.
+
+#[test]
+fn logical_shifted_w_with_imm6_bit5_set_is_undefined() {
+    // AND W0, W1, W2, LSL #32 (sf=0, imm6<5>=1)
+    assert_eq!(opcode_of(0x0A02_8020), Opcode::Undefined);
+}
+
+#[test]
+fn logical_shifted_w_with_imm6_31_and_x_with_imm6_32_still_decode() {
+    assert_eq!(opcode_of(0x0A02_7C20), Opcode::AndReg); // AND W0,W1,W2,LSL #31
+    assert_eq!(opcode_of(0x8A02_8020), Opcode::AndReg); // AND X0,X1,X2,LSL #32
+}
+
+#[test]
+fn addsub_shifted_with_reserved_shift_or_w_imm6_bit5_is_undefined() {
+    assert_eq!(opcode_of(0x8BC2_0020), Opcode::Undefined); // ADD X, shift=11
+    assert_eq!(opcode_of(0x0B02_8020), Opcode::Undefined); // ADD W, LSL #32
+    assert_eq!(opcode_of(0x4B02_8020), Opcode::Undefined); // SUB W, LSL #32
+}
+
+#[test]
+fn addsub_shifted_with_valid_shift_and_amount_still_decodes() {
+    assert_eq!(opcode_of(0x8B82_0020), Opcode::AddReg); // ADD X0,X1,X2,ASR #0
+    assert_eq!(opcode_of(0x0B02_7C20), Opcode::AddReg); // ADD W0,W1,W2,LSL #31
+    assert_eq!(opcode_of(0x8B02_8020), Opcode::AddReg); // ADD X0,X1,X2,LSL #32
+}
+
+#[test]
+fn addsub_extended_with_imm3_above_4_or_nonzero_opt_is_undefined() {
+    assert_eq!(opcode_of(0x8B22_5420), Opcode::Undefined); // imm3 = 5
+    assert_eq!(opcode_of(0x8B62_5020), Opcode::Undefined); // opt = 01
+}
+
+#[test]
+fn addsub_extended_with_imm3_4_still_decodes() {
+    assert_eq!(opcode_of(0x8B22_5020), Opcode::AddExt); // ADD X0,X1,W2,UXTW #4
+}
+
+#[test]
+fn adc_sbc_with_nonzero_bits_15_10_outside_flagm_is_undefined() {
+    assert_eq!(opcode_of(0x9A02_0420), Opcode::Undefined); // ADC, bit 10 set
+    assert_eq!(opcode_of(0xDA02_0420), Opcode::Undefined); // SBC, bit 10 set
+    assert_eq!(opcode_of(0xBA02_0430), Opcode::Undefined); // RMIF with o2=1
+    assert_eq!(opcode_of(0x3A00_0C0D), Opcode::Undefined); // SETF with op=0011
+}
+
+#[test]
+fn adc_sbc_and_flagm_encodings_still_decode() {
+    assert_eq!(opcode_of(0x9A02_0020), Opcode::Adc);
+    assert_eq!(opcode_of(0xFA02_0020), Opcode::Sbcs);
+    // RMIF X1, #4, #0xF
+    let i = dec(0xBA02_042F);
+    assert_eq!(i.opcode, Opcode::Rmif);
+    assert_eq!((i.rn, i.imm, i.imm2), (1, 4, 0xF));
+    assert_eq!(opcode_of(0x3A00_082D), Opcode::Setf8); // SETF8 W1
+    assert_eq!(opcode_of(0x3A00_482D), Opcode::Setf16); // SETF16 W1
+}
+
+#[test]
+fn condsel_with_s_set_or_op2_above_1_is_undefined() {
+    assert_eq!(opcode_of(0xBA82_0020), Opcode::Undefined); // S=1
+    assert_eq!(opcode_of(0x9A82_0820), Opcode::Undefined); // op2 = 10
+    assert_eq!(opcode_of(0x9A82_0C20), Opcode::Undefined); // op2 = 11
+}
+
+#[test]
+fn condsel_with_s_clear_still_decodes() {
+    assert_eq!(opcode_of(0x9A82_0020), Opcode::Csel);
+    assert_eq!(opcode_of(0x9A82_0420), Opcode::Csinc);
+}
+
+#[test]
+fn condcmp_with_s_clear_o2_or_o3_set_is_undefined() {
+    assert_eq!(opcode_of(0xDA42_0020), Opcode::Undefined); // S=0
+    assert_eq!(opcode_of(0xFA42_0420), Opcode::Undefined); // o2=1
+    assert_eq!(opcode_of(0xFA42_0030), Opcode::Undefined); // o3=1
+}
+
+#[test]
+fn condcmp_with_s_set_and_o2_o3_clear_still_decodes() {
+    assert_eq!(opcode_of(0xFA42_0020), Opcode::Ccmp); // register
+    assert_eq!(opcode_of(0xFA42_0820), Opcode::Ccmp); // immediate
+    assert_eq!(opcode_of(0xBA42_0020), Opcode::Ccmn);
+}
+
+#[test]
+fn rev_w_with_opcode_3_is_undefined() {
+    assert_eq!(opcode_of(0x5AC0_0C20), Opcode::Undefined); // sf=0, opcode=000011
+}
+
+#[test]
+fn rev_forms_that_are_allocated_still_decode() {
+    assert_eq!(opcode_of(0x5AC0_0820), Opcode::Rev); // REV W0,W1
+    assert_eq!(opcode_of(0xDAC0_0C20), Opcode::Rev); // REV X0,X1
+    assert_eq!(opcode_of(0xDAC0_0820), Opcode::Rev32); // REV32 X0,X1
+}
+
+#[test]
+fn dp_1src_with_s_set_or_unallocated_opcode2_is_undefined() {
+    assert_eq!(opcode_of(0x7AC0_0820), Opcode::Undefined); // S=1
+    assert_eq!(opcode_of(0x5AC2_0820), Opcode::Undefined); // opcode2 = 00010
+    assert_eq!(opcode_of(0x5AC1_0020), Opcode::Undefined); // PACIA with sf=0
+}
+
+#[test]
+fn dp_1src_clz_and_pac_still_decode() {
+    assert_eq!(opcode_of(0x5AC0_1020), Opcode::Clz);
+    assert_eq!(opcode_of(0xDAC1_0020), Opcode::PacReg); // PACIA X0, X1
+}
+
+#[test]
+fn dp_2src_with_s_set_is_undefined() {
+    assert_eq!(opcode_of(0xBAC2_0820), Opcode::Undefined); // UDIV with S=1
+}
+
+#[test]
+fn dp_2src_crc32_with_wrong_sf_is_undefined() {
+    assert_eq!(opcode_of(0x1AC2_4C20), Opcode::Undefined); // CRC32X, sf=0
+    assert_eq!(opcode_of(0x1AC2_5C20), Opcode::Undefined); // CRC32CX, sf=0
+    assert_eq!(opcode_of(0x9AC2_4820), Opcode::Undefined); // CRC32W, sf=1
+    assert_eq!(opcode_of(0x9AC2_4020), Opcode::Undefined); // CRC32B, sf=1
+    assert_eq!(opcode_of(0x9AC2_5820), Opcode::Undefined); // CRC32CW, sf=1
+}
+
+#[test]
+fn dp_2src_crc32_with_right_sf_still_decodes() {
+    assert_eq!(opcode_of(0x9AC2_4C20), Opcode::Crc32); // CRC32X
+    assert_eq!(opcode_of(0x1AC2_4820), Opcode::Crc32); // CRC32W
+    assert_eq!(opcode_of(0x9AC2_5C20), Opcode::Crc32c); // CRC32CX
+    assert_eq!(opcode_of(0x1AC2_5820), Opcode::Crc32c); // CRC32CW
+    assert_eq!(opcode_of(0x9AC2_0820), Opcode::Udiv);
+}
+
+#[test]
+fn dp_3src_with_nonzero_op54_is_undefined() {
+    assert_eq!(opcode_of(0xBB02_0C20), Opcode::Undefined); // bit 29
+    assert_eq!(opcode_of(0xDB02_0C20), Opcode::Undefined); // bit 30
+}
+
+#[test]
+fn dp_3src_long_forms_with_sf_clear_are_undefined() {
+    assert_eq!(opcode_of(0x1B22_0C20), Opcode::Undefined); // SMADDL W
+    assert_eq!(opcode_of(0x1BA2_0C20), Opcode::Undefined); // UMADDL W
+    assert_eq!(opcode_of(0x1B42_7C20), Opcode::Undefined); // SMULH W
+    assert_eq!(opcode_of(0x1BC2_7C20), Opcode::Undefined); // UMULH W
+}
+
+#[test]
+fn dp_3src_mulh_with_o0_set_is_undefined() {
+    assert_eq!(opcode_of(0x9B42_FC20), Opcode::Undefined); // SMULH, o0=1
+    assert_eq!(opcode_of(0x9BC2_FC20), Opcode::Undefined); // UMULH, o0=1
+}
+
+#[test]
+fn dp_3src_unallocated_op31_is_undefined() {
+    assert_eq!(opcode_of(0x9B62_0C20), Opcode::Undefined); // op31 = 011
+    assert_eq!(opcode_of(0x9B82_0C20), Opcode::Undefined); // op31 = 100
+    assert_eq!(opcode_of(0x9BE2_0C20), Opcode::Undefined); // op31 = 111
+}
+
+#[test]
+fn dp_3src_allocated_forms_still_decode() {
+    assert_eq!(opcode_of(0x1B02_0C20), Opcode::Madd); // MADD W
+    assert_eq!(opcode_of(0x9B02_8C20), Opcode::Msub);
+    assert_eq!(opcode_of(0x9B22_0C20), Opcode::Smaddl);
+    assert_eq!(opcode_of(0x9B22_8C20), Opcode::Smsubl);
+    assert_eq!(opcode_of(0x9BA2_0C20), Opcode::Umaddl);
+    assert_eq!(opcode_of(0x9B42_7C20), Opcode::Smulh);
+    assert_eq!(opcode_of(0x9BC2_7C20), Opcode::Umulh);
+}
