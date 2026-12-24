@@ -2,6 +2,7 @@ mod basics;
 mod branches;
 mod differential;
 mod fs_memory;
+mod se_store_fault;
 mod simd;
 mod system;
 
