@@ -161,6 +161,9 @@ jobs:
       - name: Run helm-spy release tests with instrumentation
         run: cargo test -p helm-spy --release --features instrumentation
 
+      - name: Run helm-engine tests with instrumentation
+        run: cargo test -p helm-engine --release --features instrumentation
+
       - name: Run helm-report release tests
         run: cargo test -p helm-report --release
 
