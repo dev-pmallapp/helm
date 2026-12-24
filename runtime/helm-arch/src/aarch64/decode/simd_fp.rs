@@ -45,7 +45,8 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
     // did not accept: never let it fall into the FP decoder (issue #42).
     if bits(raw, 28, 24) == 0b11110 {
         if bits(raw, 30, 29) != 0 {
-            i.opcode = decode_scalar_fp_int_convert(raw, i);
+            i.opcode = decode_scalar_three_same(raw, i)
+                .unwrap_or_else(|| decode_scalar_fp_int_convert(raw, i));
         } else {
             decode_fp_data(raw, i);
         }
@@ -91,6 +92,26 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
                 0b110 | 0b111 => Opcode::Sm3,
                 _ => Opcode::Sm4,
             }
+        };
+        return;
+    }
+
+    // Scalar shift by immediate (D register only): 01 U 111110 immh immb opcode 1
+    // Rn Rd with immh = 1xxx. The scalar group sits at bits[28:23] = 111110, one
+    // bit away from the vector one below, so it was never reached (issue #49).
+    if bits(raw, 31, 30) == 0b01
+        && bits(raw, 28, 23) == 0b111110
+        && bit(raw, 22) == 1
+        && bit(raw, 10) == 1
+    {
+        i.sf = false;
+        i.imm = bits(raw, 22, 16) as i64;
+        i.opcode = match (u, bits(raw, 15, 11)) {
+            (0, 0b00000) => Opcode::SimdSshr,
+            (1, 0b00000) => Opcode::SimdUshr,
+            (0, 0b01010) => Opcode::SimdShl,
+            (1, 0b01000) => Opcode::SimdSri,
+            _ => Opcode::SimdOther,
         };
         return;
     }
@@ -141,9 +162,17 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // Three different (SADDL, UMULL, ...): not implemented.
+    // Three different (SADDL, UMULL, ...): 0 Q U 01110 size 1 Rm opcode 00 Rn Rd.
+    // Implemented: ADDL/ADDW/SUBL/SUBW (opcode 0..3) and MLAL/MLSL/MULL (8, 10,
+    // 12). The narrowing, absolute-difference, saturating-doubling and
+    // polynomial rows stay refused. size 11 is reserved or PMULL (issue #49).
     if is_vec && bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b00 {
-        i.opcode = Opcode::SimdOther;
+        i.opcode = if bits(raw, 23, 22) != 0b11 && matches!(bits(raw, 15, 12), 0..=3 | 8 | 10 | 12)
+        {
+            Opcode::SimdLongDiff
+        } else {
+            Opcode::SimdOther
+        };
         return;
     }
 
@@ -159,10 +188,12 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
                 (0, 0b00000) if size != 0b11 => Opcode::SimdRev64,
                 (1, 0b00000) if size <= 0b01 => Opcode::SimdRev32,
                 (0, 0b00001) if size == 0b00 => Opcode::SimdRev16,
-                (0, 0b00101) => Opcode::SimdCnt,
+                (0, 0b00101) if size == 0b00 => Opcode::SimdCnt,
                 (1, 0b00101) if size == 0b00 => Opcode::SimdNot,
                 (1, 0b00101) if size == 0b01 => Opcode::SimdRbit,
-                (1, 0b00100) => Opcode::SimdClz,
+                (1, 0b00100) if size != 0b11 => Opcode::SimdClz,
+                // FNEG (vector): size is 1x (S/D); a D lane needs Q=1.
+                (1, 0b01111) if size >= 0b10 && (size == 0b10 || q == 1) => Opcode::SimdFneg,
                 (0, 0b01000) => Opcode::SimdCmgt0,
                 (0, 0b01001) => Opcode::SimdCmeq0,
                 (0, 0b01010) => Opcode::SimdCmlt0,
@@ -338,9 +369,28 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
             (0, 0b01010) => Opcode::SimdShl,
             // SLI: a D lane (immh = 1xxx) needs Q=1.
             (1, 0b01010) if q == 1 || bit(raw, 22) == 0 => Opcode::SimdSli,
+            // SRI: same D-lane restriction as SLI.
+            (1, 0b01000) if q == 1 || bit(raw, 22) == 0 => Opcode::SimdSri,
             (0, 0b10000) => Opcode::SimdShrn,
+            // SSHLL/USHLL (SXTL/UXTL when the shift is 0): immh = 1xxx is reserved.
+            (0, 0b10100) if bit(raw, 22) == 0 => Opcode::SimdSxtl,
+            (1, 0b10100) if bit(raw, 22) == 0 => Opcode::SimdUxtl,
             _ => Opcode::SimdOther,
         };
+        return;
+    }
+
+    // Vector by element long multiply (SMLAL, UMLSL, UMULL, ...):
+    // 0 Q U 01111 size L M Rm opcode H 0 Rn Rd. Implemented for the 16- and
+    // 32-bit element sizes and opcodes 0010 / 0110 / 1010 (issue #49). The
+    // remaining by-element rows (MLA, MUL, FMLA, ...) stay refused.
+    if bits(raw, 28, 24) == 0b01111
+        && bit(raw, 31) == 0
+        && bit(raw, 10) == 0
+        && matches!(bits(raw, 23, 22), 0b01 | 0b10)
+        && matches!(bits(raw, 15, 12), 0b0010 | 0b0110 | 0b1010)
+    {
+        i.opcode = Opcode::SimdLongElem;
         return;
     }
 
@@ -519,6 +569,27 @@ fn decode_scalar_fp_int_convert(raw: u32, i: &mut Instruction) -> Opcode {
     i.sf = false;
     i.ftype = bit(raw, 22);
     op
+}
+
+/// Scalar AdvSIMD three-same rows that are not D-only: FABD (`01 1 11110 1 sz 1
+/// Rm 11010 1 Rn Rd`, sets `ftype = sz`) and UQSUB (`01 1 11110 size 1 Rm
+/// 00101 1 Rn Rd`, size b/h/s/d). Issue #49.
+fn decode_scalar_three_same(raw: u32, i: &mut Instruction) -> Option<Opcode> {
+    if bits(raw, 31, 29) != 0b011 || bit(raw, 21) != 1 || bit(raw, 10) != 1 {
+        return None;
+    }
+    match bits(raw, 15, 11) {
+        0b11010 if bit(raw, 23) == 1 => {
+            i.sf = false;
+            i.ftype = bit(raw, 22);
+            Some(Opcode::ScalarFabd)
+        }
+        0b00101 => {
+            i.sf = false;
+            Some(Opcode::ScalarUqsub)
+        }
+        _ => None,
+    }
 }
 
 fn decode_scalar_asimd_d(raw: u32, u: u32, ptype: u32, i: &mut Instruction) -> bool {

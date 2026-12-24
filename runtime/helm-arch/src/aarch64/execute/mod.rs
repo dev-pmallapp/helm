@@ -12,6 +12,8 @@ pub mod helpers;
 pub mod ldst;
 pub mod mul_div;
 pub mod simd;
+mod simd_long;
+mod simd_misc;
 pub mod sysreg;
 
 use crate::aarch64::arch_state::Aarch64ArchState;
@@ -76,7 +78,9 @@ pub fn execute(
         | SimdRev16 | SimdRbit | SimdSmaxv | SimdSxtl | SimdUxtl | SimdCnt | SimdClz | SimdSmin
         | SimdUmin | SimdSmax | SimdUmax | SimdAddp | SimdAddv => simd::exec_simd(insn, a, mem),
         SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp | SimdXtn | SimdOrn | SimdBicImm
-        | SimdShrn => simd::exec_simd(insn, a, mem),
+        | SimdShrn | SimdLongDiff | SimdLongElem | SimdSri | ScalarFabd | ScalarUqsub => {
+            simd::exec_simd(insn, a, mem)
+        }
         // FlagM
         Setf8 | Setf16 | Cfinv | Rmif | Xaflag | Axflag => dp::exec_dp(insn, a, mem),
         Mrs | Msr | Sys => sysreg::exec_sysreg(insn, a, mem),

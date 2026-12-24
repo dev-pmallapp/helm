@@ -76,7 +76,7 @@ pub(crate) fn classify_aarch64_opcode(
         SimdAddp => (InsnClass::SimdAlu, "SimdReduce", false),
         SimdAddv => (InsnClass::SimdAlu, "SimdReduce", true),
         SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp => (InsnClass::SimdAlu, "SimdReduce", false),
-        SimdSshl | SimdUshl | SimdSshr | SimdUshr | SimdShl | SimdSli | SimdShrn => {
+        SimdSshl | SimdUshl | SimdSshr | SimdUshr | SimdShl | SimdSli | SimdSri | SimdShrn => {
             (InsnClass::SimdAlu, "SimdShift", false)
         }
         SimdTbl | SimdTbx => (InsnClass::SimdAlu, "SimdTbl", false),
@@ -100,6 +100,9 @@ pub(crate) fn classify_aarch64_opcode(
 
         FcvtzsVec | FcvtzuVec => (InsnClass::SimdAlu, "SimdVecCvt", true),
 
+        SimdLongDiff | SimdLongElem => (InsnClass::SimdAlu, "SimdLong", true),
+        ScalarFabd => (InsnClass::SimdAlu, "SimdFp", true),
+        ScalarUqsub => (InsnClass::SimdAlu, "SimdSat", true),
         ScalarAddp => (InsnClass::SimdAlu, "ScalarAddp", false),
         // v8.3/v8.4 new opcodes
         Ldapr | Ldaprh | Ldaprb => (InsnClass::Load, "LdaprRcpc", false),
