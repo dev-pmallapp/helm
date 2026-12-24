@@ -1,4 +1,11 @@
 //! Tests for HelmSpy integration into the engine.
+//!
+//! These are gated on `instrumentation`. They rotted (#156) because no CI job
+//! built helm-engine with that feature, so 5a8c01e's removal of
+//! `attach_spy`/`detach_spy`/`spy` went unnoticed. The `instrumentation-release`
+//! CI job now runs them. The live attach path is
+//! `HelmSpy::subscribe(&mut engine.probes)`; probes have no unsubscribe, so
+//! there is no detach to test.
 
 #[cfg(feature = "instrumentation")]
 mod instrumented {
@@ -30,24 +37,12 @@ mod instrumented {
     }
 
     #[test]
-    fn attach_spy_returns_arc() {
+    fn spy_subscribed_to_the_engine_probes_activates_them() {
         let mut engine = make_riscv_engine();
         let spy = Arc::new(HelmSpy::new());
-        let returned = engine.attach_spy(Arc::clone(&spy));
-        assert!(Arc::ptr_eq(&spy, &returned));
-        assert!(engine.spy().is_some());
-    }
-
-    #[test]
-    fn detach_spy_clears_field() {
-        let mut engine = make_riscv_engine();
-        let spy = Arc::new(HelmSpy::new());
-        engine.attach_spy(Arc::clone(&spy));
-        assert!(engine.spy().is_some());
-
-        let detached = engine.detach_spy();
-        assert!(detached.is_some());
-        assert!(engine.spy().is_none());
+        assert!(!engine.probes.any_active());
+        spy.subscribe(&mut engine.probes);
+        assert!(engine.probes.any_active());
     }
 
     #[test]
@@ -59,8 +54,8 @@ mod instrumented {
 
         // Attach a spy alongside the plugin.
         let spy = Arc::new(HelmSpy::new());
-        engine.attach_spy(spy);
-        assert!(engine.spy().is_some());
+        spy.subscribe(&mut engine.probes);
+        assert!(engine.probes.any_active());
 
         // Plugin still works.
         assert!(engine.plugins.has_insn_callbacks());
@@ -70,7 +65,7 @@ mod instrumented {
     fn spy_collects_data_from_aarch64_run() {
         let mut engine = make_aarch64_engine();
         let spy = Arc::new(HelmSpy::new());
-        engine.attach_spy(Arc::clone(&spy));
+        spy.subscribe(&mut engine.probes);
 
         // Write a short sequence of AArch64 NOP instructions (0xD503201F)
         // followed by an undefined instruction to stop execution.
@@ -113,7 +108,7 @@ mod instrumented {
     fn spy_collects_data_from_riscv_run() {
         let mut engine = make_riscv_engine();
         let spy = Arc::new(HelmSpy::new());
-        engine.attach_spy(Arc::clone(&spy));
+        spy.subscribe(&mut engine.probes);
 
         // Write a short sequence of RISC-V NOP instructions (ADDI x0, x0, 0 = 0x00000013)
         // followed by ECALL (0x00000073) which triggers a syscall exception.
