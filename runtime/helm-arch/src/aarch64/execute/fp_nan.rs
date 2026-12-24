@@ -53,7 +53,7 @@ impl Fmt {
     }
 
     #[inline]
-    fn is_snan(self, x: u64) -> bool {
+    pub(super) fn is_snan(self, x: u64) -> bool {
         self.is_nan(x) && x & self.quiet_bit() == 0
     }
 
@@ -63,13 +63,19 @@ impl Fmt {
     }
 
     #[inline]
-    fn is_inf(self, x: u64) -> bool {
+    pub(super) fn is_inf(self, x: u64) -> bool {
         x & !self.sign() == self.exp_mask()
     }
 
     #[inline]
-    fn is_zero(self, x: u64) -> bool {
+    pub(super) fn is_zero(self, x: u64) -> bool {
         x & !self.sign() == 0
+    }
+
+    /// The smallest normal magnitude, `2^emin`.
+    #[inline]
+    pub(super) fn min_normal(self) -> u64 {
+        1 << self.frac
     }
 
     /// `FPDefaultNaN`: sign 0, quiet bit set, zero payload.

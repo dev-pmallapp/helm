@@ -8,6 +8,7 @@
 pub mod branch;
 pub mod dp;
 pub mod fp;
+mod fp_exc;
 mod fp_nan;
 pub mod helpers;
 pub mod ldst;
