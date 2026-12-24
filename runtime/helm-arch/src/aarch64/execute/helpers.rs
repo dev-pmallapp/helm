@@ -10,6 +10,7 @@ use super::fp_exc;
 use super::fp_nan::{
     convert_nan_d_to_s, convert_nan_s_to_d, fp_max, fp_max_num, process_nan, F32, F64,
 };
+use super::fp_round;
 
 // ── Helpers: arithmetic ───────────────────────────────────────────────────────
 
@@ -1136,22 +1137,17 @@ pub(super) fn exec_fp_binary(a: &mut Aarch64ArchState, i: &Instruction) {
         Opcode::Fsub => fp_exc::addsub(fpcr, fpsr, double, nb, mb, true),
         Opcode::Fmul => fp_exc::mul(fpcr, fpsr, double, nb, mb),
         Opcode::Fdiv => fp_exc::div(fpcr, fpsr, double, nb, mb),
-        Opcode::Fmax => (
-            fp_max(fpcr, f, nb, mb, true),
-            fp_exc::snan_flags2(f, nb, mb),
-        ),
-        Opcode::Fmin => (
-            fp_max(fpcr, f, nb, mb, false),
-            fp_exc::snan_flags2(f, nb, mb),
-        ),
-        Opcode::Fmaxnm => (
-            fp_max_num(fpcr, f, nb, mb, true),
-            fp_exc::snan_flags2(f, nb, mb),
-        ),
-        Opcode::Fminnm => (
-            fp_max_num(fpcr, f, nb, mb, false),
-            fp_exc::snan_flags2(f, nb, mb),
-        ),
+        Opcode::Fmax | Opcode::Fmin | Opcode::Fmaxnm | Opcode::Fminnm => {
+            // FPUnpack flushes subnormal operands under FPCR.FZ (issue #182).
+            let (nb, mb, idc) = fp_round::flush2(fpcr, f, nb, mb);
+            let max = matches!(i.opcode, Opcode::Fmax | Opcode::Fmaxnm);
+            let res = if matches!(i.opcode, Opcode::Fmax | Opcode::Fmin) {
+                fp_max(fpcr, f, nb, mb, max)
+            } else {
+                fp_max_num(fpcr, f, nb, mb, max)
+            };
+            (res, fp_exc::snan_flags2(f, nb, mb) | idc)
+        }
         _ => (0, 0),
     };
     a.v[i.rd as usize] = u128::from(res);
@@ -1205,9 +1201,11 @@ pub(super) fn fp_compare_and_flag(
     mb: u64,
     signal_nans: bool,
 ) {
+    // FPUnpack flushes subnormal operands under FPCR.FZ (issue #182).
+    let (nb, mb, idc) = fp_round::flush2(a.fpcr, fmt_of(ftype), nb, mb);
     let (n, z, c, v) = fp_compare(ftype, nb, mb);
     a.set_nzcv(n, z, c, v);
-    a.fpsr |= fp_exc::compare_flags(fmt_of(ftype), nb, mb, signal_nans);
+    a.fpsr |= fp_exc::compare_flags(fmt_of(ftype), nb, mb, signal_nans) | idc;
 }
 
 pub(super) fn exec_fcmp(a: &mut Aarch64ArchState, i: &Instruction) {
@@ -1226,7 +1224,9 @@ pub(super) fn exec_fcvt(a: &mut Aarch64ArchState, i: &Instruction) {
     if i.ftype == 0 && (i.raw >> 15) & 3 == 1 {
         // SP → DP: exact. A NaN converts by FPConvertNaN, not by the host
         // (issue #180); a signalling NaN raises IOC (issue #181).
-        let nb = a.v[i.rn as usize] as u32;
+        let (nb, idc) = fp_round::flush(a.fpcr, F32, u64::from(a.v[i.rn as usize] as u32));
+        let nb = nb as u32;
+        a.fpsr |= idc;
         a.v[i.rd as usize] = if F32.is_nan(u64::from(nb)) {
             a.fpsr |= fp_exc::nan_flags1(F32, u64::from(nb));
             u128::from(convert_nan_s_to_d(a.fpcr, nb))
@@ -1235,25 +1235,31 @@ pub(super) fn exec_fcvt(a: &mut Aarch64ArchState, i: &Instruction) {
         };
     } else if i.ftype == 1 && (i.raw >> 15) & 3 == 0 {
         // DP → SP: rounds, so Overflow, Underflow and Inexact apply.
-        let nb = a.v[i.rn as usize] as u64;
+        let (nb, idc) = fp_round::flush(a.fpcr, F64, a.v[i.rn as usize] as u64);
+        a.fpsr |= idc;
         a.v[i.rd as usize] = if F64.is_nan(nb) {
             a.fpsr |= fp_exc::nan_flags1(F64, nb);
             u128::from(convert_nan_d_to_s(a.fpcr, nb))
         } else {
-            let (res, flags) = fp_exc::cvt_d_to_s(a.fpsr, f64::from_bits(nb));
+            let (res, flags) = fp_exc::cvt_d_to_s(a.fpcr, a.fpsr, f64::from_bits(nb));
             a.fpsr |= flags;
             u128::from(res)
         };
     }
 }
 
-/// The scalar S or D operand `reg` as an `f64` (exact for both).
+/// The scalar S or D operand `reg` as an `f64` (exact for both), read as
+/// `FPUnpack` does: under FPCR.FZ a subnormal is a zero of its sign and sets
+/// IDC (issue #182).
 #[inline]
-fn fp_value(a: &Aarch64ArchState, ftype: u32, reg: u32) -> f64 {
+pub(super) fn fp_value(a: &mut Aarch64ArchState, ftype: u32, reg: u32) -> f64 {
+    let f = fmt_of(ftype);
+    let (bits, idc) = fp_round::flush(a.fpcr, f, fp_operand(a, ftype, reg));
+    a.fpsr |= idc;
     if ftype == 1 {
-        f64::from_bits(a.v[reg as usize] as u64)
+        f64::from_bits(bits)
     } else {
-        f64::from(f32::from_bits(a.v[reg as usize] as u32))
+        f64::from(f32::from_bits(bits as u32))
     }
 }
 
@@ -1273,19 +1279,11 @@ pub(super) fn fp_to_int(x: f64, rounded: f64, signed: bool, is64: bool) -> (u64,
     (val, flags)
 }
 
-/// An integer converted to S or D (`double`): the result bits and IXC when
-/// the integer does not fit the significand (issue #181).
-pub(super) fn int_to_fp(src: i128, double: bool) -> (u64, u32) {
-    if double {
-        let f = src as f64;
-        (f.to_bits(), fp_exc::from_int_flags(src, f))
-    } else {
-        let f = src as f32;
-        (
-            u64::from(f.to_bits()),
-            fp_exc::from_int_flags(src, f64::from(f)),
-        )
-    }
+/// An integer converted to S or D (`double`), rounded as FPCR.RMode says
+/// (issue #182): the result bits and IXC when the integer does not fit the
+/// significand (issue #181).
+pub(super) fn int_to_fp(fpcr: u32, src: i128, double: bool) -> (u64, u32) {
+    fp_exc::int_to_fp(fpcr, src, double)
 }
 
 pub(super) fn exec_fp_gpr_convert(a: &mut Aarch64ArchState, i: &Instruction) {
@@ -1306,7 +1304,7 @@ pub(super) fn exec_fp_gpr_convert(a: &mut Aarch64ArchState, i: &Instruction) {
                 (false, true) => i128::from(raw),
                 (false, false) => i128::from(raw as u32),
             };
-            let (bits, flags) = int_to_fp(src, i.ftype == 1);
+            let (bits, flags) = int_to_fp(a.fpcr, src, i.ftype == 1);
             a.v[i.rd as usize] = u128::from(bits);
             a.fpsr |= flags;
         }
@@ -1356,7 +1354,7 @@ pub(super) fn exec_scalar_fp_int_convert(a: &mut Aarch64ArchState, i: &Instructi
                 (true, false) => i128::from(raw as u32 as i32),
                 (false, _) => i128::from(raw),
             };
-            int_to_fp(src, double)
+            int_to_fp(a.fpcr, src, double)
         }
         _ => {
             let x = fp_value(a, i.ftype, i.rn);
@@ -1407,12 +1405,20 @@ pub(super) fn exec_frint(a: &mut Aarch64ArchState, i: &Instruction) {
     } else {
         (F32, u64::from(src as u32))
     };
+    // FPUnpack flushes a subnormal under FPCR.FZ: it then rounds exactly to
+    // a zero of its sign (issue #182).
+    let (bits, idc) = fp_round::flush(a.fpcr, f, bits);
+    a.fpsr |= idc;
     if f.is_nan(bits) {
         a.fpsr |= fp_exc::nan_flags1(f, bits);
         a.v[i.rd as usize] = u128::from(process_nan(a.fpcr, f, bits));
         return;
     }
-    let x = fp_value(a, i.ftype, i.rn);
+    let x = if i.ftype == 1 {
+        f64::from_bits(bits)
+    } else {
+        f64::from(f32::from_bits(bits as u32))
+    };
     // Every f32 is exact in f64 and so is its rounded integer.
     let rounded = round_f64(x, mode);
     if i.imm == 6 && rounded != x {
@@ -1444,7 +1450,7 @@ pub(super) fn exec_fp_fixed_convert(a: &mut Aarch64ArchState, i: &Instruction) {
             // The integer rounds once; scaling by 2^-fbits is exact (the
             // smallest result, 2^-64, is far above the smallest normal), so
             // the integer conversion decides Inexact.
-            let (int_bits, flags) = int_to_fp(src, double);
+            let (int_bits, flags) = int_to_fp(a.fpcr, src, double);
             let bits = if double {
                 (f64::from_bits(int_bits) * 2f64.powi(-fbits)).to_bits() as u128
             } else {

@@ -143,7 +143,8 @@ pub fn exec_fp(
             // finite, the truncation exact, and the value an int32 that is
             // not -0.0; N = C = V = 0. IOC for a NaN, infinity or a value
             // outside int32, else IXC when inexact (issue #181).
-            let d = f64::from_bits(a.v[insn.rn as usize] as u64);
+            // FPUnpack: a subnormal is a zero under FPCR.FZ (issue #182).
+            let d = fp_value(a, 1, insn.rn);
             let (result, z, flags) = if d.is_finite() {
                 let t = d.trunc();
                 // fmod by 2^32 is exact, so this wraps without rounding.
@@ -174,11 +175,8 @@ pub fn exec_fp(
             // NaN or out of range, IXC when inexact (issue #181). An S value
             // and its rounded integer are exact in f64.
             let signed = matches!(insn.opcode, FcvtnsGpr | FcvtmsGpr | FcvtpsGpr | FcvtasGpr);
-            let x = if insn.ftype == 1 {
-                f64::from_bits(a.v[insn.rn as usize] as u64)
-            } else {
-                f64::from(f32::from_bits(a.v[insn.rn as usize] as u32))
-            };
+            // FPUnpack: a subnormal is a zero under FPCR.FZ (issue #182).
+            let x = fp_value(a, insn.ftype, insn.rn);
             let mode = match insn.opcode {
                 FcvtnsGpr | FcvtnuGpr => 0, // nearest, ties to even
                 FcvtmsGpr | FcvtmuGpr => 2, // toward -inf
