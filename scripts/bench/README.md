@@ -100,3 +100,30 @@ Run them in the guest (kernel 7.3.9 virt) by passing a run script:
 This copies `lmbench/bin` to `/mnt/bin` in the share, boots, and prints
 `run.log`. Example `my-run.sh`: `/mnt/bin/lat_syscall null`,
 `/mnt/bin/bw_mem 1m rd`, `/mnt/bin/lat_mem_rd 1 128`.
+
+## Comparing QEMU and helm
+
+    scripts/bench/lmbench-compare.sh [BENCH_DIR]
+
+Runs one lmbench subset on QEMU (TCG) and on helm, each once, through
+`qemu-smoke.sh` and `helm-smoke.sh`, and writes `report.md`, `report.csv` and
+both simulators' console and `run.sh` logs to
+`BENCH_DIR/results/<timestamp>/`. Missing images or lmbench binaries are
+built first. No root is needed. Success is judged from the guest's `BENCH:`
+markers and the parsed `run.log`, not helm's exit status (#199).
+
+Default subset: `lat_syscall null|read|write|stat`, `lat_proc fork`,
+`lat_ctx -s 0 2`, `bw_mem 64k rd|wr`, `lat_mem_rd 1 64`. Every program is run
+with `-W 1 -N 3` to keep repetitions low. Environment:
+
+- `BENCHES='lat_syscall null;bw_mem 1m rd'` replaces the subset (`;`-separated
+  command lines, program name first).
+- `JIT=0` runs helm's interpreter (about 8x slower); the default is `--jit`.
+- `MAX_INSNS`, `HELM_TIMEOUT`, `QEMU_TIMEOUT`, `HELM`, `NREP`, `NWARM`.
+
+A benchmark that fails or does not finish on one simulator shows as `n/a`; the
+report is still written. `lmbench-parse.py` extracts one number per benchmark
+(`lat_mem_rd` reports the latency at the largest size). The helm/QEMU column is
+the raw ratio of the two guest-measured numbers; helm's guest clock is its
+modelled time, not host time, so latencies and bandwidths compare the
+modelled machines, while the wall times in the report compare the simulators.
