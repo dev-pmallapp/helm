@@ -344,6 +344,14 @@ impl JitCache {
         base..base + std::mem::size_of::<HotSet>()
     }
 
+    /// Host addresses the reject lookup of `key` reads.
+    #[cfg(test)]
+    fn reject_footprint(&self, key: BlockKey) -> std::ops::Range<usize> {
+        let slot = &self.rejects[Self::reject_index(key)];
+        let base = std::ptr::from_ref(slot) as usize;
+        base..base + std::mem::size_of_val(slot)
+    }
+
     /// Look up a compiled block (immutable, no heat tracking).
     pub fn lookup(&self, key: impl Into<BlockKey>) -> Option<Arc<CompiledBlock>> {
         self.find_entry_index(key.into())
@@ -1353,6 +1361,24 @@ mod tests {
     }
 
     /// #126: a hit cloned the block's `Arc`, an atomic on another cache line.
+    /// #126: a probe that misses reads the reject table next, and on an idle
+    /// guest a third of the probes do. Its 56-byte entries were packed back to
+    /// back, so most of them straddled two host cache lines.
+    #[test]
+    fn a_reject_lookup_reads_one_host_cache_line() {
+        let cache = JitCache::new();
+        for pc in (0x4000_0000u64..).step_by(4).take(4096) {
+            for key in [BlockKey::from(pc), BlockKey::tagged(pc, 0x1234)] {
+                let span = cache.reject_footprint(key);
+                assert_eq!(
+                    span.start / 64,
+                    (span.end - 1) / 64,
+                    "reject lookup of {key:?} reads {span:x?}, more than one 64-byte line"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_cache_hit_takes_no_reference_on_the_block() {
         let mut cache = JitCache::new();
