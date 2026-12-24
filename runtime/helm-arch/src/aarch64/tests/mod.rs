@@ -16,4 +16,5 @@ mod exec_parametric;
 mod exec_simd;
 mod exec_sysreg;
 mod fp_nan;
+mod fpsr_flags;
 mod harness;
