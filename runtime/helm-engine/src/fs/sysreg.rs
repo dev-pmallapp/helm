@@ -127,7 +127,11 @@ pub(super) fn try_exec_at_instruction(
     if !a64.mmu_enabled() && !is_s12e1 {
         a64.par_el1 = va & 0x0000_FFFF_FFFF_F000;
     } else {
-        let access = if op2 & 1 != 0 {
+        let write = op2 & 1 != 0;
+        // AT S1E0R/S1E0W (op1=0, op2=2/3) check the walk with EL0's
+        // permissions; S1E1R/W (op2=0/1) with EL1's. Issue #176.
+        let is_s1e0 = op1 == 0 && matches!(op2, 0b010 | 0b011);
+        let access = if write {
             mmu::MmuAccess::Write
         } else {
             mmu::MmuAccess::Read
@@ -137,6 +141,11 @@ pub(super) fn try_exec_at_instruction(
             mmu::translate(a64, va, access, sys_mem, None).map(|r| r.pa)
         } else {
             let mut cfg = MmuConfig::from_arch(a64);
+            let access = if is_s1e0 {
+                cfg.unprivileged_access(write)
+            } else {
+                access
+            };
             if cfg.current_el == 1 && cfg.hcr_el2 & 1 != 0 {
                 mmu::translate_stage1_cfg(&cfg, va, access, sys_mem)
             } else {
@@ -147,6 +156,13 @@ pub(super) fn try_exec_at_instruction(
         match result {
             Ok(result) => {
                 a64.par_el1 = result & 0x0000_FFFF_FFFF_F000;
+            }
+            Err(fault) if fault.kind != mmu::FaultKind::Translation => {
+                // A permission, access-flag or address-size fault is the
+                // architectural answer to the AT (a bad user pointer, say):
+                // report it rather than guessing a linear-map PA. Issue #176.
+                let fst = fault.fault_status_code_pub();
+                a64.par_el1 = 1 | ((fst as u64) << 1);
             }
             Err(_fault) => {
                 // The page table walk failed. On real hardware AT always

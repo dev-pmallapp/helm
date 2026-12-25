@@ -161,3 +161,71 @@ fn ldtr_and_sttr_at_el1_succeed_on_a_page_el0_may_use() {
         "STTR writes an EL0-writable page"
     );
 }
+
+// ── AT S1E0R / AT S1E0W (issue #176) ─────────────────────────────────────────
+//
+// `try_exec_at_instruction` picked read/write from op2 bit 0 alone, so
+// `AT S1E0R/W` walked with EL1 permissions and reported a successful
+// translation for a page only EL1 may use. A kernel asking "may user space
+// touch this VA?" got the wrong answer. #176.
+
+/// AP[2:1] = 0b11: read-only at EL1 and EL0.
+const AP_RO_ALL: u64 = 0b11 << 6;
+const PAR_F: u64 = 1;
+/// PAR_EL1 FST (bits 6:1) for a level-3 permission fault.
+const PAR_FST_PERMISSION_L3: u64 = (DFSC_PERMISSION_L3 as u64) << 1;
+/// PAR_EL1.PTW (8) and S (9): the fault is not a stage-2 walk fault.
+const PAR_PTW_S: u64 = 0b11 << 8;
+
+const AT_S1E1R: u32 = 0;
+const AT_S1E1W: u32 = 1;
+const AT_S1E0R: u32 = 2;
+const AT_S1E0W: u32 = 3;
+
+/// Run `AT <op>, X2` (X2 = the data page's VA) at EL1 and return PAR_EL1.
+fn at_par(data_ap: u64, op2: u32) -> u64 {
+    let at = encode_sys(2, 1, 0, 7, 8, op2);
+    let (mut a64, mut sys_mem, mut fs, probes, plugins) = el1_with_data_page(data_ap, &[at]);
+    assert!(step_fs(&mut a64, &mut sys_mem, &mut fs, &probes, &plugins).is_ok());
+    assert_eq!(a64.pc, KERNEL_VA + 4, "AT does not raise an exception");
+    a64.par_el1
+}
+
+fn assert_translated(par: u64, what: &str) {
+    assert_eq!(par & PAR_F, 0, "{what}: PAR_EL1.F set, par={par:#x}");
+    assert_eq!(par & 0x0000_FFFF_FFFF_F000, DATA_PA, "{what}: wrong PA");
+}
+
+fn assert_permission_fault(par: u64, what: &str) {
+    assert_eq!(par & PAR_F, PAR_F, "{what}: PAR_EL1.F clear, par={par:#x}");
+    assert_eq!(par & 0x7E, PAR_FST_PERMISSION_L3, "{what}: wrong FST");
+    assert_eq!(par & PAR_PTW_S, 0, "{what}: PTW/S set");
+}
+
+#[test]
+fn at_s1e0r_faults_on_a_page_only_el1_may_read_while_s1e1r_translates() {
+    assert_translated(at_par(AP_EL1_ONLY, AT_S1E1R), "S1E1R on EL1-only page");
+    assert_permission_fault(at_par(AP_EL1_ONLY, AT_S1E0R), "S1E0R on EL1-only page");
+}
+
+#[test]
+fn at_s1e0r_and_s1e1r_both_translate_a_page_el0_may_read() {
+    assert_translated(at_par(AP_EL0_RW, AT_S1E1R), "S1E1R on EL0 page");
+    assert_translated(at_par(AP_EL0_RW, AT_S1E0R), "S1E0R on EL0 page");
+}
+
+#[test]
+fn at_s1e0w_faults_on_a_page_only_el1_may_write_while_s1e1w_translates() {
+    assert_translated(at_par(AP_EL1_ONLY, AT_S1E1W), "S1E1W on EL1-only page");
+    assert_permission_fault(at_par(AP_EL1_ONLY, AT_S1E0W), "S1E0W on EL1-only page");
+}
+
+#[test]
+fn at_s1e0w_checks_the_write_permission_not_just_the_read_one() {
+    // A read-only page: S1E0R translates, S1E0W takes the permission fault.
+    assert_translated(at_par(AP_RO_ALL, AT_S1E0R), "S1E0R on read-only page");
+    assert_permission_fault(at_par(AP_RO_ALL, AT_S1E0W), "S1E0W on read-only page");
+    // A page EL0 may write: both write forms translate.
+    assert_translated(at_par(AP_EL0_RW, AT_S1E1W), "S1E1W on EL0 page");
+    assert_translated(at_par(AP_EL0_RW, AT_S1E0W), "S1E0W on EL0 page");
+}
