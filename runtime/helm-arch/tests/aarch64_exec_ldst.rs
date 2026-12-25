@@ -612,3 +612,21 @@ fn ldapurs_sign_extends() {
     step(&mut a, &mut m, encode_rcpc2_unscaled(0, 0b10, 8, 2, 1));
     assert_eq!(a.read_x(1), 0x7F);
 }
+
+// #316: LDLAR/STLLR decoded as CAS, so LDLAR wrote Xt into memory and never
+// loaded, and STLLR did a compare-and-swap instead of a plain store.
+#[test]
+fn ldlar_loads_without_writing_memory_and_stllr_stores() {
+    let (mut a, mut m) = setup();
+    write_u64(&mut m, DATA, 100);
+    a.x[1] = 0xDEAD;
+    a.x[2] = DATA;
+    step(&mut a, &mut m, 0xC8DF_7C41); // LDLAR X1, [X2]
+    assert_eq!(a.x[1], 100, "LDLAR loads the value");
+    assert_eq!(read_u64(&mut m, DATA), 100, "LDLAR leaves memory unchanged");
+
+    a.x[1] = 0x1234;
+    step(&mut a, &mut m, 0xC89F_7C41); // STLLR X1, [X2]
+    assert_eq!(read_u64(&mut m, DATA), 0x1234, "STLLR stores Xt");
+    assert_eq!(a.x[1], 0x1234, "STLLR leaves Xt unchanged");
+}
