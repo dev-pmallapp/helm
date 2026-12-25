@@ -17,6 +17,7 @@ mod stage2;
 mod tlb;
 mod walk;
 
+pub(crate) use regime::regime_el;
 use regime::{active_regime, select_ttbr, select_ttbr_single, Stage1Permissions};
 use stage2::{walk_stage2_and_check, Stage2Regime};
 use tlb::{select_stage1_el1_ttbr, tlb_tag};
@@ -120,7 +121,7 @@ impl MmuConfig {
 
     #[inline]
     pub fn mmu_enabled(&self) -> bool {
-        match self.current_el {
+        match regime_el(self.current_el, self.hcr_el2) {
             0 | 1 => (self.sctlr_el1 & 1 != 0) || (self.hcr_el2 & HCR_VM != 0),
             2 => self.sctlr_el2 & 1 != 0,
             3 => self.sctlr_el3 & 1 != 0,
@@ -361,48 +362,51 @@ pub fn translate_cfg(
 #[inline]
 fn tlb_hit(cfg: &MmuConfig, va: u64, access: MmuAccess, tlb: &mut Tlb) -> Option<u64> {
     let el = cfg.current_el;
-    let (tag, vmid) =
-        if (cfg.hcr_el2 & HCR_VM) != 0 && (el == 0 || (el == 1 && (cfg.hcr_el2 & HCR_TGE) == 0)) {
-            let tge_el0 = el == 0 && (cfg.hcr_el2 & HCR_TGE) != 0;
-            let stage1_ttbr = if tge_el0 || (cfg.sctlr_el1 & 1) == 0 {
-                1u64 << 4
-            } else {
-                select_stage1_el1_ttbr(va, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1)
-            };
-            (
-                tlb_tag(stage1_ttbr, el, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1),
-                u32::from(vttbr_vmid(cfg.vttbr_el2)),
-            )
+    // EL0 under E2H+TGE is in the EL2&0 regime: no stage 2, EL2 tagging.
+    let rel = regime_el(el, cfg.hcr_el2);
+    let (tag, vmid) = if (cfg.hcr_el2 & HCR_VM) != 0
+        && (rel == 0 || (rel == 1 && (cfg.hcr_el2 & HCR_TGE) == 0))
+    {
+        let tge_el0 = el == 0 && (cfg.hcr_el2 & HCR_TGE) != 0;
+        let stage1_ttbr = if tge_el0 || (cfg.sctlr_el1 & 1) == 0 {
+            1u64 << 4
         } else {
-            let regime = active_regime(
-                el,
-                cfg.sctlr_el1,
-                cfg.sctlr_el2,
-                cfg.sctlr_el3,
-                cfg.tcr_el1,
-                cfg.tcr_el2,
-                cfg.tcr_el3,
-                cfg.ttbr0_el1,
-                cfg.ttbr0_el2,
-                cfg.ttbr0_el3,
-                cfg.ttbr1_el1,
-                cfg.ttbr1_el2,
-                cfg.hcr_el2,
-            );
-            if !regime.mmu_enabled {
-                return None;
-            }
-            let (ttbr, _, _) = if regime.split {
-                select_ttbr(va, regime.tcr, regime.ttbr0, regime.ttbr1)
-            } else {
-                select_ttbr_single(va, regime.tcr, regime.ttbr0, regime.ha)
-            }
-            .ok()?;
-            (
-                tlb_tag(ttbr, el, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1),
-                TLB_VMID_NONE,
-            )
+            select_stage1_el1_ttbr(va, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1)
         };
+        (
+            tlb_tag(stage1_ttbr, el, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1),
+            u32::from(vttbr_vmid(cfg.vttbr_el2)),
+        )
+    } else {
+        let regime = active_regime(
+            el,
+            cfg.sctlr_el1,
+            cfg.sctlr_el2,
+            cfg.sctlr_el3,
+            cfg.tcr_el1,
+            cfg.tcr_el2,
+            cfg.tcr_el3,
+            cfg.ttbr0_el1,
+            cfg.ttbr0_el2,
+            cfg.ttbr0_el3,
+            cfg.ttbr1_el1,
+            cfg.ttbr1_el2,
+            cfg.hcr_el2,
+        );
+        if !regime.mmu_enabled {
+            return None;
+        }
+        let (ttbr, _, _) = if regime.split {
+            select_ttbr(va, regime.tcr, regime.ttbr0, regime.ttbr1)
+        } else {
+            select_ttbr_single(va, regime.tcr, regime.ttbr0, regime.ha)
+        }
+        .ok()?;
+        (
+            tlb_tag(ttbr, rel, cfg.tcr_el1, cfg.ttbr0_el1, cfg.ttbr1_el1),
+            TLB_VMID_NONE,
+        )
+    };
     let hit = tlb.peek_vmid(va, tag, vmid)?;
     if !permits(hit.ap, hit.pxn, hit.uxn, access, el) {
         return None;
@@ -474,8 +478,10 @@ fn translate_inner(
     // Stage-2 applies for EL0 when VM=1, even if TGE=1 (ARM DDI0487 D8.2.3).
     // TGE=1 only suppresses stage-2 for EL1 accesses, not for EL0.
     // When TGE=1, EL0 stage-1 is architecturally bypassed (IPA = VA).
-    if (hcr_el2 & HCR_VM) != 0 && (current_el == 0 || (current_el == 1 && (hcr_el2 & HCR_TGE) == 0))
-    {
+    // The exception is E2H=TGE=1: EL0 is then in the EL2&0 regime, which has
+    // no stage 2 (issue #177), so `rel` is 2 and this does not apply.
+    let rel = regime_el(current_el, hcr_el2);
+    if (hcr_el2 & HCR_VM) != 0 && (rel == 0 || (rel == 1 && (hcr_el2 & HCR_TGE) == 0)) {
         let tge_el0 = current_el == 0 && (hcr_el2 & HCR_TGE) != 0;
         let vmid = vttbr_vmid(vttbr_el2);
         // The combined VA→PA translation depends on both the stage-1 regime
@@ -575,7 +581,7 @@ fn translate_inner(
         select_ttbr_single(va, regime.tcr, regime.ttbr0, regime.ha)?
     };
 
-    let tag = tlb_tag(ttbr, current_el, tcr_el1, ttbr0_el1, ttbr1_el1);
+    let tag = tlb_tag(ttbr, rel, tcr_el1, ttbr0_el1, ttbr1_el1);
 
     // TLB fast path.
     if let Some(tlb_ref) = tlb.as_deref_mut() {

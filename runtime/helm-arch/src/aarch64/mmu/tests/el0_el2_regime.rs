@@ -113,7 +113,13 @@ fn the_el2_and_0_regime_has_no_stage_2_even_with_hcr_vm_set() {
 fn switching_regime_does_not_hit_the_other_regimes_tlb_entry() {
     let mut tlb = Tlb::new();
     let read = |a: &Aarch64ArchState, mem: &mut TestMem, tlb: &mut Tlb, va| {
-        translate_cfg(&MmuConfig::from_arch(a), va, MmuAccess::Read, mem, Some(tlb))
+        translate_cfg(
+            &MmuConfig::from_arch(a),
+            va,
+            MmuAccess::Read,
+            mem,
+            Some(tlb),
+        )
     };
 
     // Fill the TLB from the EL2&0 regime, then drop TGE: the same VA must be

@@ -100,6 +100,21 @@ pub(super) fn select_ttbr_single(
 
 pub(super) const HCR_E2H: u64 = 1u64 << 34;
 
+/// The exception level whose translation regime `current_el` runs in.
+///
+/// EL0 normally belongs to the EL1&0 regime, but with `HCR_EL2.{E2H,TGE}` =
+/// `{1,1}` (a VHE host's user space) it belongs to the EL2&0 regime:
+/// TTBR0_EL2/TTBR1_EL2/TCR_EL2/SCTLR_EL2, and no stage 2. Issue #177.
+#[inline]
+pub(crate) fn regime_el(current_el: u8, hcr_el2: u64) -> u8 {
+    const E2H_TGE: u64 = HCR_E2H | (1u64 << 27);
+    if current_el == 0 && hcr_el2 & E2H_TGE == E2H_TGE {
+        2
+    } else {
+        current_el
+    }
+}
+
 pub(super) struct ActiveRegime {
     pub(super) mmu_enabled: bool,
     pub(super) split: bool,
@@ -124,7 +139,7 @@ pub(super) fn active_regime(
     ttbr1_el2: u64,
     hcr_el2: u64,
 ) -> ActiveRegime {
-    match current_el {
+    match regime_el(current_el, hcr_el2) {
         2 => {
             let split = (hcr_el2 & HCR_E2H) != 0;
             ActiveRegime {
