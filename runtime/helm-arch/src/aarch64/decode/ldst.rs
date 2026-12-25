@@ -519,17 +519,20 @@ fn decode_ldst_atomic(raw: u32, i: &mut Instruction) {
     i.acquire = a != 0;
     i.release = r != 0;
 
-    if o3 == 0 && opc == 0b100 && rs == 31 && r == 0 {
-        i.opcode = match size {
-            0 => Opcode::Ldaprb,
-            1 => Opcode::Ldaprh,
-            _ => Opcode::Ldapr,
-        };
-        return;
-    }
-
     if o3 == 1 {
-        i.opcode = Opcode::Swp;
+        // o3=1: SWP (opc=000) and LDAPR{,B,H} (opc=100, A=1, R=0, Rs=XZR).
+        // Everything else (FEAT_LS64 ST64B/LD64B, unallocated) is undefined.
+        i.opcode = if opc == 0b000 {
+            Opcode::Swp
+        } else if opc == 0b100 && a == 1 && r == 0 && rs == 31 {
+            match size {
+                0 => Opcode::Ldaprb,
+                1 => Opcode::Ldaprh,
+                _ => Opcode::Ldapr,
+            }
+        } else {
+            Opcode::Undefined
+        };
         return;
     }
 

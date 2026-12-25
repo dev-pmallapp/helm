@@ -751,5 +751,5 @@ fn swp_and_ldadd_still_decode_after_ldapr_fix() {
 #[test]
 fn unallocated_o3_set_atomic_is_undefined() {
     // o3=1, opc=001 is unallocated; it must not fall into SWP.
-    assert_eq!(dec(0xF821_9041).opcode, Opcode::Undefined);
+    assert_eq!(opcode_of(0xF821_9041), Opcode::Undefined);
 }
