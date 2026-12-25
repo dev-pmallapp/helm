@@ -470,6 +470,25 @@ mod tests {
         assert_eq!(nibble(a.id_aa64pfr0_el1, 8), 1);
     }
 
+    // Issue #315: FEAT_DIT is mandatory from Armv8.4, but no model advertised
+    // it, so guests never saw ID_AA64PFR0_EL1.DIT (bits [51:48]).
+    #[test]
+    fn dit_is_advertised_only_by_models_at_v8_4_or_later() {
+        for (name, _) in ArmCoreModel::list_models() {
+            let m = ArmCoreModel::from_name(name).unwrap();
+            let mut a = Aarch64ArchState::new();
+            m.apply(&mut a);
+            let want = u64::from(m.arch_version().v8_level() >= 4);
+            assert_eq!(
+                nibble(a.id_aa64pfr0_el1, 48),
+                want,
+                "{}: PFR0.DIT at {}",
+                m.name(),
+                m.arch_version()
+            );
+        }
+    }
+
     use crate::aarch64::pauth::PacAlgorithm;
 
     /// (APA, API, GPA, GPI) from ISAR1 and (APA3, GPA3) from ISAR2.

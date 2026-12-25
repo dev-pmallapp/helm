@@ -538,3 +538,92 @@ fn nop_does_not_write_pc() {
     step(&mut a, &mut m, NOP);
     assert_eq!(a.pc, BASE + 8);
 }
+
+// ── FEAT_DIT (#315) ────────────────────────────────────────────────────────────
+//
+// PSTATE.DIT was not modelled: MSR DIT,#imm fell into the "unknown PSTATE
+// field" arm and did nothing, the DIT register was an unknown sysreg that
+// read 0, and SPSR had no bit 24 to save or restore (#315). Constant-time
+// code that sets DIT and reads it back saw the wrong value.
+
+const DIT_BIT: u64 = 1 << 24;
+const MSR_DIT_IMM0: u32 = 0xD503_405F;
+const MSR_DIT_IMM1: u32 = 0xD503_415F;
+const MRS_DIT_X0: u32 = 0xD53B_42A0;
+const MSR_DIT_X1: u32 = 0xD51B_42A1;
+
+#[test]
+fn msr_dit_immediate_sets_pstate_dit_and_mrs_reads_it_back() {
+    let (mut a, mut m) = setup();
+    step(&mut a, &mut m, MSR_DIT_IMM1);
+    step(&mut a, &mut m, MRS_DIT_X0);
+    assert_eq!(a.x[0], DIT_BIT, "MSR DIT,#1 then MRS must give 1<<24");
+    step(&mut a, &mut m, MSR_DIT_IMM0);
+    step(&mut a, &mut m, MRS_DIT_X0);
+    assert_eq!(a.x[0], 0, "MSR DIT,#0 then MRS must give 0");
+}
+
+#[test]
+fn msr_dit_register_takes_only_bit_24_of_xt() {
+    let (mut a, mut m) = setup();
+    a.x[1] = DIT_BIT;
+    step(&mut a, &mut m, MSR_DIT_X1);
+    step(&mut a, &mut m, MRS_DIT_X0);
+    assert_eq!(a.x[0], DIT_BIT);
+
+    // Every bit but 24 is ignored: DIT stays clear...
+    a.x[1] = !DIT_BIT;
+    step(&mut a, &mut m, MSR_DIT_X1);
+    step(&mut a, &mut m, MRS_DIT_X0);
+    assert_eq!(a.x[0], 0, "bits other than 24 must not set DIT");
+
+    // ...and MRS never returns other bits.
+    a.x[1] = u64::MAX;
+    step(&mut a, &mut m, MSR_DIT_X1);
+    step(&mut a, &mut m, MRS_DIT_X0);
+    assert_eq!(a.x[0], DIT_BIT);
+}
+
+fn svc_then_eret_with_dit(dit: bool) {
+    use helm_arch::aarch64::exception::{exception_entry, exception_return};
+    let (mut a, _m) = setup();
+    a.current_el = 0;
+    a.vbar_el1 = 0x10_0000;
+    a.dit = dit;
+    exception_entry(&mut a, 1, 0x15 << 26, 0);
+    assert_eq!(a.current_el, 1);
+    assert_eq!(
+        (a.spsr_el1 >> 24) & 1,
+        u32::from(dit),
+        "SPSR_EL1<24> must record PSTATE.DIT"
+    );
+    assert_eq!(
+        a.dit, dit,
+        "exception entry must leave PSTATE.DIT unchanged"
+    );
+    // The handler flips DIT, then returns: ERET must restore the saved value.
+    a.dit = !dit;
+    exception_return(&mut a);
+    assert_eq!(a.current_el, 0);
+    assert_eq!(a.dit, dit, "ERET must restore PSTATE.DIT from SPSR<24>");
+}
+
+#[test]
+fn exception_entry_saves_dit_in_spsr_and_eret_restores_it() {
+    svc_then_eret_with_dit(true);
+}
+
+#[test]
+fn exception_entry_and_eret_keep_dit_clear_when_it_was_clear() {
+    svc_then_eret_with_dit(false);
+}
+
+#[test]
+fn arch_state_exposes_dit_in_checkpoint_attrs() {
+    use helm_core::{ArchState, AttrRegistry, AttrValue};
+    let mut a = Aarch64ArchState::new();
+    a.dit = true;
+    let mut r = AttrRegistry::default();
+    a.register_attrs(&mut r);
+    assert_eq!(r.get("dit"), Some(&AttrValue::U64(1)));
+}
