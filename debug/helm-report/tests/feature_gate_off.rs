@@ -199,5 +199,6 @@ fn report_schedule_check_is_noop() {
 // compile, which is the strongest possible verification.
 #[test]
 fn helmstats_writers_are_absent() {
-    assert!(cfg!(not(feature = "helmstats")));
+    // black_box keeps the cfg check a runtime assertion (clippy flags a constant one).
+    assert!(!std::hint::black_box(cfg!(feature = "helmstats")));
 }

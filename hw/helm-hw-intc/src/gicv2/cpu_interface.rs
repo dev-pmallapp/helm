@@ -254,8 +254,8 @@ mod tests {
             s.dist.dist_ctlr = 1;
             s.cpus[1].cpu_ctlr = 1;
             s.cpus[1].pmr = 0xFF;
-            s.dist.enabled[(33 / 32) as usize] |= 1 << (33 & 31);
-            s.dist.pending[(33 / 32) as usize] |= 1 << (33 & 31);
+            s.dist.enabled[(33 / 32) as usize] |= 1 << (33 % 32);
+            s.dist.pending[(33 / 32) as usize] |= 1 << (33 % 32);
             s.dist.targets[33] = 0b10;
             s.set_active_cpu(0);
         }
@@ -263,7 +263,7 @@ mod tests {
 
         {
             let mut s = shared.lock().unwrap();
-            s.dist.pending[(33 / 32) as usize] |= 1 << (33 & 31);
+            s.dist.pending[(33 / 32) as usize] |= 1 << (33 % 32);
             s.set_active_cpu(1);
         }
         assert_eq!(banked.read(0x00C, 4), 33);

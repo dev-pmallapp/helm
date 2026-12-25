@@ -374,9 +374,7 @@ mod tests {
         s.redists[cpu].waker = 0;
         s.redists[cpu].sgi_ppi_enabled = 0xFFFF_FFFF;
         s.redists[cpu].sgi_ppi_group = 0xFFFF_FFFF;
-        for g in s.dist.group.iter_mut() {
-            *g = 0xFFFF_FFFF;
-        }
+        s.dist.group.fill(0xFFFF_FFFF);
     }
 
     // ── Core read-only registers ──────────────────────────────────────

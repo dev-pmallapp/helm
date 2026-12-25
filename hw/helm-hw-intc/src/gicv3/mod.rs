@@ -622,9 +622,7 @@ mod tests {
         s.redists[cpu_idx].sgi_ppi_enabled = 0xFFFF_FFFF; // enable all SGI/PPI
         s.redists[cpu_idx].sgi_ppi_group = 0xFFFF_FFFF; // all Group 1
                                                         // Mark all SPIs as Group 1
-        for g in s.dist.group.iter_mut() {
-            *g = 0xFFFF_FFFF;
-        }
+        s.dist.group.fill(0xFFFF_FFFF);
     }
 
     #[test]
