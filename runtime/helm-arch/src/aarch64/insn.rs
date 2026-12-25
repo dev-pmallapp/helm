@@ -175,8 +175,8 @@ pub enum Opcode {
     DcZva,  // DC ZVA — data cache zero by VA
 
     // ── Pointer Authentication (ARMv8.3-PAuth) ──────────────────────────────
-    /// PAC hint instructions (PACIASP, PACIAZ, PACIBSP, PACIBZ, etc.)
-    /// Identity implementation: pointer unchanged.
+    /// PAC hint instructions (PACIASP, PACIAZ, PACIBSP, PACIBZ, AUTIA1716,
+    /// XPACLRI, ...). NOPs when no pointer authentication is implemented.
     PacHint,
     /// PACIA/PACIB/PACDA/PACDB Xd, Xn — register-form PAC.
     PacReg,
@@ -200,6 +200,10 @@ pub enum Opcode {
     BlrAutZ,
     /// ERETAA/ERETAB — exception return with pointer authentication.
     EretAut,
+    /// PACGA Xd, Xn, Xm|SP — generic authentication code.
+    Pacga,
+    /// LDRAA/LDRAB Xt, [Xn|SP, #simm]{!} — load through an authenticated base.
+    Ldra,
 
     // ── FP / SIMD ────────────────────────────────────────────────────────────
     FmovImm,

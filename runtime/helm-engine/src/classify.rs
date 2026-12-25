@@ -114,6 +114,8 @@ pub(crate) fn classify_aarch64_opcode(
         Setf8 | Setf16 | Cfinv | Rmif | Xaflag | Axflag => (InsnClass::IntAlu, "FlagM", false),
         Bti => (InsnClass::System, "Bti", false),
         PacHint | PacReg | PacRegZ | AutReg | AutRegZ | Xpac => (InsnClass::System, "PAC", false),
+        Pacga => (InsnClass::IntAlu, "Pacga", false),
+        Ldra => (InsnClass::Load, "Ldra", false),
         RetAut => (InsnClass::Branch, "RetAut", false),
         BrAut | BrAutZ => (InsnClass::Branch, "BrAut", false),
         BlrAut | BlrAutZ => (InsnClass::Branch, "BlrAut", false),
