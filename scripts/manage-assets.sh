@@ -107,8 +107,15 @@ resource_local_paths() {
         archive)
             local extract_to
             extract_to="$(resource_field "$id" '.source.extract_to')"
-            # For archives, check if the extract directory exists
-            echo "$ASSETS_DIR/$extract_to"
+            local first_member
+            first_member="$(resource_field "$id" '.source.files // empty | to_entries[0].value.dest')"
+            if [ -n "$first_member" ] && [ "$first_member" != "null" ]; then
+                # Shared extract dir: the first listed member is the sentinel
+                echo "$ASSETS_DIR/$extract_to/$first_member"
+            else
+                # For archives, check if the extract directory exists
+                echo "$ASSETS_DIR/$extract_to"
+            fi
             ;;
         apk)
             local extract_to
@@ -132,6 +139,13 @@ download_one() {
     url="$(resource_field "$id" '.source.url')"
     local desc
     desc="$(resource_field "$id" '.description')"
+
+    local unavailable
+    unavailable="$(resource_field "$id" '.source.unavailable // empty')"
+    if [ -n "$unavailable" ] && [ "$unavailable" != "null" ]; then
+        err "$id: unavailable: $unavailable"
+        return 1
+    fi
 
     info "downloading ${BOLD}$id${RESET}: $desc"
 
@@ -186,6 +200,31 @@ download_one() {
             fi
 
             mkdir -p "$extract_to"
+
+            # With a files map, pull out only the listed members and check
+            # each one's sha256 (the tarball also holds every apk, #40).
+            local files_map
+            files_map="$(resource_field "$id" '.source.files // empty')"
+            if [ -n "$files_map" ] && [ "$files_map" != "null" ]; then
+                local tmp_members rc=0
+                tmp_members="$(mktemp -d)"
+                tar -xzf "$tmp_archive" -C "$tmp_members" || rc=1
+                while IFS=$'\t' read -r member dest expected_sha; do
+                    if [ ! -f "$tmp_members/$member" ]; then
+                        err "$id: member '$member' not in archive"; rc=1; continue
+                    fi
+                    mkdir -p "$(dirname "$extract_to/$dest")"
+                    cp "$tmp_members/$member" "$extract_to/$dest"
+                    if ! verify_sha256 "$extract_to/$dest" "$expected_sha"; then
+                        err "$id: sha256 mismatch for $dest"
+                        rm -f "$extract_to/$dest"; rc=1
+                    fi
+                done < <(echo "$files_map" | jq -r 'to_entries[] | "\(.key)\t\(.value.dest)\t\(.value.sha256)"')
+                rm -rf "$tmp_members" "$tmp_archive"
+                [ "$rc" = 0 ] || return 1
+                ok "$id extracted to $extract_to"
+                return 0
+            fi
 
             # Detect archive type and extract
             case "$url" in
@@ -311,6 +350,21 @@ verify_one() {
             local sha256
             sha256="$(resource_field "$id" '.source.sha256 // empty')"
             local extract_to="$ASSETS_DIR/$(resource_field "$id" '.source.extract_to')"
+            local files_map
+            files_map="$(resource_field "$id" '.source.files // empty')"
+            if [ -n "$files_map" ] && [ "$files_map" != "null" ]; then
+                local rc=0
+                while IFS=$'\t' read -r dest expected_sha; do
+                    if [ ! -f "$extract_to/$dest" ]; then
+                        warn "$id/$dest: ${BOLD}MISSING${RESET}"; rc=1
+                    elif ! verify_sha256 "$extract_to/$dest" "$expected_sha"; then
+                        warn "$id/$dest: ${BOLD}CHECKSUM CHANGED${RESET}"; rc=1
+                    fi
+                done < <(echo "$files_map" | jq -r 'to_entries[] | "\(.value.dest)\t\(.value.sha256)"')
+                [ "$rc" = 0 ] || return 1
+                ok "$id: all files verified"
+                return 0
+            fi
             if [ ! -d "$extract_to" ]; then
                 warn "$id: ${BOLD}MISSING${RESET} ($extract_to)"
                 return 1
