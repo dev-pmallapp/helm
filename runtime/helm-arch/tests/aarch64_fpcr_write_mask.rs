@@ -26,7 +26,7 @@ const FADD_D0_D1_D2: u32 = 0x1e62_2820;
 
 /// AHP(26) | DN(25) | FZ(24) | RMode(23:22): the bits helm implements
 /// (ID_AA64PFR0_EL1.FP = 0, so FZ16 is not one of them).
-const IMPLEMENTED: u64 = 0b1111 << 22;
+const IMPLEMENTED: u64 = 0b1_1111 << 22;
 
 fn write_then_read(val: u64) -> u64 {
     let mut a = Aarch64ArchState::new();

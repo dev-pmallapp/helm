@@ -801,7 +801,13 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
         // NZCV
         0b11_011_0100_0010_000 => a.nzcv = val as u32,
         // FPCR
-        0b11_011_0100_0100_000 => a.fpcr = val as u32,
+        0b11_011_0100_0100_000 => {
+            // Keep only AHP, DN, FZ and RMode (bits 26:22). helm has no FP
+            // exception trapping (IOE..IXE, IDE are RAZ/WI) and does not
+            // advertise FEAT_FP16 (ID_AA64PFR0_EL1.FP = 0), so FZ16 and the
+            // rest read as zero. Issue #185.
+            a.fpcr = val as u32 & 0x07c0_0000;
+        }
         // FPSR
         0b11_011_0100_0100_001 => a.fpsr = val as u32,
         // SCTLR_EL1 — MMU enable/disable; flush TLB to avoid stale entries.
