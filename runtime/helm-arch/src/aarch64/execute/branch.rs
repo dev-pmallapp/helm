@@ -11,6 +11,9 @@ use helm_probe::{probe, BranchEvent, BranchKind, CpuProbes};
 
 const HCR_HCD: u64 = 1 << 29;
 const HCR_TWI: u64 = 1 << 13;
+const HCR_TWE: u64 = 1 << 14;
+const HCR_E2H: u64 = 1 << 34;
+const SCTLR_NTWE: u64 = 1 << 18; // SCTLR_ELx.nTWE: WFE at EL0 is not trapped when set
 const HCR_TSC: u64 = 1 << 19;
 const HCR_TGE: u64 = 1 << 27;
 const SCR_SMD: u64 = 1 << 7; // SCR_EL3.SMD (bit[7]): disable SMC at EL1/EL2
@@ -152,13 +155,31 @@ pub fn exec_branch(
         }
         Nop | Sev | Sevl | Bti | Esb | Sb => { /* no-op system hints */ }
         Wfe => {
-            // SCR_EL3.TWE (bit[13]): trap WFE to EL3 when EL < 3.
-            if (a.scr_el3 & SCR_TWE) != 0 && a.current_el < 3 && a.vbar_el3 != 0 {
-                // EC = 0x01 (WFx trap), ISS bit[0] = 1 → WFE
-                exception::exception_entry(a, 3, EC_WFX_TRAP | (1 << 25) | 1, 0);
+            // Trap priority (ARM DDI 0487, WFE): SCTLR_ELx.nTWE at EL0, then
+            // HCR_EL2.TWE, then SCR_EL3.TWE. TI (ISS[1:0]) = 0b01 for WFE.
+            let iss = (1 << 24) | (0b1110 << 20) | 0b01;
+            let e2h_tge = a.hcr_el2 & (HCR_E2H | HCR_TGE) == (HCR_E2H | HCR_TGE);
+            if a.current_el == 0 {
+                let (sctlr, el, vbar) = if e2h_tge {
+                    (a.sctlr_el2, 2, a.vbar_el2)
+                } else {
+                    (a.sctlr_el1, 1, a.vbar_el1)
+                };
+                if sctlr & SCTLR_NTWE == 0 && vbar != 0 {
+                    exception::exception_entry(a, el, EC_WFX_TRAP | (1 << 25) | iss, 0);
+                    return Ok(true);
+                }
+            }
+            if (a.hcr_el2 & HCR_TWE) != 0 && a.current_el < 2 && a.vbar_el2 != 0 {
+                exception::exception_entry(a, 2, EC_WFX_TRAP | (1 << 25) | iss, 0);
                 return Ok(true);
             }
-            // No trap: WFE is a no-op hint in single-threaded simulation.
+            if (a.scr_el3 & SCR_TWE) != 0 && a.current_el < 3 && a.vbar_el3 != 0 {
+                exception::exception_entry(a, 3, EC_WFX_TRAP | (1 << 25) | iss, 0);
+                return Ok(true);
+            }
+            // No trap: complete at once. The architecture allows a spurious
+            // wakeup, and sleeping here would strand cores waiting on SEV.
         }
         Wfi => {
             // SCR_EL3.TWI (bit[12]): trap WFI to EL3 when EL < 3.

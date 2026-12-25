@@ -537,8 +537,9 @@ pub fn emit_system(
         Opcode::Mrs => emit_mrs(ops, insn),
         Opcode::Msr => emit_msr(ops, insn),
         Opcode::MsrImm => emit_msr_imm(ops, insn),
-        Opcode::Wfe
-        | Opcode::Dmb
+        // WFE is not here: it can trap (nTWE, HCR_EL2.TWE, SCR_EL3.TWE), so it
+        // is left to the interpreter (#317).
+        Opcode::Dmb
         | Opcode::Dsb
         | Opcode::Isb
         | Opcode::Sev

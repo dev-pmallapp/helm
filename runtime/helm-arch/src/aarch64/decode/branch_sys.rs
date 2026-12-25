@@ -215,6 +215,26 @@ fn decode_system(raw: u32, i: &mut Instruction) {
         i.opcode = Opcode::Wfi;
         return;
     }
+    // WFE / SEV / SEVL / YIELD
+    match raw {
+        0xD503_205F => {
+            i.opcode = Opcode::Wfe;
+            return;
+        }
+        0xD503_209F => {
+            i.opcode = Opcode::Sev;
+            return;
+        }
+        0xD503_20BF => {
+            i.opcode = Opcode::Sevl;
+            return;
+        }
+        0xD503_203F => {
+            i.opcode = Opcode::Yield;
+            return;
+        }
+        _ => {}
+    }
     // ESB / SB (v8.4/v8.5 system hints)
     if raw == 0xD503_221F {
         i.opcode = Opcode::Esb;
