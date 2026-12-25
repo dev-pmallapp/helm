@@ -86,12 +86,13 @@ fn source_mode(a: &Aarch64ArchState) -> u32 {
 }
 
 fn save_pstate(a: &Aarch64ArchState) -> u32 {
-    a.nzcv | ((a.daif & 0xF) << 6) | source_mode(a)
+    a.nzcv | (u32::from(a.dit) << 24) | ((a.daif & 0xF) << 6) | source_mode(a)
 }
 
 fn restore_pstate(a: &mut Aarch64ArchState, spsr: u32) {
     a.nzcv = spsr & 0xF000_0000;
     a.daif = (spsr >> 6) & 0xF;
+    a.dit = (spsr >> 24) & 1 != 0;
     a.current_el = ((spsr >> 2) & 0x3) as u8;
     a.spsel = (spsr & 1) != 0;
 }

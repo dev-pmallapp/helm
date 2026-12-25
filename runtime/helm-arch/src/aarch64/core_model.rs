@@ -23,6 +23,8 @@ pub const ID_AA64ISAR0_ADVERTISED: u64 = 0x0000_0000_0001_0000;
 
 const ID_AA64PFR0_GIC_SHIFT: u64 = 24;
 const ID_AA64PFR0_GIC_MASK: u64 = 0xF << ID_AA64PFR0_GIC_SHIFT;
+const ID_AA64PFR0_DIT_SHIFT: u64 = 48;
+const ID_AA64PFR0_DIT_MASK: u64 = 0xF << ID_AA64PFR0_DIT_SHIFT;
 const ID_AA64PFR0_EL2_EL3_MASK: u64 = 0xFF00;
 
 // Pointer-authentication ID fields: ID_AA64ISAR1_EL1 APA/API/GPA/GPI and
@@ -301,6 +303,11 @@ impl ArmCoreModel {
         let (isar1, isar2) = pauth_id_fields(version, alg);
         a.id_aa64isar1_el1 = (a.id_aa64isar1_el1 & !ID_AA64ISAR1_PAUTH_MASK) | isar1;
         a.id_aa64isar2_el1 = (a.id_aa64isar2_el1 & !ID_AA64ISAR2_PAUTH_MASK) | isar2;
+        // FEAT_DIT is mandatory from Armv8.4 (#315): PFR0.DIT, bits [51:48].
+        a.id_aa64pfr0_el1 &= !ID_AA64PFR0_DIT_MASK;
+        if version.v8_level() >= 4 {
+            a.id_aa64pfr0_el1 |= 1 << ID_AA64PFR0_DIT_SHIFT;
+        }
         Ok(())
     }
 
@@ -468,6 +475,25 @@ mod tests {
         ArmCoreModel::CortexA55.apply(&mut a);
 
         assert_eq!(nibble(a.id_aa64pfr0_el1, 8), 1);
+    }
+
+    // Issue #315: FEAT_DIT is mandatory from Armv8.4, but no model advertised
+    // it, so guests never saw ID_AA64PFR0_EL1.DIT (bits [51:48]).
+    #[test]
+    fn dit_is_advertised_only_by_models_at_v8_4_or_later() {
+        for (name, _) in ArmCoreModel::list_models() {
+            let m = ArmCoreModel::from_name(name).unwrap();
+            let mut a = Aarch64ArchState::new();
+            m.apply(&mut a);
+            let want = u64::from(m.arch_version().v8_level() >= 4);
+            assert_eq!(
+                nibble(a.id_aa64pfr0_el1, 48),
+                want,
+                "{}: PFR0.DIT at {}",
+                m.name(),
+                m.arch_version()
+            );
+        }
     }
 
     use crate::aarch64::pauth::PacAlgorithm;

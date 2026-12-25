@@ -282,6 +282,7 @@ pub fn exec_branch(
             //   op1=3, op2=6 -> DAIFSet (set DAIF bits where imm=1)
             //   op1=3, op2=7 -> DAIFClr (clear DAIF bits where imm=1)
             //   op1=0, op2=5 -> SPSel
+            //   op1=3, op2=2 -> DIT
             let op1 = (insn.imm >> 16) & 7;
             let op2 = (insn.imm >> 5) & 7;
             let crm = (insn.imm >> 8) & 0xF; // imm4 value
@@ -297,6 +298,10 @@ pub fn exec_branch(
                 (0, 5) => {
                     // SPSel
                     a.spsel = (crm & 1) != 0;
+                }
+                (3, 2) => {
+                    // DIT: PSTATE.DIT = CRm<0> (FEAT_DIT, #315)
+                    a.dit = (crm & 1) != 0;
                 }
                 _ => { /* unknown PSTATE field -- ignore */ }
             }
