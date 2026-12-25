@@ -1969,3 +1969,122 @@ ccmp_test!(
     true,
     false
 );
+
+// ── FlagM / FlagM2: RMIF, SETF8/16, AXFLAG, XAFLAG, CFINV (#313) ───────────────
+
+use helm_arch::aarch64::insn::Opcode;
+
+fn rmif(imm6: u32, rn: u32, mask: u32) -> u32 {
+    0xBA00_0400 | (imm6 << 15) | (rn << 5) | mask
+}
+fn setf8(rn: u32) -> u32 {
+    0x3A00_080D | (rn << 5)
+}
+fn setf16(rn: u32) -> u32 {
+    0x3A00_480D | (rn << 5)
+}
+const AXFLAG: u32 = 0xD500_405F;
+const XAFLAG: u32 = 0xD500_403F;
+const CFINV: u32 = 0xD500_401F;
+
+fn opcode(raw: u32) -> Opcode {
+    helm_arch::aarch64::decode::decode(raw, BASE)
+        .expect("decode")
+        .opcode
+}
+
+fn nzcv_bits(a: &Aarch64ArchState) -> u32 {
+    a.nzcv >> 28
+}
+
+/// Run `raw` from the NZCV nibble `inp` ({N,Z,C,V} = bits 3..0), return the
+/// NZCV nibble afterwards.
+fn run_flags(raw: u32, inp: u32, x1: u64) -> u32 {
+    let (mut a, mut m) = setup();
+    a.nzcv = inp << 28;
+    a.write_x(1, x1);
+    step(&mut a, &mut m, raw);
+    nzcv_bits(&a)
+}
+
+// RMIF used `(rotated >> 60) << 28`, i.e. bits [63:60] of the rotated value,
+// where the Arm ARM inserts tmp<3:0>. RMIF X1,#0,#0xF with X1=0b1010 therefore
+// gave NZCV=0 instead of N=1,Z=0,C=1,V=0 (#313).
+#[test]
+fn rmif_inserts_the_low_nibble_of_the_rotated_register() {
+    assert_eq!(opcode(rmif(0, 1, 0xF)), Opcode::Rmif);
+    // Issue example: N=1 Z=0 C=1 V=0.
+    assert_eq!(run_flags(rmif(0, 1, 0xF), 0, 0b1010), 0b1010);
+    // Nonzero shift: ROR(0xA0, 4) = 0xA -> same flags.
+    assert_eq!(run_flags(rmif(4, 1, 0xF), 0, 0xA0), 0b1010);
+    // Rotation wraps low bits to the top; the top nibble must not be used.
+    assert_eq!(run_flags(rmif(0, 1, 0xF), 0, 0xF000_0000_0000_0000), 0);
+    assert_eq!(
+        run_flags(rmif(60, 1, 0xF), 0, 0xF000_0000_0000_0000),
+        0b1111
+    );
+    // Partial masks leave unmasked flags unchanged (mask<3>=N, <2>=Z, <1>=C, <0>=V).
+    assert_eq!(run_flags(rmif(0, 1, 0b1000), 0b0111, 0b1000), 0b1111);
+    assert_eq!(run_flags(rmif(0, 1, 0b1000), 0b1111, 0b0000), 0b0111);
+    assert_eq!(run_flags(rmif(0, 1, 0b0100), 0b1011, 0b0100), 0b1111);
+    assert_eq!(run_flags(rmif(0, 1, 0b0010), 0b1101, 0b0010), 0b1111);
+    assert_eq!(run_flags(rmif(0, 1, 0b0001), 0b1110, 0b0001), 0b1111);
+    assert_eq!(run_flags(rmif(0, 1, 0b0001), 0b1111, 0b1110), 0b1110);
+    // Mask 0 leaves NZCV unchanged.
+    for inp in 0..16 {
+        assert_eq!(run_flags(rmif(0, 1, 0), inp, 0xF), inp);
+    }
+}
+
+// SETF8/SETF16 kept the old V ("UNPREDICTABLE" was a misreading); the Arm ARM
+// sets V = Wn<8>^Wn<7> (Wn<16>^Wn<15>), leaving only C unchanged (#313).
+#[test]
+fn setf8_and_setf16_set_v_from_the_sign_bit_xor_the_bit_above() {
+    assert_eq!(opcode(setf8(1)), Opcode::Setf8);
+    assert_eq!(opcode(setf16(1)), Opcode::Setf16);
+    for c in 0..2u32 {
+        for old_v in 0..2u32 {
+            let inp = (c << 1) | old_v;
+            // SETF8: 0x80 -> N=1 Z=0 V=0^1=1 ; 0x180 -> V=1^1=0 ; 0x100 -> N=0 Z=1 V=1.
+            assert_eq!(run_flags(setf8(1), inp, 0x80), 0b1001 | (c << 1));
+            assert_eq!(run_flags(setf8(1), inp, 0x180), 0b1000 | (c << 1));
+            assert_eq!(run_flags(setf8(1), inp, 0x100), 0b0101 | (c << 1));
+            // V=0 cases: zero, and a positive byte.
+            assert_eq!(run_flags(setf8(1), inp, 0x00), 0b0100 | (c << 1));
+            assert_eq!(run_flags(setf8(1), inp, 0x7F), c << 1);
+            // Bits above bit 8 do not matter beyond bit 8 itself.
+            assert_eq!(run_flags(setf8(1), inp, 0xFFFF_FE00), 0b0100 | (c << 1));
+            // SETF16.
+            assert_eq!(run_flags(setf16(1), inp, 0x8000), 0b1001 | (c << 1));
+            assert_eq!(run_flags(setf16(1), inp, 0x1_8000), 0b1000 | (c << 1));
+            assert_eq!(run_flags(setf16(1), inp, 0x1_0000), 0b0101 | (c << 1));
+            assert_eq!(run_flags(setf16(1), inp, 0x0000), 0b0100 | (c << 1));
+            assert_eq!(run_flags(setf16(1), inp, 0x7FFF), c << 1);
+        }
+    }
+}
+
+// AXFLAG/XAFLAG were empty match arms, leaving NZCV untouched (#313).
+#[test]
+fn axflag_and_xaflag_convert_nzcv() {
+    assert_eq!(opcode(AXFLAG), Opcode::Axflag);
+    assert_eq!(opcode(XAFLAG), Opcode::Xaflag);
+    for inp in 0..16u32 {
+        let (_n, z, c, v) = ((inp >> 3) & 1, (inp >> 2) & 1, (inp >> 1) & 1, inp & 1);
+        // AXFLAG: Z' = Z|V ; C' = C&!V ; N'=V'=0.
+        let ax = ((z | v) << 2) | ((c & (v ^ 1)) << 1);
+        assert_eq!(run_flags(AXFLAG, inp, 0), ax, "AXFLAG from {inp:04b}");
+        // XAFLAG: N' = !C&!Z ; Z' = Z&C ; C' = C|Z ; V' = !C&Z.
+        let xa = (((c ^ 1) & (z ^ 1)) << 3) | ((z & c) << 2) | ((c | z) << 1) | ((c ^ 1) & z);
+        assert_eq!(run_flags(XAFLAG, inp, 0), xa, "XAFLAG from {inp:04b}");
+    }
+}
+
+// Neighbour: CFINV was already right and must stay so.
+#[test]
+fn cfinv_still_inverts_only_the_carry_flag() {
+    assert_eq!(opcode(CFINV), Opcode::Cfinv);
+    for inp in 0..16u32 {
+        assert_eq!(run_flags(CFINV, inp, 0), inp ^ 0b0010);
+    }
+}
