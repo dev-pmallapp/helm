@@ -692,3 +692,64 @@ fn simd_scalar_with_opc_1x_is_only_allocated_for_the_128_bit_size() {
     assert_eq!(opcode_of(0x7D40_0020), Opcode::LdrSimd); // H
     assert_eq!(opcode_of(0xFD40_0020), Opcode::LdrSimd); // D
 }
+
+// ── LSE atomics: LDAPR vs SWP (#288) ───────────────────────────────────────────
+//
+// #288: `decode_ldst_atomic` matched LDAPR on `o3 == 0`, but the Arm ARM puts
+// LDAPR/LDAPRH/LDAPRB at o3 == 1, opc == 100. The `o3 == 1` arm then claimed
+// everything as SWP, so a real LDAPR decoded (and executed) as a memory write,
+// while LDSMAX with Rs == XZR decoded as LDAPR.
+
+#[test]
+fn ldapr_x_does_not_decode_as_swp() {
+    // LDAPR X1, [X2]
+    let i = dec(0xF8BF_C041);
+    assert_eq!(i.opcode, Opcode::Ldapr);
+    assert_eq!((i.rd, i.rn), (1, 2));
+}
+
+#[test]
+fn ldapr_w_does_not_decode_as_swp() {
+    // LDAPR W1, [X2]
+    let i = dec(0xB8BF_C041);
+    assert_eq!(i.opcode, Opcode::Ldapr);
+    assert_eq!((i.rd, i.rn), (1, 2));
+}
+
+#[test]
+fn ldaprb_does_not_decode_as_swp() {
+    // LDAPRB W1, [X2]
+    let i = dec(0x38BF_C041);
+    assert_eq!(i.opcode, Opcode::Ldaprb);
+    assert_eq!((i.rd, i.rn), (1, 2));
+}
+
+#[test]
+fn ldaprh_does_not_decode_as_swp() {
+    // LDAPRH W1, [X2]
+    let i = dec(0x78BF_C041);
+    assert_eq!(i.opcode, Opcode::Ldaprh);
+    assert_eq!((i.rd, i.rn), (1, 2));
+}
+
+#[test]
+fn ldsmax_xzr_is_not_mistaken_for_ldapr() {
+    // LDSMAX XZR, X1, [X2]  (o3=0, opc=100, Rs=31, A=0, R=0)
+    assert_eq!(dec(0xF83F_4041).opcode, Opcode::LdSmax);
+    // LDSMAXA XZR, X1, [X2]
+    assert_eq!(dec(0xF8BF_4041).opcode, Opcode::LdSmax);
+}
+
+#[test]
+fn swp_and_ldadd_still_decode_after_ldapr_fix() {
+    // SWP X3, X1, [X2]
+    assert_eq!(dec(0xF823_8041).opcode, Opcode::Swp);
+    // LDADD X0, X1, [X2]
+    assert_eq!(dec(0xF820_0041).opcode, Opcode::Ldadd);
+}
+
+#[test]
+fn unallocated_o3_set_atomic_is_undefined() {
+    // o3=1, opc=001 is unallocated; it must not fall into SWP.
+    assert_eq!(dec(0xF821_9041).opcode, Opcode::Undefined);
+}
