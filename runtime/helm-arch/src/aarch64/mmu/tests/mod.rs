@@ -112,6 +112,7 @@ fn map_stage1_tables_at_stage2(mem: &mut TestMem, vttbr: u64, l3_table: u64, off
     }
 }
 
+mod el0_el2_regime;
 mod regime;
 mod stage1;
 mod stage2;
