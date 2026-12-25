@@ -247,10 +247,33 @@ impl HelmSim {
             m.apply_with(a, version, alg)
                 .expect("version and algorithm were checked");
         };
+        // Blocks built under the old ID registers may hold a PAC hint compiled
+        // as a NOP (`pac_hints_are_nops`, #295); the new model can make it
+        // sign, so drop all compiled code, as `IC IALLU` does (#296).
+        fn flush_compiled_code<T: helm_timing::TimingModel>(e: &mut crate::HelmEngine<T>) {
+            #[cfg(feature = "jit")]
+            {
+                if let Some(cache) = e.jit_cache.as_mut() {
+                    cache.flush();
+                }
+                e.invalidate_jit_traces(helm_jit::trace::exit::TraceInvalidationEvent::CodePatch);
+            }
+            #[cfg(not(feature = "jit"))]
+            let _ = e;
+        }
         match self {
-            Self::VirtualTiming(e) => apply_all(e, apply),
-            Self::IntervalTiming(e) => apply_all(e, apply),
-            Self::AccurateTiming(e) => apply_all(e, apply),
+            Self::VirtualTiming(e) => {
+                apply_all(e, apply);
+                flush_compiled_code(e);
+            }
+            Self::IntervalTiming(e) => {
+                apply_all(e, apply);
+                flush_compiled_code(e);
+            }
+            Self::AccurateTiming(e) => {
+                apply_all(e, apply);
+                flush_compiled_code(e);
+            }
         }
         Ok(())
     }
