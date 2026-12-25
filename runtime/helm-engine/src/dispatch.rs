@@ -193,6 +193,9 @@ const fn build_table() -> [ExecFn; 384] {
     table[StlurB as usize] = exec_ldst;
     table[StlurH as usize] = exec_ldst;
     table[Stlur as usize] = exec_ldst;
+    table[LdapursB as usize] = exec_ldst;
+    table[LdapursH as usize] = exec_ldst;
+    table[LdapursW as usize] = exec_ldst;
 
     // ── Branches ─────────────────────────────────────────────────────────────
     table[B as usize] = exec_branch;

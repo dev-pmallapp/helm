@@ -390,12 +390,15 @@ pub enum Opcode {
     Ldaprb, // LDAPRB (8-bit)
 
     // ── v8.4 — RCPC2: load/store unscaled with release/acquire semantics ─────
-    LdapurB, // LDAPUR byte
-    LdapurH, // LDAPUR halfword
-    Ldapur,  // LDAPUR word/doubleword
-    StlurB,  // STLUR  byte
-    StlurH,  // STLUR  halfword
-    Stlur,   // STLUR  word/doubleword
+    LdapurB,  // LDAPUR byte
+    LdapurH,  // LDAPUR halfword
+    Ldapur,   // LDAPUR word/doubleword
+    StlurB,   // STLUR  byte
+    StlurH,   // STLUR  halfword
+    Stlur,    // STLUR  word/doubleword
+    LdapursB, // LDAPURSB (sf: 64-bit dest)
+    LdapursH, // LDAPURSH (sf: 64-bit dest)
+    LdapursW, // LDAPURSW (64-bit dest)
 
     // ── v8.3 — JSCVT ─────────────────────────────────────────────────────────
     Fjcvtzs, // FJCVTZS: float-to-int per JS ToInt32 spec

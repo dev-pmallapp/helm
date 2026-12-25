@@ -195,6 +195,9 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
         | O::LdapurB
         | O::LdapurH
         | O::Ldapur
+        | O::LdapursB
+        | O::LdapursH
+        | O::LdapursW
         | O::Prfm
         | O::Ldp
         | O::Ldxp
@@ -530,6 +533,9 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::LdapurB
         | O::LdapurH
         | O::Ldapur
+        | O::LdapursB
+        | O::LdapursH
+        | O::LdapursW
         | O::Mrs
         | O::FcvtzsFixed
         | O::FcvtzuFixed

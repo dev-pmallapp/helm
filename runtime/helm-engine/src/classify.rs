@@ -106,7 +106,9 @@ pub(crate) fn classify_aarch64_opcode(
         ScalarAddp => (InsnClass::SimdAlu, "ScalarAddp", false),
         // v8.3/v8.4 new opcodes
         Ldapr | Ldaprh | Ldaprb => (InsnClass::Load, "LdaprRcpc", false),
-        LdapurB | LdapurH | Ldapur => (InsnClass::Load, "LdapurRcpc2", false),
+        LdapurB | LdapurH | Ldapur | LdapursB | LdapursH | LdapursW => {
+            (InsnClass::Load, "LdapurRcpc2", false)
+        }
         StlurB | StlurH | Stlur => (InsnClass::Store, "StlurRcpc2", false),
         Fjcvtzs => (InsnClass::FpAlu, "Fjcvtzs", false),
         Fcadd | Fcmla => (InsnClass::SimdAlu, "FcmaComplex", false),
