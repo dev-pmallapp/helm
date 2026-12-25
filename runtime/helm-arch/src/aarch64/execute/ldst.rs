@@ -624,8 +624,44 @@ pub fn exec_ldst(
             }
             a.write_x(insn.rd, old & mask);
         }
+        // CASP: compare-and-swap a register pair (#367). Rs (insn.rm) is the
+        // expected/old pair, Rt (insn.rd) the new pair. Like LDXP/CAS here, no
+        // alignment check is made; the memory model reports any fault.
         Casp => {
-            return Err(illegal_instruction(insn));
+            let addr = a.read_xsp(insn.rn);
+            let s = insn.rm;
+            let t = insn.rd;
+            if insn.sf {
+                let old0 = mem
+                    .read(addr, 8, AccessType::Atomic)
+                    .map_err(|e| mem_fault_load(e, addr))?;
+                let addr1 = addr.wrapping_add(8);
+                let old1 = mem
+                    .read(addr1, 8, AccessType::Atomic)
+                    .map_err(|e| mem_fault_load(e, addr1))?;
+                if old0 == a.read_x(s) && old1 == a.read_x(s + 1) {
+                    let (n0, n1) = (a.read_x(t), a.read_x(t + 1));
+                    write_mem(a, mem, addr, 8, n0, AccessType::Atomic)
+                        .map_err(|e| mem_fault_store(e, addr))?;
+                    write_mem(a, mem, addr1, 8, n1, AccessType::Atomic)
+                        .map_err(|e| mem_fault_store(e, addr1))?;
+                }
+                a.write_x(s, old0);
+                a.write_x(s + 1, old1);
+            } else {
+                // One 64-bit access: low word is the even register's half.
+                let old = mem
+                    .read(addr, 8, AccessType::Atomic)
+                    .map_err(|e| mem_fault_load(e, addr))?;
+                let (lo, hi) = (old & 0xFFFF_FFFF, old >> 32);
+                if lo == a.read_x(s) & 0xFFFF_FFFF && hi == a.read_x(s + 1) & 0xFFFF_FFFF {
+                    let new = (a.read_x(t + 1) << 32) | (a.read_x(t) & 0xFFFF_FFFF);
+                    write_mem(a, mem, addr, 8, new, AccessType::Atomic)
+                        .map_err(|e| mem_fault_store(e, addr))?;
+                }
+                a.write_x(s, lo);
+                a.write_x(s + 1, hi);
+            }
         }
 
         // ── PRFM (prefetch → NOP) ────────────────────────────────────────
