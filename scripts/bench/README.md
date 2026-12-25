@@ -110,7 +110,7 @@ Runs one lmbench subset on QEMU (TCG, pinned with `-accel tcg`, never KVM) and o
 both simulators' console and `run.sh` logs to
 `BENCH_DIR/results/<timestamp>/`. Missing images or lmbench binaries are
 built first. No root is needed. Success is judged from the guest's `BENCH:`
-markers and the parsed `run.log`, not helm's exit status (#199).
+markers and the parsed `run.log`, which also show that each benchmark ran.
 
 Default subset: `lat_syscall null|read|write|stat`, `lat_proc fork`,
 `lat_ctx -s 0 2`, `bw_mem 64k rd|wr`, `lat_mem_rd 1 64`. Every program is run
