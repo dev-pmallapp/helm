@@ -93,3 +93,73 @@ fn instructions_behind_cleared_features_raise_illegal_instruction() {
         );
     }
 }
+
+/// (APA, API, GPA, GPI, APA3, GPA3): any non-zero field advertises PAuth.
+fn advertises_pauth(a: &Aarch64ArchState) -> bool {
+    [4, 8, 24, 28]
+        .iter()
+        .any(|&lo| field(a.id_aa64isar1_el1, lo) != 0)
+        || [8, 12].iter().any(|&lo| field(a.id_aa64isar2_el1, lo) != 0)
+}
+
+/// Every model, and the reset state, advertised an IMPLEMENTATION DEFINED
+/// pointer authentication whatever its architecture version, although
+/// FEAT_PAuth arrives with Armv8.3. Issue #296.
+#[test]
+fn a_model_advertises_pauth_only_if_its_architecture_version_has_it() {
+    assert!(
+        !advertises_pauth(&Aarch64ArchState::new()),
+        "the reset state is an A55-like v8.2 core"
+    );
+    for (name, _) in ArmCoreModel::list_models() {
+        let m = ArmCoreModel::from_name(name).expect(name);
+        let mut a = Aarch64ArchState::new();
+        m.apply(&mut a);
+        assert_eq!(
+            advertises_pauth(&a),
+            m.arch_version().v8_level() >= 3,
+            "{name} ({})",
+            m.arch_version()
+        );
+    }
+}
+
+/// On the default `virt.py` model (Cortex-A55, Armv8.2) PACIA is UNDEFINED
+/// and PACIASP is a NOP; raising the version to v8.3 makes PACIA sign.
+#[test]
+fn on_an_armv8_2_core_pacia_is_undefined_and_paciasp_a_nop() {
+    use helm_arch::aarch64::pauth::PacAlgorithm;
+    use helm_arch::aarch64::ArmArchVersion;
+    const PACIA_X0_X1: u32 = 0xDAC1_0020;
+    const PACIASP: u32 = 0xD503_233F;
+    let run = |a: &mut Aarch64ArchState, raw: u32| {
+        let insn = decode(raw, a.pc).expect("decode");
+        helm_arch::aarch64::execute::execute(&insn, a, &mut NoMem, None).expect("execute")
+    };
+    let core = |v: ArmArchVersion| {
+        let mut a = Aarch64ArchState::new();
+        ArmCoreModel::CortexA55
+            .apply_with(&mut a, v, PacAlgorithm::Qarma5)
+            .expect("version");
+        a.current_el = 1;
+        a.spsel = true;
+        a.pc = 0x1000;
+        a.vbar_el1 = 0x8000;
+        a.sctlr_el1 |= 1 << 31; // EnIA
+        a.tcr_el1 = 0x19 | (0x19 << 16);
+        a.apia_key = [0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210];
+        a.x[0] = 0x1234_5670;
+        a.x[30] = 0x1234_5670;
+        a
+    };
+    let mut a = core(ArmArchVersion::V8_2);
+    assert!(!run(&mut a, PACIASP));
+    assert_eq!(a.x[30], 0x1234_5670, "PACIASP is a NOP");
+    assert!(run(&mut a, PACIA_X0_X1), "PACIA takes an exception");
+    assert_eq!((a.pc, a.esr_el1 >> 26), (0x8200, 0x00), "UNDEFINED");
+    assert_eq!(a.x[0], 0x1234_5670);
+
+    let mut a = core(ArmArchVersion::V8_3);
+    run(&mut a, PACIA_X0_X1);
+    assert_ne!(a.x[0], 0x1234_5670, "PACIA signs at v8.3");
+}

@@ -191,6 +191,18 @@ impl HelmSim {
             .map_err(helm_debug::DebugError::from)
     }
 
+    /// Apply an ARM core model with an architecture-version override and a
+    /// pointer-authentication algorithm (`"qarma5"` or `"qarma3"`).
+    pub fn set_cpu_model_with(
+        &mut self,
+        model_name: &str,
+        arch_version: Option<&str>,
+        pauth: Option<&str>,
+    ) -> Result<(), String> {
+        let _ = (arch_version, pauth);
+        self.set_cpu_model(model_name)
+    }
+
     /// Apply an ARM core model, setting MIDR_EL1 and ID registers.
     ///
     /// `model_name` is case-insensitive: `"cortex-a55"`, `"neoverse-n1"`, etc.

@@ -19,7 +19,7 @@ pub mod step;
 pub mod vgic;
 
 pub use arch_state::{Aarch64ArchState, IcacheFlush};
-pub use core_model::ArmCoreModel;
+pub use core_model::{ArmArchVersion, ArmCoreModel};
 pub use decode::decode;
 pub use execute::execute;
 pub use insn::Instruction;

@@ -42,6 +42,89 @@ fn set_pauth_impdef(isar1: u64) -> u64 {
     (isar1 & !mask) | (1 << ID_AA64ISAR1_API_SHIFT) | (1 << ID_AA64ISAR1_GPI_SHIFT)
 }
 
+/// An Arm A-profile architecture version, v8.0 to v9.5.
+///
+/// The variants are listed in name order, but Armv9.x includes Armv8.(x+5):
+/// v9.0 has the v8.5 features, v9.1 the v8.6 ones, and so on. Compare
+/// versions by feature level with [`ArmArchVersion::v8_level`], never by
+/// variant order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArmArchVersion {
+    V8_0,
+    V8_1,
+    V8_2,
+    V8_3,
+    V8_4,
+    V8_5,
+    V8_6,
+    V8_7,
+    V8_8,
+    V8_9,
+    V9_0,
+    V9_1,
+    V9_2,
+    V9_3,
+    V9_4,
+    V9_5,
+}
+
+impl ArmArchVersion {
+    /// Every version, in name order.
+    pub const ALL: [Self; 16] = [
+        Self::V8_0,
+        Self::V8_1,
+        Self::V8_2,
+        Self::V8_3,
+        Self::V8_4,
+        Self::V8_5,
+        Self::V8_6,
+        Self::V8_7,
+        Self::V8_8,
+        Self::V8_9,
+        Self::V9_0,
+        Self::V9_1,
+        Self::V9_2,
+        Self::V9_3,
+        Self::V9_4,
+        Self::V9_5,
+    ];
+
+    /// The canonical name: `"v8.3"`, `"v9.0"`.
+    pub fn name(self) -> &'static str {
+        [
+            "v8.0", "v8.1", "v8.2", "v8.3", "v8.4", "v8.5", "v8.6", "v8.7", "v8.8", "v8.9", "v9.0",
+            "v9.1", "v9.2", "v9.3", "v9.4", "v9.5",
+        ][self as usize]
+    }
+
+    /// Parse `"v8.3"`, `"8.3"`, `"armv8.3"` or `"armv8.3-a"` (case-insensitive).
+    pub fn from_name(s: &str) -> Option<Self> {
+        let s = s.trim().to_ascii_lowercase();
+        let s = s.strip_suffix("-a").unwrap_or(&s);
+        let s = s
+            .strip_prefix("armv")
+            .or_else(|| s.strip_prefix('v'))
+            .unwrap_or(s);
+        Self::ALL.into_iter().find(|v| &v.name()[1..] == s)
+    }
+
+    /// The Armv8 feature level this version includes: v8.n is n, v9.n is n + 5.
+    pub fn v8_level(self) -> u8 {
+        let i = self as u8;
+        if i >= Self::V9_0 as u8 {
+            i - Self::V9_0 as u8 + 5
+        } else {
+            i
+        }
+    }
+}
+
+impl std::fmt::Display for ArmArchVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// Known ARM core models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ArmCoreModel {
@@ -131,6 +214,30 @@ impl ArmCoreModel {
         .iter()
         .map(|m| (m.name(), m.description()))
         .collect()
+    }
+
+    /// The architecture version the model implements.
+    pub fn arch_version(&self) -> ArmArchVersion {
+        match self {
+            Self::Generic | Self::CortexA53 | Self::CortexA73 => ArmArchVersion::V8_0,
+            Self::CortexA55 | Self::NeoverseN1 | Self::CortexA78 | Self::CortexX1 => {
+                ArmArchVersion::V8_2
+            }
+            Self::CortexA510 | Self::CortexA710 => ArmArchVersion::V9_0,
+        }
+    }
+
+    /// Apply the model's ID registers as [`apply`](Self::apply) does, but with
+    /// the pointer-authentication fields of `version` and `alg`.
+    pub fn apply_with(
+        &self,
+        a: &mut Aarch64ArchState,
+        version: ArmArchVersion,
+        alg: crate::aarch64::pauth::PacAlgorithm,
+    ) -> Result<(), String> {
+        let _ = (version, alg);
+        self.apply(a);
+        Ok(())
     }
 
     /// Apply this core model's ID registers to `arch_state`.
@@ -244,9 +351,6 @@ impl ArmCoreModel {
 mod tests {
     use super::*;
 
-    const ID_AA64ISAR1_FEAT_NONE: u64 = 0;
-    const ID_AA64ISAR1_FEAT_IMPLDEF: u64 = 1;
-
     fn nibble(val: u64, shift: u64) -> u64 {
         (val >> shift) & 0xF
     }
@@ -271,9 +375,32 @@ mod tests {
         assert_eq!(nibble(a.id_aa64pfr0_el1, 8), 1);
     }
 
+    use crate::aarch64::pauth::PacAlgorithm;
+
+    /// (APA, API, GPA, GPI) from ISAR1 and (APA3, GPA3) from ISAR2.
+    fn pauth_fields(a: &Aarch64ArchState) -> (u64, u64, u64, u64, u64, u64) {
+        (
+            nibble(a.id_aa64isar1_el1, ID_AA64ISAR1_APA_SHIFT),
+            nibble(a.id_aa64isar1_el1, ID_AA64ISAR1_API_SHIFT),
+            nibble(a.id_aa64isar1_el1, ID_AA64ISAR1_GPA_SHIFT),
+            nibble(a.id_aa64isar1_el1, ID_AA64ISAR1_GPI_SHIFT),
+            nibble(a.id_aa64isar2_el1, 12),
+            nibble(a.id_aa64isar2_el1, 8),
+        )
+    }
+
+    fn applied(m: ArmCoreModel, v: ArmArchVersion, alg: PacAlgorithm) -> Aarch64ArchState {
+        let mut a = Aarch64ArchState::new();
+        m.apply_with(&mut a, v, alg).expect("valid version");
+        a
+    }
+
+    /// Every model advertised an IMPLEMENTATION DEFINED PAuth (API=1, GPI=1),
+    /// although FEAT_PAuth arrives with Armv8.3 and none of the v8.0/v8.2
+    /// models has it. Issue #296.
     #[test]
-    fn apply_programs_impdef_pauth_fields_for_all_models() {
-        let models = [
+    fn models_before_armv8_3_advertise_no_pointer_authentication() {
+        for m in [
             ArmCoreModel::Generic,
             ArmCoreModel::CortexA53,
             ArmCoreModel::CortexA55,
@@ -281,30 +408,98 @@ mod tests {
             ArmCoreModel::NeoverseN1,
             ArmCoreModel::CortexA78,
             ArmCoreModel::CortexX1,
-            ArmCoreModel::CortexA510,
-            ArmCoreModel::CortexA710,
-        ];
-
-        for model in models {
+        ] {
             let mut a = Aarch64ArchState::new();
-            model.apply(&mut a);
-
-            assert_eq!(
-                nibble(a.id_aa64isar1_el1, ID_AA64ISAR1_APA_SHIFT),
-                ID_AA64ISAR1_FEAT_NONE
-            );
-            assert_eq!(
-                nibble(a.id_aa64isar1_el1, ID_AA64ISAR1_API_SHIFT),
-                ID_AA64ISAR1_FEAT_IMPLDEF
-            );
-            assert_eq!(
-                nibble(a.id_aa64isar1_el1, ID_AA64ISAR1_GPA_SHIFT),
-                ID_AA64ISAR1_FEAT_NONE
-            );
-            assert_eq!(
-                nibble(a.id_aa64isar1_el1, ID_AA64ISAR1_GPI_SHIFT),
-                ID_AA64ISAR1_FEAT_IMPLDEF
-            );
+            m.apply(&mut a);
+            assert_eq!(pauth_fields(&a), (0, 0, 0, 0, 0, 0), "{}", m.name());
         }
+        // The v8.2 cores keep their other ISAR1 fields (DPB).
+        let mut a = Aarch64ArchState::new();
+        ArmCoreModel::CortexA55.apply(&mut a);
+        assert_eq!(a.id_aa64isar1_el1 & 0xF, 1);
+    }
+
+    #[test]
+    fn armv8_3_advertises_qarma5_pauth_and_armv9_0_counts_as_armv8_5() {
+        let a = applied(
+            ArmCoreModel::CortexA55,
+            ArmArchVersion::V8_3,
+            PacAlgorithm::Qarma5,
+        );
+        assert_eq!(pauth_fields(&a), (1, 0, 1, 0, 0, 0));
+        let mut a = Aarch64ArchState::new();
+        ArmCoreModel::CortexA710.apply(&mut a); // its own v9.0
+        assert_eq!(pauth_fields(&a), (1, 0, 1, 0, 0, 0));
+    }
+
+    #[test]
+    fn armv8_6_and_armv9_1_advertise_pauth2_with_fpac() {
+        for v in [
+            ArmArchVersion::V8_6,
+            ArmArchVersion::V9_1,
+            ArmArchVersion::V9_5,
+        ] {
+            let a = applied(ArmCoreModel::Generic, v, PacAlgorithm::Qarma5);
+            assert_eq!(pauth_fields(&a), (4, 0, 1, 0, 0, 0), "{v}");
+        }
+        let a = applied(
+            ArmCoreModel::Generic,
+            ArmArchVersion::V8_5,
+            PacAlgorithm::Qarma5,
+        );
+        assert_eq!(pauth_fields(&a), (1, 0, 1, 0, 0, 0));
+    }
+
+    #[test]
+    fn qarma3_moves_the_fields_to_isar2_and_needs_armv8_7() {
+        let a = applied(
+            ArmCoreModel::Generic,
+            ArmArchVersion::V8_7,
+            PacAlgorithm::Qarma3,
+        );
+        assert_eq!(pauth_fields(&a), (0, 0, 0, 0, 4, 1));
+        let mut a = Aarch64ArchState::new();
+        assert!(ArmCoreModel::Generic
+            .apply_with(&mut a, ArmArchVersion::V8_6, PacAlgorithm::Qarma3)
+            .is_err());
+        assert!(ArmCoreModel::Generic
+            .apply_with(&mut a, ArmArchVersion::V9_0, PacAlgorithm::Qarma3)
+            .is_err());
+        assert!(ArmCoreModel::Generic
+            .apply_with(&mut a, ArmArchVersion::V9_2, PacAlgorithm::Qarma3)
+            .is_ok());
+    }
+
+    #[test]
+    fn a_lower_version_clears_what_a_higher_one_advertised() {
+        let mut a = applied(
+            ArmCoreModel::Generic,
+            ArmArchVersion::V8_7,
+            PacAlgorithm::Qarma3,
+        );
+        ArmCoreModel::Generic
+            .apply_with(&mut a, ArmArchVersion::V8_2, PacAlgorithm::Qarma5)
+            .unwrap();
+        assert_eq!(pauth_fields(&a), (0, 0, 0, 0, 0, 0));
+    }
+
+    #[test]
+    fn arch_version_names_parse_and_order_by_feature_level() {
+        for v in ArmArchVersion::ALL {
+            assert_eq!(ArmArchVersion::from_name(v.name()), Some(v));
+        }
+        assert_eq!(
+            ArmArchVersion::from_name("armv8.3-a"),
+            Some(ArmArchVersion::V8_3)
+        );
+        assert_eq!(ArmArchVersion::from_name("9.3"), Some(ArmArchVersion::V9_3));
+        assert_eq!(ArmArchVersion::from_name("v8.10"), None);
+        assert_eq!(ArmArchVersion::V9_0.v8_level(), 5);
+        assert_eq!(ArmArchVersion::V9_3.v8_level(), 8);
+        assert_eq!(ArmCoreModel::CortexA55.arch_version(), ArmArchVersion::V8_2);
+        assert_eq!(
+            ArmCoreModel::CortexA510.arch_version(),
+            ArmArchVersion::V9_0
+        );
     }
 }

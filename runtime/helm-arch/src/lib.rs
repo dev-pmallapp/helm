@@ -17,8 +17,8 @@ pub mod probe_ctx;
 pub mod riscv;
 
 pub use aarch64::{
-    decode as aarch64_decode, execute as aarch64_execute, Aarch64ArchState, ArmCoreModel,
-    Instruction as Aarch64Insn,
+    decode as aarch64_decode, execute as aarch64_execute, Aarch64ArchState, ArmArchVersion,
+    ArmCoreModel, Instruction as Aarch64Insn,
 };
 pub use riscv::decode::expand_c as riscv_expand_c;
 pub use riscv::{decode as riscv_decode, execute as riscv_execute, Instruction as RiscvInsn};
