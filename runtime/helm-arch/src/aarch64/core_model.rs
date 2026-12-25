@@ -180,6 +180,14 @@ pub enum ArmCoreModel {
     CortexA510,
     /// Cortex-A710 — ARMv9.0 (treated as v8.5 for simulation).
     CortexA710,
+    /// Neoverse V1 — ARMv8.4, pointer authentication (issue #301).
+    NeoverseV1,
+    /// Neoverse N2 — ARMv9.0, pointer authentication (issue #301).
+    NeoverseN2,
+    /// Cortex-A76 — ARMv8.2 (issue #301).
+    CortexA76,
+    /// Cortex-A720 — ARMv9.2, pointer authentication level 5 (issue #301).
+    CortexA720,
 }
 
 impl ArmCoreModel {
@@ -197,6 +205,10 @@ impl ArmCoreModel {
             "cortex-x1" | "cortexx1" | "x1" => Some(Self::CortexX1),
             "cortex-a510" | "cortexa510" | "a510" => Some(Self::CortexA510),
             "cortex-a710" | "cortexa710" | "a710" => Some(Self::CortexA710),
+            "neoverse-v1" | "neoversev1" | "v1" => Some(Self::NeoverseV1),
+            "neoverse-n2" | "neoversen2" | "n2" => Some(Self::NeoverseN2),
+            "cortex-a76" | "cortexa76" | "a76" => Some(Self::CortexA76),
+            "cortex-a720" | "cortexa720" | "a720" => Some(Self::CortexA720),
             _ => None,
         }
     }
@@ -213,6 +225,10 @@ impl ArmCoreModel {
             Self::CortexX1 => "cortex-x1",
             Self::CortexA510 => "cortex-a510",
             Self::CortexA710 => "cortex-a710",
+            Self::NeoverseV1 => "neoverse-v1",
+            Self::NeoverseN2 => "neoverse-n2",
+            Self::CortexA76 => "cortex-a76",
+            Self::CortexA720 => "cortex-a720",
         }
     }
 
@@ -228,6 +244,10 @@ impl ArmCoreModel {
             Self::CortexX1 => "Cortex-X1 high-perf OoO (ARMv8.2)",
             Self::CortexA510 => "Cortex-A510 in-order (ARMv9.0)",
             Self::CortexA710 => "Cortex-A710 OoO (ARMv9.0)",
+            Self::NeoverseV1 => "Neoverse V1 server-class OoO (ARMv8.4, PAuth)",
+            Self::NeoverseN2 => "Neoverse N2 server-class OoO (ARMv9.0, PAuth)",
+            Self::CortexA76 => "Cortex-A76 OoO (ARMv8.2)",
+            Self::CortexA720 => "Cortex-A720 OoO (ARMv9.2, PAuth2+FPAC)",
         }
     }
 
@@ -243,6 +263,10 @@ impl ArmCoreModel {
             Self::CortexX1,
             Self::CortexA510,
             Self::CortexA710,
+            Self::NeoverseV1,
+            Self::NeoverseN2,
+            Self::CortexA76,
+            Self::CortexA720,
         ]
         .iter()
         .map(|m| (m.name(), m.description()))
@@ -253,10 +277,14 @@ impl ArmCoreModel {
     pub fn arch_version(&self) -> ArmArchVersion {
         match self {
             Self::Generic | Self::CortexA53 | Self::CortexA73 => ArmArchVersion::V8_0,
-            Self::CortexA55 | Self::NeoverseN1 | Self::CortexA78 | Self::CortexX1 => {
-                ArmArchVersion::V8_2
-            }
-            Self::CortexA510 | Self::CortexA710 => ArmArchVersion::V9_0,
+            Self::CortexA55
+            | Self::NeoverseN1
+            | Self::CortexA78
+            | Self::CortexX1
+            | Self::CortexA76 => ArmArchVersion::V8_2,
+            Self::NeoverseV1 => ArmArchVersion::V8_4,
+            Self::CortexA510 | Self::CortexA710 | Self::NeoverseN2 => ArmArchVersion::V9_0,
+            Self::CortexA720 => ArmArchVersion::V9_2,
         }
     }
 
@@ -371,6 +399,28 @@ impl ArmCoreModel {
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 a.id_aa64pfr1_el1 = 0x0000_0000_0000_0012; // BT=2 (BTI-c), SSBS=1
+                a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
+            }
+            Self::NeoverseV1 | Self::NeoverseN2 | Self::CortexA76 | Self::CortexA720 => {
+                // Issue #301: the PAuth-capable models. Non-ARM implementer so
+                // Linux doesn't match the MIDR against its Spectre-BHB table.
+                a.midr_el1 = match self {
+                    Self::NeoverseV1 => 0x4800_D400,
+                    Self::NeoverseN2 => 0x4800_D490,
+                    Self::CortexA76 => 0x4800_D0B0,
+                    Self::CortexA720 => 0x4800_D810,
+                    _ => unreachable!(),
+                };
+                a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
+                // DPB=2; JSCVT/FCMA clear, see A55. The PAuth fields are
+                // filled in by `apply_with` from the model's version.
+                a.id_aa64isar1_el1 = 0x0000_0000_0000_0002;
+                // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
+                a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
+                // BT=0: helm does not enforce BTI (#303). SSBS=0: helm does
+                // not implement PSTATE.SSBS / MSR SSBS.
+                a.id_aa64pfr1_el1 = 0;
+                // PARange=5, TGran4=0, TGran16=6
                 a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
             }
         }
