@@ -71,12 +71,24 @@ pub(super) fn decode_ldst(raw: u32, i: &mut Instruction) {
         return;
     }
 
+    // ── LDRAA/LDRAB: size=11, V=0, bits[25:24]=00, bit21=1, bit10=1 ────────
+    // M (bit 23) picks the data key, S:imm9 is a scaled signed offset and W
+    // (bit 11) is pre-index writeback. Before #295 LDRAB with S=0 fell into the
+    // PRFM space below and ran as a prefetch.
+    if raw & 0xFF20_0400 == 0xF820_0400 {
+        let s_imm9 = (bit(raw, 22) << 9) | bits(raw, 20, 12);
+        i.imm = sext((s_imm9 << 3) as u64, 13);
+        i.sf = true;
+        i.opcode = Opcode::Ldra;
+        return;
+    }
+
     // ── PRFM (prefetch memory): unscaled / register-offset forms ───────────
     // Only PRFUM (bit21=0, bits[11:10]=00) and the register-offset PRFM
     // (bit21=1, bits[11:10]=10, option<1>=1) exist. The pre/post-index and
     // unprivileged forms (bit21=0, bits[11:10] != 00) are unallocated, and so
     // are register-offset forms with option<1>=0. bit21=1 with bits[11:10]
-    // odd is the PAC-load space (LDRAA/LDRAB), left as it was. Issue #179.
+    // odd is the PAC-load space (LDRAA/LDRAB), decoded above. Issue #179.
     if size == 0b11 && v == 0 && opc == 0b10 && bit(raw, 24) == 0 {
         let unallocated = (bit(raw, 21) == 0 && bits(raw, 11, 10) != 0b00)
             || (bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b10 && bit(raw, 14) == 0);

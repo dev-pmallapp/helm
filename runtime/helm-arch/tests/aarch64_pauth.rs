@@ -42,9 +42,9 @@ const K_LO: u64 = 0xec28_02d4_e0a4_88e9;
 const MODIFIER: u64 = 0x477d_469d_ec0b_8762;
 const LOW_PTR: u64 = 0x0000_aaaa_bbbb_ccc0;
 const HIGH_PTR: u64 = 0xffff_8000_1234_5670;
-const TCR_48BIT: u64 = 16 | (16 << 16);
+const TCR_48BIT: u64 = 0x10 | (0x10 << 16); // T0SZ = T1SZ = 16
 const TCR_48BIT_TBI: u64 = TCR_48BIT | (1 << 37) | (1 << 38);
-const TCR_39BIT: u64 = 25 | (25 << 16);
+const TCR_39BIT: u64 = 0x19 | (0x19 << 16); // T0SZ = T1SZ = 25
 const CODE: u64 = 0x40_0000;
 const VBAR: u64 = 0x20_0000;
 
@@ -87,10 +87,11 @@ fn step(a: &mut Aarch64ArchState, m: &mut Mem, raw: u32) -> Option<u32> {
     }
     let took =
         a.current_el != el || (a.pc & !0xFFFF) == VBAR || (a.pc & !0xFFFF) == VBAR + 0x1_0000;
-    took.then(|| match a.current_el {
+    let esr = match a.current_el {
         2 => a.esr_el2 as u32,
         _ => a.esr_el1 as u32,
-    })
+    };
+    took.then_some(esr)
 }
 
 fn ec(esr: u32) -> u32 {

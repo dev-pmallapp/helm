@@ -80,37 +80,39 @@ pub(super) fn decode_branch_sys(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // BR/BLR/RET and PAC-authenticated variants: bits[31:25] == 0b1101011
+    // Branch (register): bits[31:25] = 1101011, opc[24:21], op2[20:16]=11111,
+    // op3[15:10], Rn, op4[4:0]. op3 = 000000 is the plain form; op3 = 00001M
+    // is the pointer-authenticated form (A = bit 11) with key M (bit 10).
+    // Before #295 bit 10 was read as "authenticated" and bit 11 as the key,
+    // so RETAA ran as RET through X31 (a jump to 0) and BRABZ did not decode.
     if bits(raw, 31, 25) == 0b110101_1 {
         let opc = bits(raw, 24, 21);
-        let m = bit(raw, 10);
-        let a = bit(raw, 11);
-        i.rn = bits(raw, 9, 5);
-        i.rm = bits(raw, 4, 0);
-        i.opcode = match opc {
-            0b0000 if m == 0 => Opcode::Br,
-            0b0001 if m == 0 => Opcode::Blr,
-            0b0010 if m == 0 => Opcode::Ret,
-            // ERET/ERETAA/ERETAB
-            0b0100 if m == 0 => Opcode::Eret,
-            0b0100 if m == 1 && a == 0 => Opcode::EretAut, // ERETAA
-            0b0100 if m == 1 && a == 1 => Opcode::EretAut, // ERETAB
-            // BRAAZ/BRABZ (opc=0b1000, M=0, Rm=11111)
-            0b1000 if m == 0 && a == 0 => Opcode::BrAutZ, // BRAAZ
-            0b1000 if m == 0 && a == 1 => Opcode::BrAutZ, // BRABZ
-            // BLRAAZ/BLRABZ (opc=0b1001, M=0, Rm=11111)
-            0b1001 if m == 0 && a == 0 => Opcode::BlrAutZ, // BLRAAZ
-            0b1001 if m == 0 && a == 1 => Opcode::BlrAutZ, // BLRABZ
-            // RETAA/RETAB (opc=0b0010, M=1)
-            0b0010 if m == 1 && a == 0 => Opcode::RetAut, // RETAA
-            0b0010 if m == 1 && a == 1 => Opcode::RetAut, // RETAB
-            // BRAA/BRAB (opc=0b1000, M=1)
-            0b1000 if m == 1 && a == 0 => Opcode::BrAut, // BRAA
-            0b1000 if m == 1 && a == 1 => Opcode::BrAut, // BRAB
-            // BLRAA/BLRAB (opc=0b1001, M=1)
-            0b1001 if m == 1 && a == 0 => Opcode::BlrAut, // BLRAA
-            0b1001 if m == 1 && a == 1 => Opcode::BlrAut, // BLRAB
-            _ => Opcode::Undefined,
+        let op3 = bits(raw, 15, 10);
+        let rn = bits(raw, 9, 5);
+        let op4 = bits(raw, 4, 0);
+        i.rn = rn;
+        i.rm = op4;
+        let pauth = op3 >> 1 == 0b00001;
+        i.opcode = if bits(raw, 20, 16) != 0b11111 || (op3 != 0 && !pauth) {
+            Opcode::Undefined
+        } else if !pauth {
+            match opc {
+                0b0000 if op4 == 0 => Opcode::Br,
+                0b0001 if op4 == 0 => Opcode::Blr,
+                0b0010 if op4 == 0 => Opcode::Ret,
+                0b0100 if rn == 31 && op4 == 0 => Opcode::Eret,
+                _ => Opcode::Undefined,
+            }
+        } else {
+            match opc {
+                0b0000 if op4 == 31 => Opcode::BrAutZ,  // BRAAZ/BRABZ
+                0b0001 if op4 == 31 => Opcode::BlrAutZ, // BLRAAZ/BLRABZ
+                0b0010 if rn == 31 && op4 == 31 => Opcode::RetAut, // RETAA/RETAB
+                0b0100 if rn == 31 && op4 == 31 => Opcode::EretAut, // ERETAA/ERETAB
+                0b1000 => Opcode::BrAut,                // BRAA/BRAB
+                0b1001 => Opcode::BlrAut,               // BLRAA/BLRAB
+                _ => Opcode::Undefined,
+            }
         };
         return;
     }
