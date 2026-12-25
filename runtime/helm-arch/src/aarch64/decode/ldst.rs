@@ -613,6 +613,23 @@ fn decode_ldst_exclusive(raw: u32, i: &mut Instruction) {
         return;
     }
 
+    // o2=0, o1=1, bit31=0: CASP/CASPA/CASPL/CASPAL (#367). Bit 31 is what
+    // separates the pair-CAS from LDXP/STXP, which always have size=1x.
+    // Rs and Rt name even-numbered register pairs; Rt2 is a should-be-one
+    // field that must be 31 here.
+    if o1 == 1 && bit(raw, 31) == 0 {
+        i.acquire = l != 0;
+        i.release = o0 != 0;
+        i.size = bit(raw, 30);
+        i.pair_second = 0;
+        i.opcode = if rt2 == 31 && rs & 1 == 0 && rt & 1 == 0 {
+            Opcode::Casp
+        } else {
+            Opcode::Undefined
+        };
+        return;
+    }
+
     i.acquire = o0 != 0;
     i.release = o0 != 0;
     i.opcode = match (o1, l, o0) {

@@ -175,21 +175,6 @@ mod tests {
     }
 
     #[test]
-    fn casp_returns_illegal_instruction_instead_of_succeeding() {
-        let mut state = Aarch64ArchState::new();
-        let mut mem = DummyMem;
-        let err =
-            ldst::exec_ldst(&wrong_group_insn(Opcode::Casp), &mut state, &mut mem).unwrap_err();
-        assert_eq!(
-            err,
-            HartException::IllegalInstruction {
-                pc: 0x1000,
-                raw: 0xDEAD_BEEF,
-            }
-        );
-    }
-
-    #[test]
     fn execute_with_none_probes_works() {
         // NOP: 0xD503_201F
         let mut state = Aarch64ArchState::new();

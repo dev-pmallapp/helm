@@ -679,7 +679,11 @@ fn casp_leaves_memory_unchanged_when_either_half_differs() {
     assert_eq!(read_u64(&mut mem, DATA), 0x11);
     assert_eq!(read_u64(&mut mem, DATA + 8), 0x22);
     assert_eq!((a.read_x(0), a.read_x(1)), (0x11, 0x22), "Rs pair gets old");
-    assert_eq!((a.read_x(2), a.read_x(3)), (0xAA, 0xBB), "Rt pair untouched");
+    assert_eq!(
+        (a.read_x(2), a.read_x(3)),
+        (0xAA, 0xBB),
+        "Rt pair untouched"
+    );
 
     // Mismatch in the low half only.
     let (mut a, mut mem) = casp_setup([0x11, 0x22], [0x98, 0x22], [0xAA, 0xBB]);

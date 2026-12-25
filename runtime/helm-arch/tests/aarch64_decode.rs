@@ -856,7 +856,7 @@ fn casp_does_not_decode_as_a_store_exclusive_pair() {
     assert_eq!(dec(0xC825_8480).opcode, Opcode::Stlxp);
 
     // Odd Rs, odd Rt, and Rt2 != 31 are unallocated for CASP.
-    assert_eq!(dec(0x4821_7C82).opcode, Opcode::Undefined); // Rs = 1
-    assert_eq!(dec(0x4820_7C83).opcode, Opcode::Undefined); // Rt = 3
-    assert_eq!(dec(0x4820_7882).opcode, Opcode::Undefined); // Rt2 = 30
+    assert_eq!(opcode_of(0x4821_7C82), Opcode::Undefined); // Rs = 1
+    assert_eq!(opcode_of(0x4820_7C83), Opcode::Undefined); // Rt = 3
+    assert_eq!(opcode_of(0x4820_7882), Opcode::Undefined); // Rt2 = 30
 }
