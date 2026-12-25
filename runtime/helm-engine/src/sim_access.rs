@@ -213,7 +213,10 @@ impl HelmSim {
     ) -> Result<(), String> {
         use helm_arch::aarch64::pauth::PacAlgorithm;
         let m = helm_arch::ArmCoreModel::from_name(model_name)
-            .ok_or_else(|| format!("Unknown ARM core model '{model_name}'"))?;
+            .ok_or_else(|| format!(
+                "Unknown ARM core model '{model_name}'. Valid: generic, cortex-a53, cortex-a55, cortex-a73, \
+                 neoverse-n1, cortex-a78, cortex-x1, cortex-a510, cortex-a710"
+            ))?;
         let version = match arch_version {
             None => m.arch_version(),
             Some(v) => helm_arch::ArmArchVersion::from_name(v).ok_or_else(|| {

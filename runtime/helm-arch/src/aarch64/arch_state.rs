@@ -303,8 +303,6 @@ impl Default for Aarch64ArchState {
             // CSV2=2 (bits 57:56), CSV3=1 (bit 60): no speculative execution.
             id_aa64pfr0_el1: 0x1200_0000_0000_0000,
             id_aa64isar0_el1: crate::aarch64::core_model::ID_AA64ISAR0_ADVERTISED,
-            // PAC: API=1 (IMP DEF address auth), GPI=1 (IMP DEF generic auth).
-            // Implemented as identity function (PAC bits = 0, AUT = pass-through).
             // No pointer authentication: the reset state is an Armv8.2 core
             // (A55-like) and FEAT_PAuth arrives with Armv8.3 (#296).
             id_aa64isar1_el1: 0,

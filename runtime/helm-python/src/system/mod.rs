@@ -500,12 +500,7 @@ impl HelmSystem {
     ) -> PyResult<()> {
         let sim = self.require_sim()?;
         sim.set_cpu_model_with(model, arch_version, pauth)
-            .map_err(|e| {
-                pyo3::exceptions::PyValueError::new_err(format!(
-                    "{e}. Valid: generic, cortex-a53, cortex-a55, cortex-a73, \
-                 neoverse-n1, cortex-a78, cortex-x1, cortex-a510, cortex-a710"
-                ))
-            })
+            .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     /// Set virtual-time scale factor (default 1). Higher values speed up
