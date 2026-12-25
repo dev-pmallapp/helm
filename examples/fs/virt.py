@@ -557,7 +557,8 @@ def _stop_outcome(stop_reason: str, exit_code: int) -> tuple[str, int | None]:
     stop reason "quantum"). The status is None when the script should return
     normally.
     """
-    if stop_reason == "exit":
+    # run()/run_jit() report a guest exit as "exit:<code>" (#199).
+    if stop_reason == "exit" or stop_reason.startswith("exit:"):
         return "exit", exit_code
     if stop_reason == "interrupt":
         return "interrupt", 130
