@@ -555,4 +555,95 @@ mod tests {
             ArmArchVersion::V9_0
         );
     }
+
+    // Issue #301: every model was Armv8.0, v8.2 or v9.0 with no PAuth after
+    // #296, so the default core advertised no pointer authentication. These
+    // four models fill the gap; each row is (name, version, MIDR, PAuth fields).
+    fn new_models() -> [(
+        &'static str,
+        ArmArchVersion,
+        u64,
+        (u64, u64, u64, u64, u64, u64),
+    ); 4] {
+        [
+            (
+                "neoverse-v1",
+                ArmArchVersion::V8_4,
+                0x4800_D400,
+                (1, 0, 1, 0, 0, 0),
+            ),
+            (
+                "neoverse-n2",
+                ArmArchVersion::V9_0,
+                0x4800_D490,
+                (1, 0, 1, 0, 0, 0),
+            ),
+            (
+                "cortex-a76",
+                ArmArchVersion::V8_2,
+                0x4800_D0B0,
+                (0, 0, 0, 0, 0, 0),
+            ),
+            (
+                "cortex-a720",
+                ArmArchVersion::V9_2,
+                0x4800_D810,
+                (5, 0, 1, 0, 0, 0),
+            ),
+        ]
+    }
+
+    fn new_model(name: &str) -> ArmCoreModel {
+        ArmCoreModel::from_name(name).unwrap_or_else(|| panic!("{name} is not a model (#301)"))
+    }
+
+    #[test]
+    fn the_new_core_models_parse_and_round_trip_their_names() {
+        for (name, ..) in new_models() {
+            assert_eq!(new_model(name).name(), name);
+        }
+    }
+
+    #[test]
+    fn the_new_core_models_are_listed_with_their_arm_version() {
+        let list = ArmCoreModel::list_models();
+        for (name, ..) in new_models() {
+            let (_, desc) = list
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("{name} is not listed (#301)"));
+            assert!(!desc.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_new_core_models_have_their_arch_version_midr_and_pauth_level() {
+        for (name, v, midr, pauth) in new_models() {
+            let m = new_model(name);
+            assert_eq!(m.arch_version(), v, "{name}");
+            let mut a = Aarch64ArchState::new();
+            m.apply(&mut a);
+            assert_eq!(a.midr_el1, midr, "{name} MIDR");
+            assert_eq!(pauth_fields(&a), pauth, "{name} PAuth");
+            assert_eq!(nibble(a.id_aa64pfr1_el1, 0), 0, "{name} BT");
+        }
+    }
+
+    #[test]
+    fn neoverse_v1_is_an_armv8_4_core_with_qarma5_pauth() {
+        let m = new_model("neoverse-v1");
+        assert_eq!(m.arch_version(), ArmArchVersion::V8_4);
+        let mut a = Aarch64ArchState::new();
+        m.apply(&mut a);
+        assert_eq!(pauth_fields(&a), (1, 0, 1, 0, 0, 0));
+    }
+
+    // Neighbour: adding models must not give the A55 a PAuth or a new MIDR.
+    #[test]
+    fn cortex_a55_still_advertises_no_pauth_and_keeps_its_midr() {
+        let mut a = Aarch64ArchState::new();
+        ArmCoreModel::CortexA55.apply(&mut a);
+        assert_eq!(a.midr_el1, 0x4810_D050);
+        assert_eq!(pauth_fields(&a), (0, 0, 0, 0, 0, 0));
+    }
 }
