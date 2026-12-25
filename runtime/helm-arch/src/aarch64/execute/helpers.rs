@@ -623,7 +623,7 @@ pub fn read_sysreg(a: &mut Aarch64ArchState, encoded: u32) -> u64 {
         // ID_AA64MMFR4_EL1 (3, 0, 0, 7, 4)
         0b11_000_0000_0111_100 => 0,
         // ID_AA64ISAR2_EL1 (3, 0, 0, 6, 2)
-        0b11_000_0000_0110_010 => 0,
+        0b11_000_0000_0110_010 => a.id_aa64isar2_el1,
         // ── Pointer Authentication keys (ARMv8.3-PAuth) ─────────────────
         // APIAKey (3,0,2,1,0/1)
         0b11_000_0010_0001_000 => a.apia_key[0],

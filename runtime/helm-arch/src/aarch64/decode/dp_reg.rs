@@ -255,6 +255,8 @@ fn decode_dp_2src(raw: u32, i: &mut Instruction) {
         0b001001 => Opcode::Lsr,
         0b001010 => Opcode::Asr,
         0b001011 => Opcode::Ror,
+        // PACGA Xd, Xn, Xm|SP (64-bit only).
+        0b001100 if i.sf => Opcode::Pacga,
         0b010000 => {
             i.size = 0;
             Opcode::Crc32

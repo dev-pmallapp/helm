@@ -239,8 +239,9 @@ pub fn emit_insn(
             Some(false)
         }
         Opcode::Prfm => Some(false), // prefetch hint = NOP
-        // Branch target and pointer authentication hints: no-ops in the
-        // interpreter too.
+        // Branch-target and pointer-authentication hints. A PAC hint is a NOP
+        // only while no architected PAC algorithm is advertised; the engine
+        // keeps it out of a block otherwise (#295).
         Opcode::Bti | Opcode::PacHint => Some(false),
 
         // ── Branches ────────────────────────────────────────────────────────

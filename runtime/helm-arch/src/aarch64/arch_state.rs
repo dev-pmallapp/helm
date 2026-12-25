@@ -148,6 +148,9 @@ pub struct Aarch64ArchState {
     pub cntv_cval_el0: u64,
     /// ISA feature register 1.
     pub id_aa64isar1_el1: u64,
+    /// ID_AA64ISAR2_EL1: APA3[15:12] / GPA3[11:8] advertise the QARMA3
+    /// pointer-authentication algorithm (FEAT_PACQARMA3).
+    pub id_aa64isar2_el1: u64,
     /// Processor feature register 1.
     pub id_aa64pfr1_el1: u64,
 
@@ -303,6 +306,7 @@ impl Default for Aarch64ArchState {
             // PAC: API=1 (IMP DEF address auth), GPI=1 (IMP DEF generic auth).
             // Implemented as identity function (PAC bits = 0, AUT = pass-through).
             id_aa64isar1_el1: 0x0000_0000_1000_0100, // GPI[31:28]=1, API[11:8]=1
+            id_aa64isar2_el1: 0,
             // PARange=5 (48-bit PA), TGran4=0 (4KB supported), TGran16=6 (16KB)
             id_aa64mmfr0_el1: 0x0000_0000_0000_1125,
             id_aa64mmfr1_el1: 0,

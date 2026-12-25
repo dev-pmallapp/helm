@@ -345,3 +345,46 @@ fn jit_fs_matches_interpreter_on_the_guest_workload() {
         "guest RAM differs (index of the first differing 8 bytes)"
     );
 }
+
+/// With an architected PAC algorithm advertised, PACIASP must sign LR in
+/// compiled code exactly as the interpreter does. The dynasm backend emitted
+/// every PAC hint as a NOP, which was only right while helm ran pointer
+/// authentication as identity. Issue #295.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_paciasp_signs_lr_like_the_interpreter_when_qarma5_is_advertised() {
+    const LR: u64 = 0x1234_5670;
+    let code = [
+        0xD503_233F,                   // PACIASP
+        encode_add_imm(1, 0, 1, 5, 5), // ADD X5, X5, #1
+        encode_b(0),                   // B .
+    ];
+    let run = |jit: bool, isar1: u64| {
+        let mut engine = build_fs_mmu_engine(jit, &code, |_, _| {});
+        {
+            let a = fs_a64(&mut engine);
+            a.id_aa64isar1_el1 = isar1;
+            a.apia_key = [0xec28_02d4_e0a4_88e9, 0x84be_85ce_9804_e94b];
+            a.sctlr_el1 |= 1 << 31; // EnIA
+            a.x[30] = LR;
+        }
+        let stop = if jit {
+            engine.run_jit(64)
+        } else {
+            engine.run(64)
+        };
+        assert_eq!(stop, crate::StopReason::Quantum);
+        let a = fs_a64(&mut engine);
+        (a.x[30], a.read_x(5))
+    };
+    const QARMA5_FPACCOMBINE: u64 = (5 << 4) | (1 << 24);
+    let interp = run(false, QARMA5_FPACCOMBINE);
+    assert_ne!(interp.0, LR, "the interpreter must sign LR");
+    assert_eq!(interp.1, 1);
+    assert_eq!(run(true, QARMA5_FPACCOMBINE), interp);
+    // The neighbouring case: the IMPLEMENTATION DEFINED advertisement keeps
+    // PACIASP an identity, compiled or not.
+    const IMPDEF: u64 = (1 << 8) | (1 << 28);
+    assert_eq!(run(true, IMPDEF), (LR, 1));
+    assert_eq!(run(false, IMPDEF), (LR, 1));
+}

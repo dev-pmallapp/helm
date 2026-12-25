@@ -14,6 +14,7 @@ mod fp_round;
 pub mod helpers;
 pub mod ldst;
 pub mod mul_div;
+pub mod pauth;
 pub mod simd;
 mod simd_long;
 mod simd_misc;
@@ -57,8 +58,12 @@ pub fn execute(
         }
         B | Bl | Br | Blr | Ret | BCond | Cbz | Cbnz | Tbz | Tbnz | Svc | Brk | Nop | Wfe | Sev
         | Sevl | Wfi | Dmb | Dsb | Isb | Esb | Sb | Eret | Hvc | Smc | Yield | MsrImm | Bti
-        | PacHint | PacReg | PacRegZ | AutReg | AutRegZ | Xpac | RetAut | BrAut | BlrAut
-        | BrAutZ | BlrAutZ | EretAut => branch::exec_branch(insn, a, mem, probes),
+        | RetAut | BrAut | BlrAut | BrAutZ | BlrAutZ | EretAut => {
+            branch::exec_branch(insn, a, mem, probes)
+        }
+        PacHint | PacReg | PacRegZ | AutReg | AutRegZ | Xpac | Pacga | Ldra => {
+            pauth::exec_pauth(insn, a, mem)
+        }
         Fadd | Fsub | Fmul | Fdiv | Fsqrt | Fabs | Fneg | Fmax | Fmin | Fmaxnm | Fminnm | Fmadd
         | Fmsub | Fnmadd | Fnmsub | Fcmp | Fcmpe | Fcvt | FcvtzsGpr | FcvtzuGpr | ScvtfGpr
         | UcvtfGpr | FcvtnsGpr | FcvtnuGpr | FcvtmsGpr | FcvtmuGpr | FcvtpsGpr | FcvtpuGpr

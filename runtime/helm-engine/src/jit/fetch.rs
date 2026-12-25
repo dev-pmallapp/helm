@@ -139,6 +139,11 @@ impl<T: TimingModel> HelmEngine<T> {
         insns.clear();
         let mut decode_pc = pc;
         let fs_mode = self.active_mode() == ExecMode::System;
+        // The compiled backends treat a PAC hint as a NOP, which is right only
+        // when no architected PAC algorithm is advertised (#295).
+        let pac_hints_are_nops = self
+            .aarch64_state_for_current_context()
+            .is_none_or(|a| !helm_arch::aarch64::pauth::PauthFeatures::of(a).is_architected());
         for _ in 0..helm_jit::block::MAX_BLOCK_INSNS {
             // An FS block is keyed by the physical page of its first
             // instruction, and the next virtual page may sit in any frame.
@@ -153,6 +158,13 @@ impl<T: TimingModel> HelmEngine<T> {
                 // compiled memory paths check only the current level's, so
                 // the block ends before one and the interpreter takes it.
                 Ok(insn) if fs_mode && insn.unprivileged => break,
+                // An architected PAC hint signs or authenticates: interpret it.
+                Ok(insn)
+                    if !pac_hints_are_nops
+                        && insn.opcode == helm_arch::aarch64::insn::Opcode::PacHint =>
+                {
+                    break
+                }
                 Ok(insn) => {
                     let terminates_block = if self.active_mode() == ExecMode::System {
                         Self::is_aarch64_jit_fs_block_terminator(&insn)
