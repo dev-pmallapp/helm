@@ -254,7 +254,7 @@ pub fn add_pac_raw(
     let ext = ptr & field(top_bit, bottom);
     if ext != 0 && ext != field(top_bit, bottom) {
         if level == 2 {
-            pac &= !field(top_bit - 1, bottom); // FEAT_EPAC
+            pac = 0; // FEAT_EPAC: PAC = Zeros(64), top byte included
         } else if level < 3 {
             pac ^= 1 << (top_bit - 1); // FEAT_PAuth
         }
