@@ -895,3 +895,142 @@ fn el2_mrs_of_an_el2_register_still_reads_and_advances_pc() {
     assert_eq!(c.x[1], 0xABCD_0000);
     assert_eq!(c.pc, CODE_BASE + 4);
 }
+
+// ── FEAT_SSBS (#361) ───────────────────────────────────────────────────────────
+//
+// PSTATE.SSBS was not modelled: MSR SSBS,#imm fell into the "unknown PSTATE
+// field" arm, the SSBS register read 0, and SPSR had no bit 12 to save or
+// restore. Entry to ELx must also load SSBS from the target SCTLR_ELx.DSSBS
+// (bit 44), which only exists once SSBS is a real PSTATE bit (#361).
+
+const SSBS_BIT: u64 = 1 << 12;
+const DSSBS: u64 = 1 << 44;
+const MSR_SSBS_IMM0: u32 = 0xD503_403F;
+const MSR_SSBS_IMM1: u32 = 0xD503_413F;
+const MRS_SSBS_X0: u32 = 0xD53B_42C0;
+const MSR_SSBS_X1: u32 = 0xD51B_42C1;
+
+#[test]
+fn msr_ssbs_immediate_sets_pstate_ssbs_and_mrs_reads_it_back() {
+    let (mut c, mut m) = cpu_with_code(&[MSR_SSBS_IMM1, MRS_SSBS_X0, MSR_SSBS_IMM0, MRS_SSBS_X0]);
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[0], SSBS_BIT, "MSR SSBS,#1 then MRS must give 1<<12");
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[0], 0, "MSR SSBS,#0 then MRS must give 0");
+}
+
+#[test]
+fn msr_ssbs_register_takes_only_bit_12_of_xt() {
+    let prog = [MSR_SSBS_X1, MRS_SSBS_X0];
+    let (mut c, mut m) = cpu_with_code(&prog);
+    c.x[1] = SSBS_BIT;
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[0], SSBS_BIT);
+
+    let (mut c, mut m) = cpu_with_code(&prog);
+    c.x[1] = !SSBS_BIT;
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[0], 0, "bits other than 12 must not set SSBS");
+
+    let (mut c, mut m) = cpu_with_code(&prog);
+    c.x[1] = u64::MAX;
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[0], SSBS_BIT, "MRS must return only bit 12");
+}
+
+/// SVC from EL0 into EL1 with the given PSTATE.SSBS and SCTLR_EL1.DSSBS.
+fn svc_el0_to_el1(ssbs: bool, dssbs: bool) -> crate::aarch64::arch_state::Aarch64ArchState {
+    use crate::aarch64::exception::exception_entry;
+    let (mut c, _m) = cpu_with_code(&[NOP]);
+    c.current_el = 0;
+    c.vbar_el1 = 0x10_0000;
+    c.ssbs = ssbs;
+    c.sctlr_el1 = if dssbs { DSSBS } else { 0 };
+    exception_entry(&mut c, 1, 0x15 << 26, 0);
+    c
+}
+
+#[test]
+fn exception_entry_saves_ssbs_and_clears_it_when_dssbs_is_clear() {
+    let c = svc_el0_to_el1(true, false);
+    assert_eq!((c.spsr_el1 >> 12) & 1, 1, "SPSR_EL1<12> records old SSBS");
+    assert!(!c.ssbs, "SSBS = SCTLR_EL1.DSSBS = 0 in the handler");
+}
+
+#[test]
+fn exception_entry_loads_ssbs_from_dssbs_when_dssbs_is_set() {
+    let c = svc_el0_to_el1(false, true);
+    assert_eq!((c.spsr_el1 >> 12) & 1, 0, "SPSR_EL1<12> records old SSBS");
+    assert!(c.ssbs, "SSBS = SCTLR_EL1.DSSBS = 1 in the handler");
+}
+
+#[test]
+fn eret_restores_ssbs_from_spsr() {
+    use crate::aarch64::exception::exception_return;
+    for ssbs in [false, true] {
+        let mut c = svc_el0_to_el1(ssbs, !ssbs);
+        c.ssbs = !ssbs; // handler state differs from the saved one
+        exception_return(&mut c);
+        assert_eq!(c.current_el, 0);
+        assert_eq!(c.ssbs, ssbs, "ERET must restore PSTATE.SSBS from SPSR<12>");
+    }
+}
+
+#[test]
+fn exception_entry_to_el2_uses_sctlr_el2_dssbs_only() {
+    use crate::aarch64::exception::exception_entry;
+    for (el2_dssbs, el1_dssbs) in [(true, false), (false, true)] {
+        let (mut c, _m) = cpu_with_code(&[NOP]);
+        c.current_el = 1;
+        c.vbar_el2 = 0x20_0000;
+        c.ssbs = !el2_dssbs;
+        c.sctlr_el2 = if el2_dssbs { DSSBS } else { 0 };
+        c.sctlr_el1 = if el1_dssbs { DSSBS } else { 0 };
+        exception_entry(&mut c, 2, 0x16 << 26, 0);
+        assert_eq!(c.current_el, 2);
+        assert_eq!(
+            (c.spsr_el2 >> 12) & 1,
+            u32::from(!el2_dssbs),
+            "SPSR_EL2<12> records old SSBS"
+        );
+        assert_eq!(c.ssbs, el2_dssbs, "SSBS must follow SCTLR_EL2.DSSBS only");
+    }
+}
+
+#[test]
+fn arch_state_exposes_ssbs_in_checkpoint_attrs() {
+    use helm_core::{ArchState, AttrRegistry, AttrValue};
+    let mut c = crate::aarch64::arch_state::Aarch64ArchState::new();
+    c.ssbs = true;
+    let mut r = AttrRegistry::default();
+    c.register_attrs(&mut r);
+    assert_eq!(r.get("ssbs"), Some(&AttrValue::U64(1)));
+}
+
+// Reset must clear SSBS (neighbour: it is not left from a previous run).
+#[test]
+fn reset_clears_ssbs() {
+    use helm_core::ArchState;
+    let mut c = crate::aarch64::arch_state::Aarch64ArchState::new();
+    c.ssbs = true;
+    c.reset(0);
+    assert!(!c.ssbs);
+}
+
+// Named acceptance test for #361: write, read back, and SPSR save.
+#[test]
+fn ssbs_write_reads_back_and_is_saved_in_spsr() {
+    let (mut c, mut m) = cpu_with_code(&[MSR_SSBS_IMM1, MRS_SSBS_X0]);
+    step(&mut c, &mut m).unwrap();
+    step(&mut c, &mut m).unwrap();
+    assert_eq!(c.x[0], SSBS_BIT);
+    use crate::aarch64::exception::exception_entry;
+    c.vbar_el1 = 0x10_0000;
+    exception_entry(&mut c, 1, 0x15 << 26, 0);
+    assert_eq!((c.spsr_el1 >> 12) & 1, 1);
+}
