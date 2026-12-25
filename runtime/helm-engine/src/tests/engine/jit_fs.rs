@@ -388,3 +388,65 @@ fn jit_fs_paciasp_signs_lr_like_the_interpreter_when_qarma5_is_advertised() {
     assert_eq!(run(true, IMPDEF), (LR, 1));
     assert_eq!(run(false, IMPDEF), (LR, 1));
 }
+
+/// Switching the CPU model to one that advertises pointer authentication must
+/// not leave a block compiled under the old model running: PACIASP was built
+/// as a NOP while the vCPU advertised no PAuth, and the compiled block kept
+/// running that NOP after `set_cpu_model_with` made PACIASP sign LR, so the
+/// JIT diverged from the interpreter. Issue #296.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fs_cpu_model_change_to_pauth_recompiles_a_paciasp_compiled_as_a_nop() {
+    const LR: u64 = 0x1234_5670;
+    let code = [
+        0xD503_233F,                   // PACIASP
+        encode_add_imm(1, 0, 1, 5, 5), // ADD X5, X5, #1
+        encode_b(0),                   // B .
+    ];
+    let prepare = |sim: &mut HelmSim| {
+        let HelmSim::VirtualTiming(e) = sim else {
+            unreachable!()
+        };
+        let a = fs_a64(e);
+        a.apia_key = [0xec28_02d4_e0a4_88e9, 0x84be_85ce_9804_e94b];
+        a.sctlr_el1 |= 1 << 31; // EnIA
+        a.x[30] = LR;
+        a.x[5] = 0;
+        a.pc = 0x1000;
+    };
+    let run = |sim: &mut HelmSim, jit: bool| {
+        let HelmSim::VirtualTiming(e) = sim else {
+            unreachable!()
+        };
+        let stop = if jit { e.run_jit(64) } else { e.run(64) };
+        assert_eq!(stop, crate::StopReason::Quantum);
+        let a = fs_a64(e);
+        (a.x[30], a.read_x(5))
+    };
+    // What the interpreter makes of PACIASP under Armv8.3.
+    let mut interp = HelmSim::VirtualTiming(build_fs_mmu_engine(false, &code, |_, _| {}));
+    interp
+        .set_cpu_model_with("generic", Some("v8.3"), None)
+        .unwrap();
+    prepare(&mut interp);
+    let expected = run(&mut interp, false);
+    assert_ne!(expected.0, LR, "the interpreter must sign LR");
+
+    let mut jit = HelmSim::VirtualTiming(build_fs_mmu_engine(true, &code, |_, _| {}));
+    jit.set_cpu_model_with("cortex-a55", Some("v8.2"), None)
+        .unwrap();
+    prepare(&mut jit);
+    // The neighbouring case: with no model change the compiled NOP stays one.
+    assert_eq!(run(&mut jit, true), (LR, 1));
+    prepare(&mut jit);
+    assert_eq!(run(&mut jit, true), (LR, 1), "no model change: still a NOP");
+
+    jit.set_cpu_model_with("generic", Some("v8.3"), None)
+        .unwrap();
+    prepare(&mut jit);
+    assert_eq!(
+        run(&mut jit, true),
+        expected,
+        "must sign LR like the interpreter"
+    );
+}
