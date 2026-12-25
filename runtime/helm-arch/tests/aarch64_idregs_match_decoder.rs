@@ -198,3 +198,26 @@ fn mmfr0_still_advertises_asid16_and_the_4k_granule() {
         assert!(matches!(field(r, 0), 4 | 5), "{name}: PARange");
     }
 }
+
+/// ID_AA64PFR0_EL1.CSV2 was forced to 2 (FEAT_CSV2_2) on every model, but
+/// FEAT_CSV2_2 architecturally implies SCXTNUM_EL0/EL1/EL2 exist; none are
+/// modelled, so Linux's per-task SCXTNUM_EL0 switch hit an unimplemented
+/// sysreg. FEAT_CSV2 (=1) holds trivially for a non-speculative model and
+/// promises no extra registers. Issue #362.
+#[test]
+fn no_model_advertises_csv2_2_without_scxtnum_registers() {
+    for (name, a) in all_states() {
+        assert_eq!(field(a.id_aa64pfr0_el1, 56), 1, "{name}: CSV2");
+    }
+}
+
+/// The neighbouring claim that was right: CSV3=1 (no speculative data
+/// loads) stays, and CSV2_frac stays 0 so CSV2=1 is not read as CSV2_1p1/2.
+/// Issue #362.
+#[test]
+fn csv3_stays_advertised_and_csv2_frac_stays_clear() {
+    for (name, a) in all_states() {
+        assert_eq!(field(a.id_aa64pfr0_el1, 60), 1, "{name}: CSV3");
+        assert_eq!(field(a.id_aa64pfr1_el1, 32), 0, "{name}: CSV2_frac");
+    }
+}
