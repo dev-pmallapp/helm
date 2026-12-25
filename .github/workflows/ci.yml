@@ -70,6 +70,20 @@ jobs:
       - name: Run clippy on helm-hw-intc and helm-report test targets
         run: cargo clippy -p helm-hw-intc -p helm-report --all-targets -- -D warnings
 
+      # helm-jit's test targets, under every feature set the helm-jit features
+      # job builds (#173).
+      - name: Run clippy on helm-jit test targets
+        run: |
+          set -e
+          cargo clippy -p helm-jit --all-targets -- -D warnings
+          for f in "--no-default-features" \
+                   "--no-default-features --features backend-dynasm" \
+                   "--no-default-features --features backend-stencil" \
+                   "--no-default-features --features stats" \
+                   "--all-features"; do
+            cargo clippy -p helm-jit --all-targets $f -- -D warnings
+          done
+
   test:
     name: Test
     runs-on: ubuntu-latest
