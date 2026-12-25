@@ -105,7 +105,7 @@ This copies `lmbench/bin` to `/mnt/bin` in the share, boots, and prints
 
     scripts/bench/lmbench-compare.sh [BENCH_DIR]
 
-Runs one lmbench subset on QEMU (TCG) and on helm, each once, through
+Runs one lmbench subset on QEMU (TCG, pinned with `-accel tcg`, never KVM) and on helm, each once, through
 `qemu-smoke.sh` and `helm-smoke.sh`, and writes `report.md`, `report.csv` and
 both simulators' console and `run.sh` logs to
 `BENCH_DIR/results/<timestamp>/`. Missing images or lmbench binaries are

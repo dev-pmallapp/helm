@@ -45,7 +45,7 @@ for b, u, qv, hv, r in rows:
     out.append(f"| `{b}` | {u} | {fmt(qv)} | {fmt(hv)} | {'n/a' if r is None else f'{r:.3g}x'} |")
 out.append("")
 mode = "--jit" if meta.get("jit") else "interpreter"
-out.append(f"- QEMU (TCG, `-cpu max`): wall {meta['qemu_wall']} s, status {meta['qemu_status']}")
+out.append(f"- QEMU (`-accel tcg`, `-cpu max`): wall {meta['qemu_wall']} s, status {meta['qemu_status']}")
 ins = meta.get("helm_insns")
 out.append(f"- helm ({mode}): wall {meta['helm_wall']} s, "
            f"{'%s guest insns' % format(ins, ',') if ins else 'insn count n/a'}, status {meta['helm_status']}")
