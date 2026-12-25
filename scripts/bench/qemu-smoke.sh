@@ -31,7 +31,9 @@ fi
 
 log=$share/console.log
 rc=0
-timeout "${QEMU_TIMEOUT:-180}" qemu-system-aarch64 -M virt -cpu max -m 1G -nographic -no-reboot \
+# -accel tcg: always QEMU's software emulator, never KVM/HVF, so the QEMU column
+# measures TCG on every host (#202).
+timeout "${QEMU_TIMEOUT:-180}" qemu-system-aarch64 -M virt -accel tcg -cpu max -m 1G -nographic -no-reboot \
   -kernel "$bench/vmlinuz-virt" -initrd "$bench/bench-initramfs.gz" \
   -append "console=ttyAMA0" \
   -virtfs "local,path=$share,mount_tag=host0,security_model=none,id=host0" \
