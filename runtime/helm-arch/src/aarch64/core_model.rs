@@ -388,8 +388,8 @@ impl ArmCoreModel {
                 a.id_aa64isar1_el1 = 0x0000_0000_0000_0002;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
-                // BT=1 (BTI), SSBS=1
-                a.id_aa64pfr1_el1 = 0x0000_0000_0000_0011;
+                // BT=0: BTI executes as a NOP, no BTYPE/GP/BT0/BT1 (#360, #386). SSBS=1
+                a.id_aa64pfr1_el1 = 0x0000_0000_0000_0010;
                 // PARange=5, ASIDBits=2, BigEnd=0, TGran16=0, TGran64=0xF (the stage-1 walker is 4KB-only; #359), TGran4=0
                 a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1025;
             }
@@ -405,7 +405,8 @@ impl ArmCoreModel {
                 a.id_aa64isar1_el1 = 0x0000_0000_0000_0002;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
-                a.id_aa64pfr1_el1 = 0x0000_0000_0000_0012; // BT=2 (BTI-c), SSBS=1
+                // BT=0: BTI executes as a NOP (#360, #386). SSBS=1
+                a.id_aa64pfr1_el1 = 0x0000_0000_0000_0010;
                 a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1025;
             }
             Self::NeoverseV1 | Self::NeoverseN2 | Self::CortexA76 | Self::CortexA720 => {
