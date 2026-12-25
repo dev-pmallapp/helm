@@ -815,3 +815,13 @@ fn cas_and_ldar_still_decode_after_ldlar_fix() {
         "LDAR with Rs = 0 is not CAS"
     );
 }
+
+// CAS requires Rt2 == 31; an o2=1,o1=1 encoding with Rt2 != 31 is unallocated.
+#[test]
+fn cas_with_rt2_not_31_is_undefined() {
+    let raw = (0xC8A3_7C41 & !(31 << 10)) | (5 << 10);
+    match decode(raw, 0x1000) {
+        Ok(i) => assert_eq!(i.opcode, Opcode::Undefined),
+        Err(_) => {}
+    }
+}

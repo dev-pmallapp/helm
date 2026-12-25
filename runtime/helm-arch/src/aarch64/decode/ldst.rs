@@ -579,20 +579,31 @@ fn decode_ldst_exclusive(raw: u32, i: &mut Instruction) {
     i.sf = bit(raw, 30) != 0;
     i.size = bits(raw, 31, 30);
 
-    if o2 == 1 && o1 == 0 && o0 == 1 && rs == 31 && rt2 == 31 {
+    // o2=1, o1=0: LDAR/STLR (o0=1) and LDLAR/STLLR (o0=0). Rs and Rt2 are
+    // should-be-one fields and are ignored. LDLAR/STLLR reuse Ldar/Stlr: an
+    // acquire load / release store is stronger than LORegion ordering, and the
+    // LOR registers are not modelled (ID_AA64MMFR1.LO stays 0). See #316.
+    if o2 == 1 && o1 == 0 {
+        // Clear the SBO fields: the JIT reads a nonzero `rm` as a
+        // register-offset address.
+        i.rm = 0;
+        i.pair_second = 0;
         i.acquire = l == 1;
         i.release = l == 0;
         i.opcode = if l == 1 { Opcode::Ldar } else { Opcode::Stlr };
         return;
     }
 
+    // o2=1, o1=1: CAS/CASA/CASL/CASAL.
     if o2 == 1 {
         i.acquire = o1 != 0;
         i.release = o0 != 0;
         if rt2 == 31 {
             i.opcode = Opcode::Cas;
         } else {
-            i.opcode = Opcode::Casp;
+            // Rt2 must be 31 for CAS; the old Casp fallback here was not a
+            // real CASP encoding (CASP is o2=0, o1=1, size=0x).
+            i.opcode = Opcode::Undefined;
         }
         return;
     }
