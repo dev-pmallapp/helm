@@ -174,6 +174,45 @@ pub(super) fn active_regime(
     }
 }
 
+/// The VA a stage-1 translation actually uses once Top Byte Ignore is applied.
+///
+/// `EffectiveTBI` follows the pointer-authentication rules: in a two-range
+/// regime (EL1&0, and EL2&0 with `HCR_EL2.E2H`) VA bit 55 picks TBI0/TBID0
+/// (TCR bits 37/51) or TBI1/TBID1 (38/52); a single-range regime (EL2 with
+/// E2H=0, EL3) uses TBI bit 20 and TBID bit 29. TBID turns TBI off for
+/// instruction fetches. When TBI is effective, bits [63:56] are replaced by
+/// copies of bit 55 (two ranges) or by zeros (single range), so a tagged VA
+/// and its untagged twin select the same TTBR, TLB entry and table walk.
+/// Issue #332.
+#[inline]
+pub(super) fn canonical_va(
+    va: u64,
+    current_el: u8,
+    hcr_el2: u64,
+    tcr_el1: u64,
+    tcr_el2: u64,
+    tcr_el3: u64,
+    is_instr: bool,
+) -> u64 {
+    let (tcr, split) = match regime_el(current_el, hcr_el2) {
+        3 => (tcr_el3, false),
+        2 => (tcr_el2, hcr_el2 & HCR_E2H != 0),
+        _ => (tcr_el1, true),
+    };
+    let upper = (va >> 55) & 1;
+    let (tbi, tbid) = if split {
+        ((tcr >> (37 + upper)) & 1, (tcr >> (51 + upper)) & 1)
+    } else {
+        ((tcr >> 20) & 1, (tcr >> 29) & 1)
+    };
+    if tbi == 0 || (tbid != 0 && is_instr) {
+        return va;
+    }
+    const TAG: u64 = 0xFF << 56;
+    let top = if split && upper != 0 { TAG } else { 0 };
+    (va & !TAG) | top
+}
+
 #[inline]
 pub(super) fn va_in_lower_range(va: u64, tsz: u32) -> bool {
     let ia_bits = 64u32.saturating_sub(tsz);

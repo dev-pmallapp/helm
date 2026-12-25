@@ -18,7 +18,7 @@ mod tlb;
 mod walk;
 
 pub(crate) use regime::regime_el;
-use regime::{active_regime, select_ttbr, select_ttbr_single, Stage1Permissions};
+use regime::{active_regime, canonical_va, select_ttbr, select_ttbr_single, Stage1Permissions};
 use stage2::{walk_stage2_and_check, Stage2Regime};
 use tlb::{select_stage1_el1_ttbr, tlb_tag};
 use walk::{check_permissions, permits, walk};
@@ -150,6 +150,21 @@ impl MmuAccess {
     pub fn is_write(self) -> bool {
         matches!(self, MmuAccess::Write | MmuAccess::WriteUnpriv)
     }
+
+    /// Whether the access is an instruction fetch (`TBID` applies to these).
+    #[inline]
+    pub fn is_instr(self) -> bool {
+        matches!(self, MmuAccess::Execute)
+    }
+}
+
+/// Report a fault against the VA the guest issued, tag included. FAR[63:56]
+/// is UNKNOWN after a tagged access, so the original value is permitted.
+#[cold]
+fn with_original_va(mut f: MmuFault, va: u64) -> MmuFault {
+    f.va = va;
+    f.far = va;
+    f
 }
 
 /// Result of a successful address translation.
@@ -290,11 +305,20 @@ impl MmuFault {
 /// `mem` is used for physical memory reads (table walk accesses).
 pub fn translate(
     a: &Aarch64ArchState,
-    va: u64,
+    tagged_va: u64,
     access: MmuAccess,
     mem: &mut impl MemInterface,
     tlb: Option<&mut Tlb>,
 ) -> Result<TranslateResult, MmuFault> {
+    let va = canonical_va(
+        tagged_va,
+        a.current_el,
+        a.hcr_el2,
+        a.tcr_el1,
+        a.tcr_el2,
+        a.tcr_el3,
+        access.is_instr(),
+    );
     translate_inner(
         a.sctlr_el1,
         a.sctlr_el2,
@@ -316,6 +340,7 @@ pub fn translate(
         mem,
         tlb,
     )
+    .map_err(|f| with_original_va(f, tagged_va))
 }
 
 /// Like `translate()` but takes a `MmuConfig` snapshot instead of a full
@@ -325,6 +350,29 @@ pub fn translate(
 /// `Aarch64ArchState`.  Returns `(PA, MmuFault)` so callers can propagate
 /// the exact fault level and kind into ESR ISS fields.
 pub fn translate_cfg(
+    cfg: &MmuConfig,
+    tagged_va: u64,
+    access: MmuAccess,
+    mem: &mut impl MemInterface,
+    tlb: Option<&mut Tlb>,
+) -> Result<u64, MmuFault> {
+    // Canonicalise before the TLB lookup so a tagged VA and its untagged twin
+    // share entries (issue #332). The fault keeps the VA as the guest issued it.
+    let va = canonical_va(
+        tagged_va,
+        cfg.current_el,
+        cfg.hcr_el2,
+        cfg.tcr_el1,
+        cfg.tcr_el2,
+        cfg.tcr_el3,
+        access.is_instr(),
+    );
+    translate_cfg_canonical(cfg, va, access, mem, tlb).map_err(|f| with_original_va(f, tagged_va))
+}
+
+/// [`translate_cfg`] on a VA that already has TBI applied.
+#[inline]
+fn translate_cfg_canonical(
     cfg: &MmuConfig,
     va: u64,
     access: MmuAccess,
@@ -666,13 +714,15 @@ fn translate_stage1_el1_no_tlb(
 /// the IPA. The stage-1 tables are still read through stage 2 when it is on.
 pub fn translate_stage1_cfg(
     cfg: &MmuConfig,
-    va: u64,
+    tagged_va: u64,
     access: MmuAccess,
     mem: &mut impl MemInterface,
 ) -> Result<u64, MmuFault> {
     if cfg.sctlr_el1 & 1 == 0 {
-        return Ok(va);
+        return Ok(tagged_va);
     }
+    // The AT instruction is an EL1&0 data-side lookup: apply TBI0/TBI1.
+    let va = canonical_va(tagged_va, 1, 0, cfg.tcr_el1, 0, 0, false);
     let stage2 = (cfg.hcr_el2 & HCR_VM != 0).then_some(Stage2Regime {
         vtcr_el2: cfg.vtcr_el2,
         vttbr_el2: cfg.vttbr_el2,
@@ -688,6 +738,7 @@ pub fn translate_stage1_cfg(
         mem,
     )
     .map(|r| r.pa)
+    .map_err(|f| with_original_va(f, tagged_va))
 }
 
 #[cfg(test)]
