@@ -618,3 +618,72 @@ fn fs_vcpu_pick_on_one_vcpu_returns_it_until_it_sleeps() {
     assert_eq!(picks(&mut engine, 2), [None; 2]);
     assert_eq!(fs_board(&mut engine).next_vcpu, 5);
 }
+
+// ── Issue #296: the CPU model's architecture version sets PAuth ─────────
+
+/// `set_cpu_model` took only a model name, so what pointer authentication a
+/// machine advertised could not follow an architecture version or pick an
+/// algorithm. Every vCPU must get the same fields. Issue #296.
+#[test]
+fn set_cpu_model_with_an_arch_version_programs_pauth_on_every_vcpu() {
+    use crate::platform::arm_virt::ArmVirtGicVersion;
+    let mut engine = HelmEngine::new(
+        Isa::AArch64,
+        ExecMode::System,
+        VirtualTiming::new(1.0),
+        0x4000_0000,
+        64 << 20,
+    );
+    engine
+        .install_arm_virt_board(
+            64,
+            2,
+            ArmVirtGicVersion::V3,
+            Box::new(helm_devices::NullCharBackend),
+        )
+        .expect("install board");
+    let mut sim = HelmSim::VirtualTiming(engine);
+    // (ISAR1 APA, ISAR1 GPA, ISAR2 APA3, ISAR2 GPA3) of every vCPU.
+    let fields = |sim: &mut HelmSim| -> Vec<(u64, u64, u64, u64)> {
+        let HelmSim::VirtualTiming(e) = sim else {
+            unreachable!()
+        };
+        fs_board(e)
+            .vcpus
+            .iter()
+            .map(|v| {
+                let (i1, i2) = (v.arch.id_aa64isar1_el1, v.arch.id_aa64isar2_el1);
+                (i1 >> 4 & 0xF, i1 >> 24 & 0xF, i2 >> 12 & 0xF, i2 >> 8 & 0xF)
+            })
+            .collect()
+    };
+
+    sim.set_cpu_model("cortex-a55").unwrap();
+    assert_eq!(fields(&mut sim), vec![(0, 0, 0, 0); 2], "Armv8.2: no PAuth");
+
+    sim.set_cpu_model_with("cortex-a55", Some("v8.6"), None)
+        .unwrap();
+    assert_eq!(
+        fields(&mut sim),
+        vec![(5, 1, 0, 0); 2],
+        "QARMA5 level 5 (#296 user decision)"
+    );
+
+    sim.set_cpu_model_with("cortex-a55", Some("v8.7"), Some("qarma3"))
+        .unwrap();
+    assert_eq!(fields(&mut sim), vec![(0, 0, 5, 1); 2], "QARMA3 level 5");
+
+    // QARMA3 is selectable from Armv8.3 (user decision recorded on #296).
+    sim.set_cpu_model_with("cortex-a55", Some("v8.3"), Some("qarma3"))
+        .unwrap();
+    assert_eq!(fields(&mut sim), vec![(0, 0, 1, 1); 2], "QARMA3 at v8.3");
+    assert!(sim
+        .set_cpu_model_with("cortex-a55", Some("v8.2"), Some("qarma3"))
+        .is_err());
+    assert!(sim
+        .set_cpu_model_with("cortex-a55", Some("v7.0"), None)
+        .is_err());
+    assert!(sim
+        .set_cpu_model_with("cortex-a55", None, Some("impdef"))
+        .is_err());
+}
