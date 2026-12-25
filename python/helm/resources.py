@@ -188,6 +188,14 @@ class Resource:
     @property
     def is_present(self) -> bool:
         """True if the resource's primary file(s) exist locally."""
+        files = self._source.get("files")
+        if self._source["type"] == "archive" and files:
+            # The extract dir may be shared with other resources, so being
+            # non-empty proves nothing; every listed member must be there.
+            return all(
+                (self.base_dir / spec["dest"]).exists()
+                for spec in files.values()
+            )
         try:
             self.path()
             return True
@@ -239,14 +247,48 @@ def _download_file(entry: dict, assets_dir: Path) -> None:
         )
 
 
+def _extract_archive_files(
+    entry: dict, tf: tarfile.TarFile, extract_to: Path, files_spec: dict
+) -> None:
+    """Extract only the listed members, checking each one's sha256.
+
+    Used for kernels that live inside a permanent Alpine releases/ tarball
+    (#40): the tarball also holds every apk of the release, which the caller
+    does not want on disk.
+    """
+    names = {m.name.removeprefix("./"): m for m in tf.getmembers()}
+    extract_to.mkdir(parents=True, exist_ok=True)
+    for member_name, spec in files_spec.items():
+        member = names.get(member_name)
+        if member is None or not member.isfile():
+            raise HelmResourceError(
+                f"{entry['id']}: member {member_name!r} not in archive"
+            )
+        data = tf.extractfile(member).read()
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != spec["sha256"]:
+            raise HelmResourceError(
+                f"sha256 mismatch for {entry['id']} member {member_name}: "
+                f"expected {spec['sha256']}, got {actual}"
+            )
+        dest = extract_to / spec["dest"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+
+
 def _download_archive(entry: dict, assets_dir: Path) -> None:
     src = entry["source"]
     extract_to = assets_dir / src["extract_to"]
     expected = src.get("sha256")
     url = src["url"]
+    files_spec = src.get("files")
 
-    # Quick presence check: if extract dir has files, skip
-    if extract_to.is_dir() and any(extract_to.iterdir()):
+    # Quick presence check: if extract dir has files, skip.  With a files
+    # map the dir may be shared, so check the listed members instead.
+    if files_spec:
+        if all((extract_to / s["dest"]).exists() for s in files_spec.values()):
+            return
+    elif extract_to.is_dir() and any(extract_to.iterdir()):
         return
 
     with tempfile.NamedTemporaryFile(delete=False) as tmp:
@@ -262,6 +304,12 @@ def _download_archive(entry: dict, assets_dir: Path) -> None:
                     f"sha256 mismatch for archive {entry['id']}: "
                     f"expected {expected}, got {actual}"
                 )
+
+        if files_spec:
+            with tarfile.open(str(tmp_path)) as tf:
+                _extract_archive_files(entry, tf, extract_to, files_spec)
+            tmp_path.unlink(missing_ok=True)
+            return
 
         extract_to.mkdir(parents=True, exist_ok=True)
 
@@ -341,6 +389,11 @@ def _download_apk(entry: dict, assets_dir: Path) -> None:
 
 
 def _download_resource(entry: dict, assets_dir: Path) -> None:
+    reason = entry["source"].get("unavailable")
+    if reason:
+        raise HelmResourceError(
+            f"resource {entry['id']!r} is unavailable: {reason}"
+        )
     src_type = entry["source"]["type"]
     if src_type == "file":
         _download_file(entry, assets_dir)

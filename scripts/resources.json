@@ -1,7 +1,6 @@
 {
   "_comment": "helm-ng asset manifest. Each resource has an id, source URL(s), sha256, and local path.",
   "_version": 1,
-
   "resources": [
     {
       "id": "alpine-rpi-tarball",
@@ -17,12 +16,12 @@
     },
     {
       "id": "linux-rpi-kernel",
-      "description": "Alpine linux-rpi 6.12.67 kernel, initramfs, System.map, config, modloop",
+      "description": "Alpine linux-rpi 6.12.67 kernel, initramfs, System.map, config, modloop (from the alpine-rpi-3.23.3 release tarball)",
       "category": "boot",
       "architecture": "aarch64",
       "source": {
-        "type": "apk",
-        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/linux-rpi-6.12.67-r0.apk",
+        "type": "archive",
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-rpi-3.23.3-aarch64.tar.gz",
         "extract_to": "aarch64/boot/linux",
         "files": {
           "boot/vmlinuz-rpi": {
@@ -45,40 +44,42 @@
             "sha256": "98294435aa5790d6b1543cbbd3ec3002259da2639c258aa620c41a17362f08e0",
             "dest": "modloop-rpi"
           }
-        }
+        },
+        "sha256": "9c32cb6c7b171dbc35acea26589b4e4bf026a1da0f7a3540e9a19fdba1a7d6e9"
       }
     },
     {
       "id": "linux-lts-kernel",
-      "description": "Alpine linux-lts 6.18.7 kernel, initramfs, System.map, config, modloop, dtbs",
+      "description": "Alpine linux-lts 7.3.9 kernel, initramfs, System.map, config, modloop (from the alpine-netboot-3.25.1 release tarball; replaces the deleted 6.18.7 apk)",
       "category": "boot",
       "architecture": "aarch64",
       "source": {
-        "type": "apk",
-        "url": "https://dl-cdn.alpinelinux.org/alpine/edge/main/aarch64/linux-lts-6.18.7-r0.apk",
+        "type": "archive",
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-netboot-3.25.1-aarch64.tar.gz",
         "extract_to": "aarch64/boot/linux",
         "files": {
           "boot/vmlinuz-lts": {
-            "sha256": "3c1000279fdbe4eb5d3f7c8a59877ce1898ebd07c1eced55e6d2ad37cab32ee1",
+            "sha256": "89002cbaf8cb54b1bcd1d4ce1de50f9f357689327eb75dce1335e08c055f9341",
             "dest": "vmlinuz-lts"
           },
           "boot/initramfs-lts": {
-            "sha256": "2f81840fbd0186ee3556bbad8cc02107f0ecc16537069dbf00b44da3e9a933df",
+            "sha256": "0a5a452d61879848fc6967a3ca49373a24a77fe3521a73012ad2a955e1604cfc",
             "dest": "initramfs-lts"
           },
-          "boot/System.map-6.18.7-0-lts": {
-            "sha256": "15c41547d629b5fe0c8b9aa2c9b2bb7736ad3b04210acb47e9ffc987b653daa8",
-            "dest": "System.map-6.18.7-0-lts"
+          "boot/System.map-7.3.9-0-lts": {
+            "sha256": "cb053936c5045e9f09583441b3db7ba0f3fc01050d3386d30814372ad0758f6d",
+            "dest": "System.map-7.3.9-0-lts"
           },
-          "boot/config-6.18.7-0-lts": {
-            "sha256": "4403d1ae9e48844d12c2496de2a40d00b1555eccab632bf7b88a42e4286b9d9e",
-            "dest": "config-6.18.7-0-lts"
+          "boot/config-7.3.9-0-lts": {
+            "sha256": "ce66b6b7fddf5cb4ff9aed10b79efa8b38f0ae16c252979772176bcdaa083915",
+            "dest": "config-7.3.9-0-lts"
           },
           "boot/modloop-lts": {
-            "sha256": "bf96d959916b3f282bb23f22738a6f52269913da3d7e2697e39a351d613c4613",
+            "sha256": "46e143e31cd83dbe8480ec347714951387cd80dce7cea733a9d0881526954248",
             "dest": "modloop-lts"
           }
-        }
+        },
+        "sha256": "de48e57d6fa493c53e2da7b10ba1b6304709913895bf51afcab921d47a2c1e6d"
       }
     },
     {
@@ -190,7 +191,8 @@
         "type": "file",
         "url": "https://l4re.org/download/snapshots/pre-built-images/arm64/ramdisk-armv8-64.cpio.xz",
         "sha256": "0d8ded788b23afa5faea1aad006eb644e167d5209a1d2d8e5eed7227e244a552",
-        "dest": "aarch64/boot/l4re/ramdisk-armv8-64.cpio.xz"
+        "dest": "aarch64/boot/l4re/ramdisk-armv8-64.cpio.xz",
+        "unavailable": "l4re.org no longer publishes this ramdisk (the pre-built-images listing has no ramdisk files); no replacement URL is pinned"
       }
     },
     {
@@ -202,7 +204,8 @@
         "type": "file",
         "url": "https://l4re.org/download/snapshots/pre-built-images/arm64/ramdisk-riscv64.cpio.xz",
         "sha256": "ab731a0d2b46f3ec436249da8c83eb26508a3b389e33e12a91f67bcbb8be62a1",
-        "dest": "aarch64/boot/l4re/ramdisk-riscv64.cpio.xz"
+        "dest": "aarch64/boot/l4re/ramdisk-riscv64.cpio.xz",
+        "unavailable": "l4re.org no longer publishes this ramdisk (the pre-built-images listing has no ramdisk files); no replacement URL is pinned"
       }
     },
     {
@@ -212,8 +215,8 @@
       "architecture": "x86_64",
       "source": {
         "type": "file",
-        "url": "https://l4re.org/download/snapshots/pre-built-images/tools/l4image",
-        "sha256": "b86821ddbb89c53c56dca5ce33794b168e83790a3f907da867415cb295ba3446",
+        "url": "https://l4re.org/download/snapshots/pre-built-images/l4image",
+        "sha256": "14a5ccdd67e7b6ce108b3c96cc4bdb2cdf053a25b8cd010102a604887418561d",
         "dest": "aarch64/boot/l4re/l4image"
       }
     },
