@@ -610,19 +610,20 @@ pub fn exec_ldst(
             let old = mem
                 .read(addr, sz, AccessType::Atomic)
                 .map_err(|e| mem_fault_load(e, addr))?;
-            let expect = a.read_x(insn.rd) & mask;
+            // Rs (insn.rm) is the expected value, Rt (insn.rd) the new one (#378).
+            let expect = a.read_x(insn.rm) & mask;
             if (old & mask) == expect {
                 write_mem(
                     a,
                     mem,
                     addr,
                     sz,
-                    a.read_x(insn.rm) & mask,
+                    a.read_x(insn.rd) & mask,
                     AccessType::Atomic,
                 )
                 .map_err(|e| mem_fault_store(e, addr))?;
             }
-            a.write_x(insn.rd, old & mask);
+            a.write_x(insn.rm, old & mask);
         }
         // CASP: compare-and-swap a register pair (#367). Rs (insn.rm) is the
         // expected/old pair, Rt (insn.rd) the new pair. Like LDXP/CAS here, no

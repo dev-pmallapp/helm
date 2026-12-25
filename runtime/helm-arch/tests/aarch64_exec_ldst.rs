@@ -699,3 +699,71 @@ fn casp_leaves_memory_unchanged_when_either_half_differs() {
     assert_eq!((a.read_x(0), a.read_x(1)), (0x1111_1111, 0x2222_2222));
     assert_eq!((a.read_x(2), a.read_x(3)), (0xAAAA, 0xBBBB));
 }
+
+// ── CAS (#378) ────────────────────────────────────────────────────────────────
+// The decoder puts Rt in `rd` and Rs in `rm`, but the Cas executor arm read the
+// expected value from `rd`, stored `rm`, and wrote the old value to `rd`: Rs and
+// Rt were swapped. No executor test ever covered Cas, so nothing noticed.
+// CAS compares memory with Rs, stores Rt on a match, and always returns the old
+// value (zero-extended for B/H/W) in Rs, leaving Rt unchanged.
+
+const CAS_X: u32 = 0xC8A3_7C41; // CAS  X3, X1, [X2]
+const CAS_W: u32 = 0x88A3_7C41; // CAS  W3, W1, [X2]
+const CAS_H: u32 = 0x48A3_7C41; // CASH W3, W1, [X2]
+const CAS_B: u32 = 0x08A3_7C41; // CASB W3, W1, [X2]
+
+fn cas_run(insn: u32, mem_val: u64, rs: u64, rt: u64) -> (Aarch64ArchState, TestMem) {
+    let (mut a, mut mem) = setup();
+    a.write_x(2, DATA);
+    write_u64(&mut mem, DATA, mem_val);
+    a.write_x(3, rs);
+    a.write_x(1, rt);
+    step(&mut a, &mut mem, insn);
+    (a, mem)
+}
+
+#[test]
+fn cas_encodings_decode_as_cas_with_rs_in_rm_and_rt_in_rd() {
+    for w in [CAS_X, CAS_W, CAS_H, CAS_B] {
+        let i = helm_arch::aarch64::decode::decode(w, 0).expect("decodes");
+        assert_eq!(i.opcode, Opcode::Cas, "{w:#x}");
+        assert_eq!((i.rm, i.rd, i.rn), (3, 1, 2), "{w:#x}: Rs=3 Rt=1 Rn=2");
+    }
+}
+
+#[test]
+fn cas_compares_rs_stores_rt_and_returns_old_in_rs() {
+    // X form, match.
+    let (a, mut mem) = cas_run(CAS_X, 5, 5, 9);
+    assert_eq!(read_u64(&mut mem, DATA), 9, "match stores Rt");
+    assert_eq!((a.read_x(3), a.read_x(1)), (5, 9), "Rs=old, Rt unchanged");
+
+    // X form, mismatch.
+    let (a, mut mem) = cas_run(CAS_X, 7, 5, 9);
+    assert_eq!(read_u64(&mut mem, DATA), 7, "mismatch leaves memory");
+    assert_eq!((a.read_x(3), a.read_x(1)), (7, 9), "Rs=old, Rt unchanged");
+
+    // W form: upper bits of Rs are ignored for the compare; old is zero-extended.
+    let (a, mut mem) = cas_run(CAS_W, 0xAAAA_AAAA_1234_5678, 0xFFFF_FFFF_1234_5678, 9);
+    assert_eq!(read_u64(&mut mem, DATA), 0xAAAA_AAAA_0000_0009);
+    assert_eq!((a.read_x(3), a.read_x(1)), (0x1234_5678, 9));
+    let (a, mut mem) = cas_run(CAS_W, 0xAAAA_AAAA_1234_5678, 0x1234_5679, 9);
+    assert_eq!(read_u64(&mut mem, DATA), 0xAAAA_AAAA_1234_5678);
+    assert_eq!((a.read_x(3), a.read_x(1)), (0x1234_5678, 9));
+
+    // H form.
+    let (a, mut mem) = cas_run(CAS_H, 0xBBBB_ABCD, 0xFFFF_ABCD, 0x1_0007);
+    assert_eq!(read_u64(&mut mem, DATA), 0xBBBB_0007);
+    assert_eq!((a.read_x(3), a.read_x(1)), (0xABCD, 0x1_0007));
+    let (a, mut mem) = cas_run(CAS_H, 0xBBBB_ABCD, 0xABCE, 7);
+    assert_eq!(read_u64(&mut mem, DATA), 0xBBBB_ABCD);
+    assert_eq!((a.read_x(3), a.read_x(1)), (0xABCD, 7));
+
+    // B form.
+    let (a, mut mem) = cas_run(CAS_B, 0xCCCC_CC42, 0xFFFF_FF42, 0x107);
+    assert_eq!(read_u64(&mut mem, DATA), 0xCCCC_CC07);
+    assert_eq!((a.read_x(3), a.read_x(1)), (0x42, 0x107));
+    let (a, mut mem) = cas_run(CAS_B, 0xCCCC_CC42, 0x43, 7);
+    assert_eq!(read_u64(&mut mem, DATA), 0xCCCC_CC42);
+    assert_eq!((a.read_x(3), a.read_x(1)), (0x42, 7));
+}
