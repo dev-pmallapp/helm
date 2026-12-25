@@ -35,6 +35,34 @@ pub(super) fn decode_ldst(raw: u32, i: &mut Instruction) {
         return;
     }
 
+    // ── RCPC2 (v8.4): LDAPUR* / STLUR* — unscaled imm9, split on opc ─────
+    // Must precede the PRFM test below, which would otherwise claim
+    // size=11 opc=10 (unallocated here) as a prefetch. Issue #358.
+    if bits(raw, 29, 24) == 0b011001 && bit(raw, 21) == 0 && bits(raw, 11, 10) == 0b00 {
+        i.imm = sext(bits(raw, 20, 12) as u64, 9);
+        // sf selects the 64-bit register form (Xt) for plain and
+        // sign-extending-to-64 variants.
+        let (op, sf) = match (size, opc) {
+            (0, 0b00) => (Opcode::StlurB, false),
+            (0, 0b01) => (Opcode::LdapurB, false),
+            (0, 0b10) => (Opcode::LdapursB, true),
+            (0, 0b11) => (Opcode::LdapursB, false),
+            (1, 0b00) => (Opcode::StlurH, false),
+            (1, 0b01) => (Opcode::LdapurH, false),
+            (1, 0b10) => (Opcode::LdapursH, true),
+            (1, 0b11) => (Opcode::LdapursH, false),
+            (2, 0b00) => (Opcode::Stlur, false),
+            (2, 0b01) => (Opcode::Ldapur, false),
+            (2, 0b10) => (Opcode::LdapursW, true),
+            (3, 0b00) => (Opcode::Stlur, true),
+            (3, 0b01) => (Opcode::Ldapur, true),
+            _ => (Opcode::Undefined, false),
+        };
+        i.opcode = op;
+        i.sf = sf;
+        return;
+    }
+
     // ── PRFM (prefetch memory): size=11, V=0, opc=10, unsigned-offset ─────
     if size == 0b11 && v == 0 && opc == 0b10 && bit(raw, 24) == 1 {
         i.opcode = Opcode::Prfm;
@@ -103,32 +131,6 @@ pub(super) fn decode_ldst(raw: u32, i: &mut Instruction) {
     // ── Register offset: bits[24] = 0, bit[21] = 1, bits[11:10]=10 ───────
     if bit(raw, 24) == 0 && bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b10 {
         decode_ldst_reg_offset(raw, i);
-        return;
-    }
-
-    // ── RCPC2 (v8.4): LDAPUR / STLUR — load/store-release unscaled imm ────
-    if bits(raw, 29, 24) == 0b011001 && bit(raw, 21) == 0 && bits(raw, 11, 10) == 0b00 {
-        // LDAPUR family
-        let imm9 = bits(raw, 20, 12);
-        i.imm = sext(imm9 as u64, 9);
-        i.sf = size == 3;
-        i.opcode = match size {
-            0 => Opcode::LdapurB,
-            1 => Opcode::LdapurH,
-            _ => Opcode::Ldapur,
-        };
-        return;
-    }
-    if bits(raw, 29, 24) == 0b011000 && bit(raw, 21) == 0 && bits(raw, 11, 10) == 0b00 {
-        // STLUR family
-        let imm9 = bits(raw, 20, 12);
-        i.imm = sext(imm9 as u64, 9);
-        i.sf = size == 3;
-        i.opcode = match size {
-            0 => Opcode::StlurB,
-            1 => Opcode::StlurH,
-            _ => Opcode::Stlur,
-        };
         return;
     }
 

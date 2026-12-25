@@ -53,9 +53,8 @@ pub fn execute(
         | Stlxr | Ldxp | Ldaxp | Stxp | Stlxp | Clrex | LdrLit | LdrswLit | LdrSimd | StrSimd
         | LdurSimd | SturSimd | LdpSimd | StpSimd | Ldar | Stlr | Ldadd | Ldclr | Ldeor | Ldset
         | LdSmax | LdSmin | LdUmax | LdUmin | Swp | Cas | Casp | Prfm | DcZva | Ldapr | Ldaprh
-        | Ldaprb | LdapurB | LdapurH | Ldapur | StlurB | StlurH | Stlur => {
-            ldst::exec_ldst(insn, a, mem)
-        }
+        | Ldaprb | LdapurB | LdapurH | Ldapur | StlurB | StlurH | Stlur | LdapursB | LdapursH
+        | LdapursW => ldst::exec_ldst(insn, a, mem),
         B | Bl | Br | Blr | Ret | BCond | Cbz | Cbnz | Tbz | Tbnz | Svc | Brk | Nop | Wfe | Sev
         | Sevl | Wfi | Dmb | Dsb | Isb | Esb | Sb | Eret | Hvc | Smc | Yield | MsrImm | Bti
         | RetAut | BrAut | BlrAut | BrAutZ | BlrAutZ | EretAut => {

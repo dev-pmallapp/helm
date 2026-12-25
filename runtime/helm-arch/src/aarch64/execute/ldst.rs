@@ -681,6 +681,25 @@ pub fn exec_ldst(
                 .map_err(|e| mem_fault_load(e, ea))?;
             a.write_x(insn.rd, val);
         }
+        LdapursB | LdapursH | LdapursW => {
+            let base = a.read_xsp(insn.rn);
+            let ea = base.wrapping_add(insn.imm as u64);
+            let sz = match insn.opcode {
+                Opcode::LdapursB => 1,
+                Opcode::LdapursH => 2,
+                _ => 4,
+            };
+            let raw_val = mem
+                .read(ea, sz, AccessType::Load)
+                .map_err(|e| mem_fault_load(e, ea))?;
+            let extended = sign_extend(raw_val, sz);
+            let val = if insn.sf {
+                extended
+            } else {
+                extended & 0xFFFF_FFFF
+            };
+            a.write_x(insn.rd, val);
+        }
         StlurB | StlurH | Stlur => {
             let base = a.read_xsp(insn.rn);
             let ea = base.wrapping_add(insn.imm as u64);
