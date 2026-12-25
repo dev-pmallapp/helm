@@ -547,6 +547,8 @@ pub fn read_sysreg(a: &mut Aarch64ArchState, encoded: u32) -> u64 {
         //  stack is reached only via X31 with SPSel=1.)
         // DAIF (3, 3, 4, 2, 1)
         0b11_011_0100_0010_001 => (a.daif as u64) << 6,
+        // DIT (3, 3, 4, 2, 5): PSTATE.DIT in bit 24 (FEAT_DIT, #315)
+        0b11_011_0100_0010_101 => u64::from(a.dit) << 24,
         // CurrentEL (3, 0, 4, 2, 2)
         0b11_000_0100_0010_010 => (a.current_el as u64) << 2,
         // PAR_EL1 (3, 0, 7, 4, 0)
@@ -905,6 +907,8 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
         0b11_000_1101_0000_001 => a.contextidr_el1 = val,
         // DAIF
         0b11_011_0100_0010_001 => a.daif = ((val >> 6) & 0xF) as u32,
+        // DIT: only bit 24 is defined (FEAT_DIT, #315)
+        0b11_011_0100_0010_101 => a.dit = (val >> 24) & 1 != 0,
         // PAR_EL1
         0b11_000_0111_0100_000 => a.par_el1 = val,
         // AMAIR_EL1
