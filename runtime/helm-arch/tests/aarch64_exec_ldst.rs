@@ -518,3 +518,97 @@ fn ldp_q_offset_loads_from_base_plus_offset() {
         0x9999_AAAA_BBBB_CCCCu128 | (0xDDDD_EEEE_FFFF_0001u128 << 64)
     );
 }
+
+// ── RCPC2 LDAPUR / STLUR / LDAPURS* (issue #358) ───────────────────────────────
+//
+// The LDAPR/STLR unscaled-immediate class shares one encoding space
+// (bits[29:24] = 011001) and is split by `opc`, bits[23:22]. The decoder
+// ignored `opc` and labelled every match LDAPUR*, so STLUR executed as a load
+// into Rt (clobbering the register it should have stored) and the
+// sign-extending LDAPURS* forms zero-extended. A "011000" STLUR arm existed
+// but was unreachable because the literal-load test above it claimed the
+// bit pattern first. Issue #358.
+
+/// LDAPR/STLR unscaled-immediate class: size, opc, imm9, Rn, Rt.
+fn encode_rcpc2_unscaled(size: u32, opc: u32, imm9: i32, rn: u32, rt: u32) -> u32 {
+    (size << 30) | (0b011001 << 24) | (opc << 22) | (((imm9 as u32) & 0x1FF) << 12) | (rn << 5) | rt
+}
+
+#[test]
+fn stlur_stores_and_ldapur_loads() {
+    // STLUR X1,[X2,#0] must write memory and leave X1 alone.
+    let (mut a, mut m) = setup();
+    a.write_x(1, 0x1122_3344_5566_7788);
+    a.write_x(2, DATA);
+    write_u64(&mut m, DATA, 0xDEAD_BEEF_DEAD_BEEF);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(3, 0b00, 0, 2, 1));
+    assert_eq!(read_u64(&mut m, DATA), 0x1122_3344_5566_7788);
+    assert_eq!(a.read_x(1), 0x1122_3344_5566_7788);
+
+    // Neighbour: LDAPUR X1,[X2] still loads.
+    a.write_x(1, 0);
+    write_u64(&mut m, DATA, 0xCAFE_F00D_0123_4567);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(3, 0b01, 0, 2, 1));
+    assert_eq!(a.read_x(1), 0xCAFE_F00D_0123_4567);
+
+    // W form: STLUR W1 stores 32 bits only; LDAPUR W1 zero-extends.
+    a.write_x(1, 0xFFFF_FFFF_1234_5678);
+    write_u64(&mut m, DATA, u64::MAX);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(2, 0b00, 0, 2, 1));
+    assert_eq!(read_u64(&mut m, DATA), 0xFFFF_FFFF_1234_5678);
+    assert_eq!(a.read_x(1), 0xFFFF_FFFF_1234_5678);
+    write_u64(&mut m, DATA, 0xFFFF_FFFF_8000_0001);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(2, 0b01, 0, 2, 1));
+    assert_eq!(a.read_x(1), 0x8000_0001);
+
+    // STLURB / STLURH with a negative imm9 (base DATA+16, offset -16).
+    a.write_x(1, 0xAABB_CCDD_EEFF_1122);
+    a.write_x(2, DATA + 16);
+    write_u64(&mut m, DATA, 0);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(0, 0b00, -16, 2, 1));
+    assert_eq!(read_u64(&mut m, DATA), 0x22);
+    assert_eq!(a.read_x(1), 0xAABB_CCDD_EEFF_1122);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(1, 0b00, -16, 2, 1));
+    assert_eq!(read_u64(&mut m, DATA), 0x1122);
+    assert_eq!(a.read_x(1), 0xAABB_CCDD_EEFF_1122);
+
+    // STLUR WZR stores zero (Rt=31 is the zero register).
+    write_u64(&mut m, DATA, u64::MAX);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(3, 0b00, -16, 2, 31));
+    assert_eq!(read_u64(&mut m, DATA), 0);
+}
+
+#[test]
+fn ldapurs_sign_extends() {
+    let (mut a, mut m) = setup();
+    a.write_x(2, DATA);
+    write_u64(&mut m, DATA, 0xFFFF_FFFF_8000_8080);
+
+    // Neighbour: LDAPURB of 0x80 still zero-extends.
+    step(&mut a, &mut m, encode_rcpc2_unscaled(0, 0b01, 0, 2, 1));
+    assert_eq!(a.read_x(1), 0x80);
+    // Neighbour: LDAPURH of 0x8080 still zero-extends.
+    step(&mut a, &mut m, encode_rcpc2_unscaled(1, 0b01, 0, 2, 1));
+    assert_eq!(a.read_x(1), 0x8080);
+
+    // LDAPURSB Xt / Wt.
+    step(&mut a, &mut m, encode_rcpc2_unscaled(0, 0b10, 0, 2, 1));
+    assert_eq!(a.read_x(1), 0xFFFF_FFFF_FFFF_FF80);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(0, 0b11, 0, 2, 1));
+    assert_eq!(a.read_x(1), 0x0000_0000_FFFF_FF80);
+
+    // LDAPURSH Xt / Wt.
+    step(&mut a, &mut m, encode_rcpc2_unscaled(1, 0b10, 0, 2, 1));
+    assert_eq!(a.read_x(1), 0xFFFF_FFFF_FFFF_8080);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(1, 0b11, 0, 2, 1));
+    assert_eq!(a.read_x(1), 0x0000_0000_FFFF_8080);
+
+    // LDAPURSW Xt.
+    step(&mut a, &mut m, encode_rcpc2_unscaled(2, 0b10, 0, 2, 1));
+    assert_eq!(a.read_x(1), 0xFFFF_FFFF_8000_8080);
+
+    // Positive values are unchanged, and a positive imm9 offset is honoured.
+    write_u64(&mut m, DATA + 8, 0x7F);
+    step(&mut a, &mut m, encode_rcpc2_unscaled(0, 0b10, 8, 2, 1));
+    assert_eq!(a.read_x(1), 0x7F);
+}

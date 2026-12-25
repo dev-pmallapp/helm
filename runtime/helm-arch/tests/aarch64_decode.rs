@@ -753,3 +753,23 @@ fn unallocated_o3_set_atomic_is_undefined() {
     // o3=1, opc=001 is unallocated; it must not fall into SWP.
     assert_eq!(opcode_of(0xF821_9041), Opcode::Undefined);
 }
+
+// ── RCPC2 unscaled class: unallocated opc values (issue #358) ──────────────────
+//
+// The decoder ignored `opc` for bits[29:24]=011001, so encodings the Arm ARM
+// leaves unallocated decoded as LDAPUR. Issue #358.
+
+fn rcpc2_unscaled(size: u32, opc: u32) -> u32 {
+    (size << 30) | (0b011001 << 24) | (opc << 22) | (2 << 5) | 1
+}
+
+#[test]
+fn rcpc2_unscaled_unallocated_size_opc_combinations_are_undefined() {
+    // size=11 opc=10/11 and size=10 opc=11.
+    assert_eq!(opcode_of(rcpc2_unscaled(3, 0b10)), Opcode::Undefined);
+    assert_eq!(opcode_of(rcpc2_unscaled(3, 0b11)), Opcode::Undefined);
+    assert_eq!(opcode_of(rcpc2_unscaled(2, 0b11)), Opcode::Undefined);
+    // Neighbours stay allocated.
+    assert_eq!(opcode_of(rcpc2_unscaled(3, 0b01)), Opcode::Ldapur);
+    assert_eq!(opcode_of(rcpc2_unscaled(3, 0b00)), Opcode::Stlur);
+}
