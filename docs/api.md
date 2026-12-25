@@ -1041,7 +1041,7 @@ Key methods and properties:
 | `stats()` | Return a small dictionary containing `insn_count`, `tick_count`, `virtual_cycles`, `sim_freq`, and derived `ipc`. In AArch64 FS it also has `guest_counter_ticks` (the generic counter, `CNTVCT_EL0`), `guest_counter_freq` (`CNTFRQ_EL0`) and `guest_seconds`, the time the guest itself sees; `sim_freq` is a nominal 1 GHz and is not the guest's clock. |
 | `guest_seconds` | Property: guest time in seconds (`CNTVCT_EL0` / `CNTFRQ_EL0`), `None` outside AArch64 FS. |
 | `pc`, `insn_count`, `current_cycles` | Read-only execution state exposed as properties. |
-| `set_cpu_model(model, arch_version=None, pauth=None)` | Select the architectural CPU model exposed through ID registers. `arch_version` (`"v8.0"` .. `"v9.5"`) overrides the model's Arm architecture version and decides the advertised pointer authentication: none before v8.3, FEAT_PAuth from v8.3, FEAT_PAuth2 + FPAC from v8.6. `pauth` picks the PAC algorithm, `"qarma5"` (default) or `"qarma3"` (v8.7 and up). Compiled JIT code is dropped. |
+| `set_cpu_model(model, arch_version=None, pauth=None)` | Select the architectural CPU model exposed through ID registers. `arch_version` (`"v8.0"` .. `"v9.5"`) overrides the model's Arm architecture version and decides the advertised pointer authentication: none before v8.3, FEAT_PAuth from v8.3, FEAT_PAuth2 + FPAC + FPACCOMBINE from v8.6. `pauth` picks the PAC algorithm, `"qarma5"` (default) or `"qarma3"` (v8.3 and up). Compiled JIT code is dropped. |
 | `add_plugin(name, args="")` | Install a built-in plugin such as `stub-tracer`, `syscall-trace`, `cache`, or `mem-trace`. |
 
 When `System(mode="fs")` relies on the built-in `arm-virt` platform path,

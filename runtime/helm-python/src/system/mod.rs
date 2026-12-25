@@ -490,7 +490,7 @@ impl HelmSystem {
     /// `arch_version` overrides the model's Arm architecture version
     /// (`"v8.3"`, `"v9.3"`, ...), which decides the pointer authentication the
     /// CPU advertises; `pauth` picks its algorithm, `"qarma5"` (default) or
-    /// `"qarma3"` (Armv8.7 and up).
+    /// `"qarma3"` (Armv8.3 and up).
     #[pyo3(signature = (model, arch_version = None, pauth = None))]
     fn set_cpu_model(
         &mut self,

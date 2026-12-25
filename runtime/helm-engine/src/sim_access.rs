@@ -201,10 +201,10 @@ impl HelmSim {
 
     /// Apply an ARM core model at an architecture version (`"v8.3"`,
     /// `"v9.3"`; default: the model's own) with a pointer-authentication
-    /// algorithm (`"qarma5"`, the default, or `"qarma3"`, Armv8.7 and up).
+    /// algorithm (`"qarma5"`, the default, or `"qarma3"`, Armv8.3 and up).
     /// The version decides which pointer authentication is advertised: none
-    /// before v8.3, FEAT_PAuth from v8.3, FEAT_PAuth2 with FEAT_FPAC from
-    /// v8.6. Issue #296.
+    /// before v8.3, FEAT_PAuth from v8.3, FEAT_PAuth2 + FEAT_FPAC +
+    /// FEAT_FPACCOMBINE from v8.6. Issue #296.
     pub fn set_cpu_model_with(
         &mut self,
         model_name: &str,

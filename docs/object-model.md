@@ -231,7 +231,7 @@ The most important methods exposed through `System` today are:
 - `run(max_insns) -> str`
 - `load_elf(binary, argv=None, envp=None)`
 - `load_kernel(kernel, dtb=None, dtb_bytes=None, initrd=None, append=None, num_cpus=1, gic_version="v3")`
-- `set_cpu_model(model, arch_version=None, pauth=None)` (`arch_version` `"v8.0"`..`"v9.5"` decides the advertised pointer authentication: none before v8.3, FEAT_PAuth from v8.3, PAuth2+FPAC from v8.6; `pauth` is `"qarma5"` (default) or `"qarma3"`)
+- `set_cpu_model(model, arch_version=None, pauth=None)` (`arch_version` `"v8.0"`..`"v9.5"` decides the advertised pointer authentication: none before v8.3, FEAT_PAuth from v8.3, PAuth2+FPAC+FPACCOMBINE from v8.6; `pauth` is `"qarma5"` (default) or `"qarma3"`)
 - `set_tick_scale(scale)`
 - `add_plugin(name, args="")` (deprecated legacy callback-plugin path; prefer `observe(...)`)
 - `observe(...)`

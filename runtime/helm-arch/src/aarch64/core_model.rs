@@ -40,12 +40,12 @@ const ID_AA64ISAR1_PAUTH_MASK: u64 = (0xF << ID_AA64ISAR1_APA_SHIFT)
 const ID_AA64ISAR2_PAUTH_MASK: u64 =
     (0xF << ID_AA64ISAR2_APA3_SHIFT) | (0xF << ID_AA64ISAR2_GPA3_SHIFT);
 
-/// Whether `version` may advertise `alg`: QARMA3 (FEAT_PACQARMA3) arrives
-/// with Armv8.7.
+/// Whether `version` may advertise `alg`: QARMA3 (FEAT_PACQARMA3) is
+/// selectable wherever pointer authentication is advertised, from Armv8.3.
 pub fn check_pauth_algorithm(version: ArmArchVersion, alg: PacAlgorithm) -> Result<(), String> {
-    if alg == PacAlgorithm::Qarma3 && version.v8_level() < 7 {
+    if alg == PacAlgorithm::Qarma3 && version.v8_level() < 3 {
         return Err(format!(
-            "QARMA3 pointer authentication needs Armv8.7 or later, not {version}"
+            "QARMA3 pointer authentication needs Armv8.3 or later, not {version}"
         ));
     }
     Ok(())
@@ -54,15 +54,15 @@ pub fn check_pauth_algorithm(version: ArmArchVersion, alg: PacAlgorithm) -> Resu
 /// The pointer-authentication ID fields an Armv`version` core with `alg`
 /// advertises, as (ID_AA64ISAR1_EL1 bits, ID_AA64ISAR2_EL1 bits):
 /// nothing before v8.3 (FEAT_PAuth), FEAT_PAuth (level 1) from v8.3, and
-/// FEAT_PAuth2 with FEAT_FPAC (level 4) from v8.6, where PAuth2 becomes
-/// mandatory. Generic authentication is advertised with the same algorithm.
+/// FEAT_PAuth2 + FEAT_FPAC + FEAT_FPACCOMBINE (level 5) from v8.6, where
+/// PAuth2 becomes mandatory. Generic authentication is advertised with the same algorithm.
 /// Only the architected algorithms are offered.
 pub fn pauth_id_fields(version: ArmArchVersion, alg: PacAlgorithm) -> (u64, u64) {
     let v8 = version.v8_level();
     if v8 < 3 {
         return (0, 0);
     }
-    let level = if v8 >= 6 { 4 } else { 1 };
+    let level = if v8 >= 6 { 5 } else { 1 };
     match alg {
         PacAlgorithm::Qarma5 => (
             (level << ID_AA64ISAR1_APA_SHIFT) | (1 << ID_AA64ISAR1_GPA_SHIFT),

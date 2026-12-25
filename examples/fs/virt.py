@@ -219,10 +219,10 @@ def parse_args():
     p.add_argument("--arch-version", default=None, metavar="VER",
                    help="Arm architecture version for the CPU model, v8.0 .. v9.5 "
                         "(default: the model's own). Pointer authentication is "
-                        "advertised from v8.3, PAuth2+FPAC from v8.6")
+                        "advertised from v8.3, PAuth2+FPAC+FPACCOMBINE from v8.6")
     p.add_argument("--pauth", default=None, choices=("qarma5", "qarma3"),
                    help="pointer-authentication algorithm when the version has "
-                        "it (default qarma5; qarma3 needs v8.7+)")
+                        "it (default qarma5; qarma3 needs v8.3+)")
     p.add_argument("--machine", default="arm-virt",
                    help="Machine/platform type (use --machine help to list). Default: arm-virt")
     p.add_argument("--timing", default="virtual",
