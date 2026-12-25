@@ -57,7 +57,10 @@ pub fn arm_virt_boot_policy_from_override(
 }
 
 mod build;
+mod console_mux;
 mod pci;
+#[cfg(unix)]
+mod raw_tty;
 mod stdio;
 #[cfg(test)]
 mod tests;
