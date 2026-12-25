@@ -247,7 +247,7 @@ impl ArmCoreModel {
             Self::NeoverseV1 => "Neoverse V1 server-class OoO (ARMv8.4, PAuth)",
             Self::NeoverseN2 => "Neoverse N2 server-class OoO (ARMv9.0, PAuth)",
             Self::CortexA76 => "Cortex-A76 OoO (ARMv8.2)",
-            Self::CortexA720 => "Cortex-A720 OoO (ARMv9.2, PAuth2+FPAC)",
+            Self::CortexA720 => "Cortex-A720 OoO (ARMv9.2, PAuth2+FPAC+FPACCOMBINE)",
         }
     }
 
@@ -402,7 +402,8 @@ impl ArmCoreModel {
                 a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
             }
             Self::NeoverseV1 | Self::NeoverseN2 | Self::CortexA76 | Self::CortexA720 => {
-                // Issue #301: the PAuth-capable models. Non-ARM implementer so
+                // Issue #301: the models added for a PAuth default (cortex-a76 is
+                // v8.2 and advertises none). Non-ARM implementer so
                 // Linux doesn't match the MIDR against its Spectre-BHB table.
                 a.midr_el1 = match self {
                     Self::NeoverseV1 => 0x4800_D400,
