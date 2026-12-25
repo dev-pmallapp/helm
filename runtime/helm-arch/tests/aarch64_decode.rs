@@ -773,3 +773,55 @@ fn rcpc2_unscaled_unallocated_size_opc_combinations_are_undefined() {
     assert_eq!(opcode_of(rcpc2_unscaled(3, 0b01)), Opcode::Ldapur);
     assert_eq!(opcode_of(rcpc2_unscaled(3, 0b00)), Opcode::Stlur);
 }
+
+// #316: decode_ldst_exclusive sent every o2=1 encoding that was not exactly
+// LDAR/STLR (Rs == Rt2 == 31, o0 == 1) to CAS, so LDLAR/STLLR (o0 == 0) became
+// CAS and wrote memory. LDLAR/STLLR decode to Ldar/Stlr: acquire/release is
+// stronger than LORegion ordering, and the LOR registers are not modelled.
+#[test]
+fn ldlar_and_stllr_do_not_decode_as_cas() {
+    for (raw, want, size) in [
+        (0xC8DF_7C41, Opcode::Ldar, 3), // LDLAR X1, [X2]
+        (0xC89F_7C41, Opcode::Stlr, 3), // STLLR X1, [X2]
+        (0x88DF_7C41, Opcode::Ldar, 2), // LDLAR W1, [X2]
+        (0x08DF_7C41, Opcode::Ldar, 0), // LDLARB
+        (0x089F_7C41, Opcode::Stlr, 0), // STLLRB
+        (0x48DF_7C41, Opcode::Ldar, 1), // LDLARH
+        (0x489F_7C41, Opcode::Stlr, 1), // STLLRH
+    ] {
+        let i = dec(raw);
+        assert_ne!(i.opcode, Opcode::Cas, "{raw:#010x} must not be CAS");
+        assert_eq!(i.opcode, want, "{raw:#010x}");
+        assert_eq!(i.size, size, "{raw:#010x}");
+        assert_eq!((i.rd, i.rn), (1, 2), "{raw:#010x}");
+    }
+}
+
+// Neighbours: the CAS and LDAR/STLR encodings that were right must stay right,
+// and the should-be-ones Rs field of LDAR must not push it into CAS.
+#[test]
+fn cas_and_ldar_still_decode_after_ldlar_fix() {
+    assert_eq!(dec(0xC8A3_7C41).opcode, Opcode::Cas); // CAS X3, X1, [X2]
+    assert_eq!(dec(0xC8DF_FC41).opcode, Opcode::Ldar); // LDAR X1, [X2]
+    assert_eq!(dec(0xC89F_FC41).opcode, Opcode::Stlr); // STLR X1, [X2]
+    assert_eq!(
+        dec(0xC8C3_FC41).opcode,
+        Opcode::Ldar,
+        "LDAR with Rs != 31 is not CAS"
+    );
+    assert_eq!(
+        dec(0xC8C0_FC41).opcode,
+        Opcode::Ldar,
+        "LDAR with Rs = 0 is not CAS"
+    );
+}
+
+// CAS requires Rt2 == 31; an o2=1,o1=1 encoding with Rt2 != 31 is unallocated.
+#[test]
+fn cas_with_rt2_not_31_is_undefined() {
+    let raw = (0xC8A3_7C41 & !(31 << 10)) | (5 << 10);
+    match decode(raw, 0x1000) {
+        Ok(i) => assert_eq!(i.opcode, Opcode::Undefined),
+        Err(_) => {}
+    }
+}
