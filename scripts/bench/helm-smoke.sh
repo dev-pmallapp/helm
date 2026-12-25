@@ -43,8 +43,9 @@ rc=0
   --initrd "$bench/bench-initramfs.gz" --virtfs "$share,mount_tag=host0" \
   --max-insns "${MAX_INSNS:-3000000000}" "${jit[@]}" \
   </dev/null 2>&1 | tee "$log" || rc=$?
-# virt.py exits 1 even on a clean guest poweroff (it reports "stopped:
-# exit:0"); the console markers below are the pass criterion.
+# virt.py exits with the guest's exit code on a poweroff (#199); the
+# console markers below stay the pass criterion, since they also show that
+# run.sh ran.
 echo "helm exit: $rc  wall: $(( $(date +%s) - start ))s"
 
 # Keep the logs before judging the run, so a failed run can still be inspected.

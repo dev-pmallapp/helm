@@ -549,6 +549,24 @@ class _SigintFlag:
         self.triggered = True
 
 
+def _stop_outcome(stop_reason: str, exit_code: int) -> tuple[str, int | None]:
+    """What a run's stop reason means: (kind, process exit status).
+
+    kind is "exit" (the guest exited or powered off), "interrupt" (Ctrl-C),
+    "stopped" (any other stop) or "limit" (the instruction budget ran out,
+    stop reason "quantum"). The status is None when the script should return
+    normally.
+    """
+    # run()/run_jit() report a guest exit as "exit:<code>" (#199).
+    if stop_reason == "exit" or stop_reason.startswith("exit:"):
+        return "exit", exit_code
+    if stop_reason == "interrupt":
+        return "interrupt", 130
+    if stop_reason != "quantum":
+        return "stopped", 1
+    return "limit", None
+
+
 def main():
     args = parse_args()
 
@@ -740,11 +758,12 @@ def main():
     wall = time.monotonic() - t0
     mips = sim.insn_count / wall / 1e6 if wall > 0.001 else 0
 
-    if stop_reason == "exit":
+    kind, status = _stop_outcome(stop_reason, sim.exit_code)
+    if kind == "exit":
         print(f"[fs] exited with code {sim.exit_code}")
-    elif stop_reason == "interrupt":
+    elif kind == "interrupt":
         print(f"[fs] interrupted at PC={sim.pc:#x}", file=sys.stderr)
-    elif stop_reason != "quantum":
+    elif kind == "stopped":
         print(f"[fs] stopped: {stop_reason} at PC={sim.pc:#x}", file=sys.stderr)
     else:
         print(f"[fs] hit instruction limit at PC={sim.pc:#x}")
@@ -752,12 +771,8 @@ def main():
     print(f"[fs] {sim.insn_count:,} insns  {wall:.2f}s  {mips:.0f} MIPS")
     _print_sim_stats(sim, wall, jit_args=args.jit, stream=sys.stderr)
 
-    if stop_reason == "exit":
-        sys.exit(sim.exit_code)
-    if stop_reason == "interrupt":
-        sys.exit(130)
-    if stop_reason != "quantum":
-        sys.exit(1)
+    if status is not None:
+        sys.exit(status)
 
 
 if __name__ == "__main__":
