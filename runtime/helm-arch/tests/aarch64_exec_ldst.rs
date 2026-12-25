@@ -458,6 +458,18 @@ fn swp_x() {
     assert_eq!(read_u64(&mut m, DATA), 200, "new value stored");
 }
 
+// #288: LDAPR decoded as SWP, so it wrote Xt (garbage) into memory.
+#[test]
+fn ldapr_loads_without_modifying_memory() {
+    let (mut a, mut m) = setup();
+    write_u64(&mut m, DATA, 100);
+    a.x[1] = 0xDEAD;
+    a.x[2] = DATA;
+    step(&mut a, &mut m, 0xF8BF_C041); // LDAPR X1, [X2]
+    assert_eq!(a.x[1], 100, "LDAPR loads the value");
+    assert_eq!(read_u64(&mut m, DATA), 100, "LDAPR must not write memory");
+}
+
 // ===================================================================
 //  Store/load to SP (Rn=31)
 // ===================================================================
