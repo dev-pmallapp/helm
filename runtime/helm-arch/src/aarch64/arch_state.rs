@@ -519,7 +519,7 @@ impl Aarch64ArchState {
     /// Check whether the MMU is enabled (SCTLR_EL1 bit 0).
     #[inline(always)]
     pub fn mmu_enabled(&self) -> bool {
-        match self.current_el {
+        match crate::aarch64::mmu::regime_el(self.current_el, self.hcr_el2) {
             0 | 1 => (self.sctlr_el1 & 1 != 0) || (self.hcr_el2 & 1 != 0),
             2 => self.sctlr_el2 & 1 != 0,
             3 => self.sctlr_el3 & 1 != 0,
