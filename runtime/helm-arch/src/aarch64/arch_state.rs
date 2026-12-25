@@ -111,6 +111,8 @@ pub struct Aarch64ArchState {
     pub daif: u32,
     /// PSTATE.DIT (FEAT_DIT). SPSR_ELx bit 24 and DIT register bit 24.
     pub dit: bool,
+    /// PSTATE.SSBS (FEAT_SSBS). SPSR_ELx bit 12 and SSBS register bit 12.
+    pub ssbs: bool,
     pub current_el: u8,
     pub hcr_el2: u64,
     pub scr_el3: u64,
@@ -315,6 +317,7 @@ impl Default for Aarch64ArchState {
             id_aa64mmfr1_el1: 0,
             daif: 0,
             dit: false,
+            ssbs: false,
             current_el: 0,
             hcr_el2: 0,
             scr_el3: 0,
