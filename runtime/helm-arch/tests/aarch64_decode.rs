@@ -860,3 +860,19 @@ fn casp_does_not_decode_as_a_store_exclusive_pair() {
     assert_eq!(opcode_of(0x4820_7C83), Opcode::Undefined); // Rt = 3
     assert_eq!(opcode_of(0x4820_7882), Opcode::Undefined); // Rt2 = 30
 }
+
+// #317: the executor had arms for WFE/SEV/SEVL/YIELD but the decoder sent all
+// four to the generic SYS path, so their traps (SCR_EL3.TWE, HCR_EL2.TWE) were
+// dead code. Neighbours must keep their opcodes so the fix does not over-reach.
+#[test]
+fn wfe_sev_sevl_and_yield_decode_to_their_opcodes() {
+    assert_eq!(dec(0xD503_205F).opcode, Opcode::Wfe);
+    assert_eq!(dec(0xD503_209F).opcode, Opcode::Sev);
+    assert_eq!(dec(0xD503_20BF).opcode, Opcode::Sevl);
+    assert_eq!(dec(0xD503_203F).opcode, Opcode::Yield);
+    // Neighbours are unchanged.
+    assert_eq!(dec(0xD503_201F).opcode, Opcode::Nop);
+    assert_eq!(dec(0xD503_207F).opcode, Opcode::Wfi);
+    assert_eq!(dec(0xD503_221F).opcode, Opcode::Esb);
+    assert_eq!(dec(0xD503_30FF).opcode, Opcode::Sb);
+}
