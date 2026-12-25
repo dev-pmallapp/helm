@@ -11,6 +11,7 @@
 //! ```
 
 use super::arch_state::Aarch64ArchState;
+use super::pauth::PacAlgorithm;
 
 /// ID_AA64ISAR0_EL1 for every model: advertise only what the interpreter
 /// executes. That is CRC32 (field 1) and nothing else: AES, PMULL, SHA1/2/3,
@@ -24,22 +25,54 @@ const ID_AA64PFR0_GIC_SHIFT: u64 = 24;
 const ID_AA64PFR0_GIC_MASK: u64 = 0xF << ID_AA64PFR0_GIC_SHIFT;
 const ID_AA64PFR0_EL2_EL3_MASK: u64 = 0xFF00;
 
-// ID_AA64ISAR1_EL1 pointer-authentication fields.
-// We implement PAC as an identity function (PAC bits = 0, AUT = NOP),
-// which is a valid IMPDEF algorithm. Advertise API=1 (IMP DEF address
-// auth) and GPI=1 (IMP DEF generic auth) so the kernel enables PAC.
+// Pointer-authentication ID fields: ID_AA64ISAR1_EL1 APA/API/GPA/GPI and
+// ID_AA64ISAR2_EL1 APA3/GPA3. Issue #296.
 const ID_AA64ISAR1_APA_SHIFT: u64 = 4;
 const ID_AA64ISAR1_API_SHIFT: u64 = 8;
 const ID_AA64ISAR1_GPA_SHIFT: u64 = 24;
 const ID_AA64ISAR1_GPI_SHIFT: u64 = 28;
+const ID_AA64ISAR2_GPA3_SHIFT: u64 = 8;
+const ID_AA64ISAR2_APA3_SHIFT: u64 = 12;
+const ID_AA64ISAR1_PAUTH_MASK: u64 = (0xF << ID_AA64ISAR1_APA_SHIFT)
+    | (0xF << ID_AA64ISAR1_API_SHIFT)
+    | (0xF << ID_AA64ISAR1_GPA_SHIFT)
+    | (0xF << ID_AA64ISAR1_GPI_SHIFT);
+const ID_AA64ISAR2_PAUTH_MASK: u64 =
+    (0xF << ID_AA64ISAR2_APA3_SHIFT) | (0xF << ID_AA64ISAR2_GPA3_SHIFT);
 
-fn set_pauth_impdef(isar1: u64) -> u64 {
-    let mask = (0xF << ID_AA64ISAR1_APA_SHIFT)
-        | (0xF << ID_AA64ISAR1_API_SHIFT)
-        | (0xF << ID_AA64ISAR1_GPA_SHIFT)
-        | (0xF << ID_AA64ISAR1_GPI_SHIFT);
-    // APA=0 (no QARMA5), API=1 (IMP DEF), GPA=0, GPI=1 (IMP DEF)
-    (isar1 & !mask) | (1 << ID_AA64ISAR1_API_SHIFT) | (1 << ID_AA64ISAR1_GPI_SHIFT)
+/// Whether `version` may advertise `alg`: QARMA3 (FEAT_PACQARMA3) arrives
+/// with Armv8.7.
+pub fn check_pauth_algorithm(version: ArmArchVersion, alg: PacAlgorithm) -> Result<(), String> {
+    if alg == PacAlgorithm::Qarma3 && version.v8_level() < 7 {
+        return Err(format!(
+            "QARMA3 pointer authentication needs Armv8.7 or later, not {version}"
+        ));
+    }
+    Ok(())
+}
+
+/// The pointer-authentication ID fields an Armv`version` core with `alg`
+/// advertises, as (ID_AA64ISAR1_EL1 bits, ID_AA64ISAR2_EL1 bits):
+/// nothing before v8.3 (FEAT_PAuth), FEAT_PAuth (level 1) from v8.3, and
+/// FEAT_PAuth2 with FEAT_FPAC (level 4) from v8.6, where PAuth2 becomes
+/// mandatory. Generic authentication is advertised with the same algorithm.
+/// Only the architected algorithms are offered.
+pub fn pauth_id_fields(version: ArmArchVersion, alg: PacAlgorithm) -> (u64, u64) {
+    let v8 = version.v8_level();
+    if v8 < 3 {
+        return (0, 0);
+    }
+    let level = if v8 >= 6 { 4 } else { 1 };
+    match alg {
+        PacAlgorithm::Qarma5 => (
+            (level << ID_AA64ISAR1_APA_SHIFT) | (1 << ID_AA64ISAR1_GPA_SHIFT),
+            0,
+        ),
+        PacAlgorithm::Qarma3 => (
+            0,
+            (level << ID_AA64ISAR2_APA3_SHIFT) | (1 << ID_AA64ISAR2_GPA3_SHIFT),
+        ),
+    }
 }
 
 /// An Arm A-profile architecture version, v8.0 to v9.5.
@@ -137,11 +170,11 @@ pub enum ArmCoreModel {
     CortexA55,
     /// Cortex-A73 — ARMv8.0+CRC32+Atomics.
     CortexA73,
-    /// Neoverse N1 — ARMv8.4+all extensions.
+    /// Neoverse N1 — ARMv8.2.
     NeoverseN1,
-    /// Cortex-A78 — ARMv8.4+all extensions.
+    /// Cortex-A78 — ARMv8.2.
     CortexA78,
-    /// Cortex-X1 — ARMv8.4+all extensions, high-performance.
+    /// Cortex-X1 — ARMv8.2, high-performance.
     CortexX1,
     /// Cortex-A510 — ARMv9.0 (treated as v8.5 for simulation).
     CortexA510,
@@ -233,17 +266,28 @@ impl ArmCoreModel {
         &self,
         a: &mut Aarch64ArchState,
         version: ArmArchVersion,
-        alg: crate::aarch64::pauth::PacAlgorithm,
+        alg: PacAlgorithm,
     ) -> Result<(), String> {
-        let _ = (version, alg);
-        self.apply(a);
+        check_pauth_algorithm(version, alg)?;
+        self.apply_base(a);
+        let (isar1, isar2) = pauth_id_fields(version, alg);
+        a.id_aa64isar1_el1 = (a.id_aa64isar1_el1 & !ID_AA64ISAR1_PAUTH_MASK) | isar1;
+        a.id_aa64isar2_el1 = (a.id_aa64isar2_el1 & !ID_AA64ISAR2_PAUTH_MASK) | isar2;
         Ok(())
     }
 
-    /// Apply this core model's ID registers to `arch_state`.
+    /// Apply this core model's ID registers to `arch_state`, at the model's
+    /// own architecture version with QARMA5 pointer authentication if that
+    /// version has it.
     ///
-    /// Sets MIDR_EL1, ID_AA64ISAR0/1_EL1, ID_AA64PFR0/1_EL1, ID_AA64MMFR0_EL1.
+    /// Sets MIDR_EL1, ID_AA64ISAR0/1/2_EL1, ID_AA64PFR0/1_EL1, ID_AA64MMFR0_EL1.
     pub fn apply(&self, a: &mut Aarch64ArchState) {
+        self.apply_with(a, self.arch_version(), PacAlgorithm::Qarma5)
+            .expect("a model's own version supports QARMA5");
+    }
+
+    /// Everything but the pointer-authentication fields.
+    fn apply_base(&self, a: &mut Aarch64ArchState) {
         let existing_gic = a.id_aa64pfr0_el1 & ID_AA64PFR0_GIC_MASK;
         let existing_el2_el3 = a.id_aa64pfr0_el1 & ID_AA64PFR0_EL2_EL3_MASK;
         match self {
@@ -296,7 +340,7 @@ impl ArmCoreModel {
                 a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1124;
             }
             Self::NeoverseN1 | Self::CortexA78 | Self::CortexX1 => {
-                // ARMv8.4 — full v8.4 feature set
+                // ARMv8.2
                 let midr = match self {
                     Self::NeoverseN1 => 0x4800_D0C1, // non-ARM implementer
                     Self::CortexA78 => 0x4800_D410,
@@ -343,7 +387,7 @@ impl ArmCoreModel {
         // relative to the real CPU's vector layout and produce incorrect
         // branches on our functional-only simulator.
         a.id_aa64mmfr1_el1 |= 1u64 << 60;
-        a.id_aa64isar1_el1 = set_pauth_impdef(a.id_aa64isar1_el1);
+        a.id_aa64isar2_el1 = 0;
     }
 }
 

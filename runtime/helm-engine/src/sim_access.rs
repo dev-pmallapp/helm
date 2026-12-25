@@ -191,56 +191,66 @@ impl HelmSim {
             .map_err(helm_debug::DebugError::from)
     }
 
-    /// Apply an ARM core model with an architecture-version override and a
-    /// pointer-authentication algorithm (`"qarma5"` or `"qarma3"`).
+    /// Apply an ARM core model, setting MIDR_EL1 and ID registers.
+    ///
+    /// `model_name` is case-insensitive: `"cortex-a55"`, `"neoverse-n1"`, etc.
+    /// Returns `Err(String)` for unknown names.
+    pub fn set_cpu_model(&mut self, model_name: &str) -> Result<(), String> {
+        self.set_cpu_model_with(model_name, None, None)
+    }
+
+    /// Apply an ARM core model at an architecture version (`"v8.3"`,
+    /// `"v9.3"`; default: the model's own) with a pointer-authentication
+    /// algorithm (`"qarma5"`, the default, or `"qarma3"`, Armv8.7 and up).
+    /// The version decides which pointer authentication is advertised: none
+    /// before v8.3, FEAT_PAuth from v8.3, FEAT_PAuth2 with FEAT_FPAC from
+    /// v8.6. Issue #296.
     pub fn set_cpu_model_with(
         &mut self,
         model_name: &str,
         arch_version: Option<&str>,
         pauth: Option<&str>,
     ) -> Result<(), String> {
-        let _ = (arch_version, pauth);
-        self.set_cpu_model(model_name)
-    }
-
-    /// Apply an ARM core model, setting MIDR_EL1 and ID registers.
-    ///
-    /// `model_name` is case-insensitive: `"cortex-a55"`, `"neoverse-n1"`, etc.
-    /// Returns `Err(String)` for unknown names.
-    pub fn set_cpu_model(&mut self, model_name: &str) -> Result<(), String> {
+        use helm_arch::aarch64::pauth::PacAlgorithm;
         let m = helm_arch::ArmCoreModel::from_name(model_name)
             .ok_or_else(|| format!("Unknown ARM core model '{model_name}'"))?;
+        let version = match arch_version {
+            None => m.arch_version(),
+            Some(v) => helm_arch::ArmArchVersion::from_name(v).ok_or_else(|| {
+                format!("Unknown Arm architecture version '{v}' (expected v8.0 .. v9.5)")
+            })?,
+        };
+        let alg = match pauth.map(str::to_ascii_lowercase).as_deref() {
+            None | Some("qarma5") => PacAlgorithm::Qarma5,
+            Some("qarma3") => PacAlgorithm::Qarma3,
+            Some(other) => {
+                return Err(format!(
+                    "Unknown pointer-authentication algorithm '{other}' (expected qarma5 or qarma3)"
+                ))
+            }
+        };
+        helm_arch::aarch64::core_model::check_pauth_algorithm(version, alg)?;
+        fn apply_all<T: helm_timing::TimingModel>(
+            e: &mut crate::HelmEngine<T>,
+            apply: impl Fn(&mut helm_arch::Aarch64ArchState),
+        ) {
+            if let Some(s) = e.session.aarch64_mut().and_then(Aarch64Core::state_mut) {
+                apply(s);
+            }
+            if let Some(machine) = e.session.aarch64_mut().and_then(Aarch64Core::machine_mut) {
+                for vcpu in &mut machine.vcpus {
+                    apply(&mut vcpu.arch);
+                }
+            }
+        }
+        let apply = |a: &mut helm_arch::Aarch64ArchState| {
+            m.apply_with(a, version, alg)
+                .expect("version and algorithm were checked");
+        };
         match self {
-            Self::VirtualTiming(e) => {
-                if let Some(s) = e.session.aarch64_mut().and_then(Aarch64Core::state_mut) {
-                    m.apply(s);
-                }
-                if let Some(machine) = e.session.aarch64_mut().and_then(Aarch64Core::machine_mut) {
-                    for vcpu in &mut machine.vcpus {
-                        m.apply(&mut vcpu.arch);
-                    }
-                }
-            }
-            Self::IntervalTiming(e) => {
-                if let Some(s) = e.session.aarch64_mut().and_then(Aarch64Core::state_mut) {
-                    m.apply(s);
-                }
-                if let Some(machine) = e.session.aarch64_mut().and_then(Aarch64Core::machine_mut) {
-                    for vcpu in &mut machine.vcpus {
-                        m.apply(&mut vcpu.arch);
-                    }
-                }
-            }
-            Self::AccurateTiming(e) => {
-                if let Some(s) = e.session.aarch64_mut().and_then(Aarch64Core::state_mut) {
-                    m.apply(s);
-                }
-                if let Some(machine) = e.session.aarch64_mut().and_then(Aarch64Core::machine_mut) {
-                    for vcpu in &mut machine.vcpus {
-                        m.apply(&mut vcpu.arch);
-                    }
-                }
-            }
+            Self::VirtualTiming(e) => apply_all(e, apply),
+            Self::IntervalTiming(e) => apply_all(e, apply),
+            Self::AccurateTiming(e) => apply_all(e, apply),
         }
         Ok(())
     }

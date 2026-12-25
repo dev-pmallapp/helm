@@ -216,6 +216,13 @@ def parse_args():
                    help="QEMU-like arm-virt override: start the direct kernel payload at EL3")
     p.add_argument("--cpu", default="cortex-a55",
                    help="ARM core model (use --cpu help to list). Default: cortex-a55")
+    p.add_argument("--arch-version", default=None, metavar="VER",
+                   help="Arm architecture version for the CPU model, v8.0 .. v9.5 "
+                        "(default: the model's own). Pointer authentication is "
+                        "advertised from v8.3, PAuth2+FPAC from v8.6")
+    p.add_argument("--pauth", default=None, choices=("qarma5", "qarma3"),
+                   help="pointer-authentication algorithm when the version has "
+                        "it (default qarma5; qarma3 needs v8.7+)")
     p.add_argument("--machine", default="arm-virt",
                    help="Machine/platform type (use --machine help to list). Default: arm-virt")
     p.add_argument("--timing", default="virtual",
@@ -657,9 +664,15 @@ def main():
 
     # Apply ARM core model AFTER load_kernel so a64_state exists.
     try:
-        sim.set_cpu_model(args.cpu)
-        print(f"[fs] cpu={args.cpu}")
+        sim.set_cpu_model(args.cpu, arch_version=args.arch_version, pauth=args.pauth)
+        print(f"[fs] cpu={args.cpu}"
+              + (f" arch={args.arch_version}" if args.arch_version else "")
+              + (f" pauth={args.pauth}" if args.pauth else ""))
     except Exception as e:
+        if args.arch_version or args.pauth:
+            # An explicit version or algorithm the model cannot take is a
+            # configuration error, not something to boot past.
+            sys.exit(f"[fs] error: {e}")
         print(f"[fs] Warning: could not set cpu model '{args.cpu}': {e}", file=sys.stderr)
 
     if args.tick_scale > 1:

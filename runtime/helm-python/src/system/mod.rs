@@ -486,14 +486,26 @@ impl HelmSystem {
     }
 
     /// Set the ARM CPU core model.
-    fn set_cpu_model(&mut self, model: &str) -> PyResult<()> {
+    ///
+    /// `arch_version` overrides the model's Arm architecture version
+    /// (`"v8.3"`, `"v9.3"`, ...), which decides the pointer authentication the
+    /// CPU advertises; `pauth` picks its algorithm, `"qarma5"` (default) or
+    /// `"qarma3"` (Armv8.7 and up).
+    #[pyo3(signature = (model, arch_version = None, pauth = None))]
+    fn set_cpu_model(
+        &mut self,
+        model: &str,
+        arch_version: Option<&str>,
+        pauth: Option<&str>,
+    ) -> PyResult<()> {
         let sim = self.require_sim()?;
-        sim.set_cpu_model(model).map_err(|e| {
-            pyo3::exceptions::PyValueError::new_err(format!(
-                "{e}. Valid: generic, cortex-a53, cortex-a55, cortex-a73, \
+        sim.set_cpu_model_with(model, arch_version, pauth)
+            .map_err(|e| {
+                pyo3::exceptions::PyValueError::new_err(format!(
+                    "{e}. Valid: generic, cortex-a53, cortex-a55, cortex-a73, \
                  neoverse-n1, cortex-a78, cortex-x1, cortex-a510, cortex-a710"
-            ))
-        })
+                ))
+            })
     }
 
     /// Set virtual-time scale factor (default 1). Higher values speed up
