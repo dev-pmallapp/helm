@@ -601,6 +601,7 @@ impl ArchState for Aarch64ArchState {
         r.set("pc", AttrValue::U64(self.pc));
         r.set("nzcv", AttrValue::U64(self.nzcv as u64));
         r.set("dit", AttrValue::U64(u64::from(self.dit)));
+        r.set("ssbs", AttrValue::U64(u64::from(self.ssbs)));
     }
 
     fn reset(&mut self, reset_vector: u64) {

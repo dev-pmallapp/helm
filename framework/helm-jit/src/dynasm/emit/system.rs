@@ -234,6 +234,8 @@ fn emit_msr_imm(ops: &mut Assembler, insn: &Instruction) -> Option<bool> {
         // MSR DIT,#imm (PSTATE.DIT, #315): the interpreter models it, the
         // emitter does not, so refuse the block instead of dropping it.
         (3, 2) => None,
+        // MSR SSBS,#imm (PSTATE.SSBS, #361): same, interpreter only.
+        (3, 1) => None,
         _ => Some(false), // unknown PSTATE field -- no-op (matches interpreter)
     }
 }
