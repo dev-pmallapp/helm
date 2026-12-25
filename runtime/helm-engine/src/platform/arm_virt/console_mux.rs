@@ -38,10 +38,26 @@ impl ConsoleMux {
         Self::default()
     }
 
-    /// Feed one byte typed by the user. (Skeleton: forwards everything.)
+    /// Feed one byte typed by the user.
     pub fn feed(&mut self, byte: u8) -> MuxAction {
-        let _ = self.escaped;
-        MuxAction::Forward(byte)
+        if !self.escaped {
+            if byte == ESCAPE {
+                self.escaped = true;
+                return MuxAction::None;
+            }
+            return MuxAction::Forward(byte);
+        }
+        self.escaped = false;
+        match byte {
+            ESCAPE => MuxAction::Forward(ESCAPE),
+            b'x' => MuxAction::Exit,
+            b'h' | b'?' => MuxAction::Help,
+            b't' => MuxAction::ToggleTimestamps,
+            b'b' => MuxAction::Break,
+            b's' => MuxAction::SaveDisk,
+            b'c' => MuxAction::Monitor,
+            _ => MuxAction::None,
+        }
     }
 }
 

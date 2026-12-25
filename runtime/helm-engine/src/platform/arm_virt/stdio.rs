@@ -100,10 +100,33 @@ impl StdioCharBackend {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}
                 }
-                // Skeleton: no escape handling yet.
-                let _ = (&mut mux, &on_exit, &ts);
-                if tx.send(byte[0]).is_err() {
-                    break;
+                match mux.feed(byte[0]) {
+                    MuxAction::Forward(b) => {
+                        if tx.send(b).is_err() {
+                            break;
+                        }
+                    }
+                    MuxAction::None => {}
+                    MuxAction::Exit => on_exit(),
+                    MuxAction::Help => console_print(HELP_TEXT),
+                    MuxAction::ToggleTimestamps => {
+                        let on = !ts.load(Ordering::Relaxed);
+                        ts.store(on, Ordering::Relaxed);
+                        console_print(if on {
+                            "\r\nconsole timestamps on\r\n"
+                        } else {
+                            "\r\nconsole timestamps off\r\n"
+                        });
+                    }
+                    MuxAction::Break => {
+                        console_print("\r\nC-a b: send break is not supported yet\r\n")
+                    }
+                    MuxAction::SaveDisk => {
+                        console_print("\r\nC-a s: saving disk data is not supported\r\n")
+                    }
+                    MuxAction::Monitor => console_print(
+                        "\r\nC-a c: helm has no monitor by design; use the Python API\r\n",
+                    ),
                 }
             }
         });

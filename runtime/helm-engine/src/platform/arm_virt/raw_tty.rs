@@ -14,8 +14,18 @@ static SAVED: OnceLock<libc::termios> = OnceLock::new();
 /// Pure termios transformation: the flags QEMU's `qemu_chr_set_echo_stdio`
 /// clears. `OPOST` is deliberately kept so guest `\n` still renders as a
 /// newline.
-pub fn make_raw(_t: &mut libc::termios) {
-    // Skeleton: leaves the terminal cooked.
+pub fn make_raw(t: &mut libc::termios) {
+    t.c_iflag &= !(libc::IGNBRK
+        | libc::BRKINT
+        | libc::PARMRK
+        | libc::ISTRIP
+        | libc::INLCR
+        | libc::IGNCR
+        | libc::ICRNL
+        | libc::IXON);
+    t.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ECHONL | libc::IEXTEN | libc::ISIG);
+    t.c_cc[libc::VMIN] = 1;
+    t.c_cc[libc::VTIME] = 0;
 }
 
 /// Restore the saved terminal state. Async-signal-safe; a no-op if raw mode
