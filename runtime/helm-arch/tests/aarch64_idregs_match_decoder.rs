@@ -221,3 +221,33 @@ fn csv3_stays_advertised_and_csv2_frac_stays_clear() {
         assert_eq!(field(a.id_aa64pfr1_el1, 32), 0, "{name}: CSV2_frac");
     }
 }
+
+/// ID_AA64PFR1_EL1.BT was 1 (or the undefined 2) on five models, but BTI
+/// executes as a NOP: there is no PSTATE.BTYPE, no SCTLR.BT0/BT1 and no
+/// guarded-page check, so a guest's BTI self-checks passed trivially on a
+/// feature that does not exist. Cleared until FEAT_BTI is implemented
+/// (#386). Issue #360.
+#[test]
+fn no_model_advertises_bti_it_executes_as_a_nop() {
+    for (name, a) in all_states() {
+        assert_eq!(field(a.id_aa64pfr1_el1, 0), 0, "{name}: BT");
+    }
+}
+
+/// The neighbouring field of the same register, pinned to its value on main:
+/// SSBS (bits [7:4]) is 1 on exactly the five models that also had BT set,
+/// and 0 elsewhere. Clearing BT must not take SSBS with it. Issue #360.
+#[test]
+fn clearing_bt_leaves_ssbs_as_it_was() {
+    const SSBS_ONE: [&str; 5] = [
+        "neoverse-n1",
+        "cortex-a78",
+        "cortex-x1",
+        "cortex-a510",
+        "cortex-a710",
+    ];
+    for (name, a) in all_states() {
+        let want = u64::from(SSBS_ONE.contains(&name.as_str()));
+        assert_eq!(field(a.id_aa64pfr1_el1, 4), want, "{name}: SSBS");
+    }
+}
