@@ -116,4 +116,5 @@ mod el0_el2_regime;
 mod regime;
 mod stage1;
 mod stage2;
+mod tbi;
 mod tlb;
