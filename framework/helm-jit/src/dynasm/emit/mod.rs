@@ -300,6 +300,9 @@ pub fn emit_insn(
         | Opcode::Sys
         | Opcode::Wfi
         | Opcode::Wfe
+        | Opcode::Sev
+        | Opcode::Sevl
+        | Opcode::Yield
         | Opcode::DcZva
         | Opcode::Hvc
         | Opcode::Smc

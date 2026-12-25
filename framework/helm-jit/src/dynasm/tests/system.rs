@@ -294,7 +294,7 @@ fn jit_barriers_decode_as_sys_and_compile() {
     // doesn't match standard encodings). They appear in blocks as Sys
     // instructions and are handled by the generic SYS fallback.
     // The JIT handles Sys for TLBI/AT/IC/DC ops by falling back to the
-    // interpreter, but NOP/WFI/WFE/SEV/SEVL/YIELD/ESB/SB/BTI are
+    // interpreter, but NOP/SEV/SEVL/YIELD/ESB/SB/BTI are
     // compiled as no-ops.
     //
     // Verify NOP, WFI, WFE compile:
@@ -306,10 +306,20 @@ fn jit_barriers_decode_as_sys_and_compile() {
     assert_eq!(wfi.opcode, Opcode::Wfi);
     assert!(compile_block(0x5004, &[wfi]).is_some());
 
+    // WFE can trap (nTWE, HCR_EL2.TWE, SCR_EL3.TWE, #317), so the JIT leaves it
+    // to the interpreter; SEV/SEVL/YIELD cannot trap and compile as no-ops.
     let wfe = aarch64_decode(0xD503205F, 0x5008).expect("WFE");
-    // WFE decodes as Sys in this decoder (only NOP/WFI are special-cased).
-    assert_eq!(wfe.opcode, Opcode::Sys);
-    assert!(compile_block(0x5008, &[wfe]).is_some());
+    assert_eq!(wfe.opcode, Opcode::Wfe);
+    assert!(compile_block(0x5008, &[wfe]).is_none());
+    for (raw, op) in [
+        (0xD503209Fu32, Opcode::Sev),
+        (0xD50320BF, Opcode::Sevl),
+        (0xD503203F, Opcode::Yield),
+    ] {
+        let i = aarch64_decode(raw, 0x500C).expect("hint");
+        assert_eq!(i.opcode, op);
+        assert!(compile_block(0x500C, &[i]).is_some());
+    }
 }
 
 #[test]

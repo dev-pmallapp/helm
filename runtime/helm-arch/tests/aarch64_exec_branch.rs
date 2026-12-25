@@ -627,3 +627,117 @@ fn arch_state_exposes_dit_in_checkpoint_attrs() {
     a.register_attrs(&mut r);
     assert_eq!(r.get("dit"), Some(&AttrValue::U64(1)));
 }
+
+// ── WFE traps (#317) ───────────────────────────────────────────────────────────
+//
+// WFE decoded to the generic SYS path, so no trap could ever fire. These pin
+// the trap routing: SCTLR_ELx.nTWE (EL0) > HCR_EL2.TWE > SCR_EL3.TWE.
+
+const WFE: u32 = 0xD503_205F;
+const HCR_TWE: u64 = 1 << 14;
+const SCR_TWE: u64 = 1 << 13;
+const SCTLR_NTWE: u64 = 1 << 18;
+const WFE_ISS: u32 = (1 << 24) | (0b1110 << 20) | 0b01; // CV, COND=AL, TI=WFE
+
+fn wfx_setup(el: u8) -> (Aarch64ArchState, TestMem) {
+    let (mut a, m) = setup();
+    a.current_el = el;
+    a.vbar_el1 = 0x1000;
+    a.vbar_el2 = 0x2000;
+    a.vbar_el3 = 0x3000;
+    a.sctlr_el1 |= SCTLR_NTWE;
+    (a, m)
+}
+
+#[test]
+fn wfe_at_el1_traps_to_el2_when_hcr_twe_is_set() {
+    let (mut a, mut m) = wfx_setup(1);
+    a.hcr_el2 = HCR_TWE;
+    step(&mut a, &mut m, WFE);
+    assert_eq!(a.current_el, 2);
+    assert_eq!(a.esr_el2 >> 26, 0x01, "EC must be WFx trap");
+    assert_eq!(a.esr_el2 & 0x3, 0b01, "TI must be 0b01 for WFE");
+    assert_eq!(a.esr_el2 & 0x01FF_FFFF, WFE_ISS);
+    assert_eq!(a.elr_el2, BASE, "ELR must be the WFE itself");
+}
+
+#[test]
+fn wfe_at_el1_with_twe_clear_just_advances_pc() {
+    let (mut a, mut m) = wfx_setup(1);
+    step(&mut a, &mut m, WFE);
+    assert_eq!(a.current_el, 1);
+    assert_eq!(a.pc, BASE + 4);
+}
+
+#[test]
+fn wfe_at_el0_traps_to_el1_when_ntwe_clear_even_if_hcr_twe_is_set() {
+    let (mut a, mut m) = wfx_setup(0);
+    a.sctlr_el1 &= !SCTLR_NTWE;
+    a.hcr_el2 = HCR_TWE;
+    step(&mut a, &mut m, WFE);
+    assert_eq!(a.current_el, 1, "nTWE=0 outranks HCR_EL2.TWE");
+    assert_eq!(a.esr_el1 >> 26, 0x01);
+    assert_eq!(a.esr_el1 & 0x3, 0b01);
+    assert_eq!(a.elr_el1, BASE);
+}
+
+#[test]
+fn wfe_at_el0_with_ntwe_set_and_hcr_twe_traps_to_el2() {
+    let (mut a, mut m) = wfx_setup(0);
+    a.hcr_el2 = HCR_TWE;
+    step(&mut a, &mut m, WFE);
+    assert_eq!(a.current_el, 2);
+    assert_eq!(a.esr_el2 & 0x3, 0b01);
+    assert_eq!(a.elr_el2, BASE);
+}
+
+#[test]
+fn wfe_at_el0_with_ntwe_set_and_no_traps_advances_pc() {
+    let (mut a, mut m) = wfx_setup(0);
+    step(&mut a, &mut m, WFE);
+    assert_eq!(a.current_el, 0);
+    assert_eq!(a.pc, BASE + 4);
+}
+
+#[test]
+fn wfe_traps_to_el3_when_scr_twe_is_set() {
+    let (mut a, mut m) = wfx_setup(1);
+    a.scr_el3 = SCR_TWE;
+    step(&mut a, &mut m, WFE);
+    assert_eq!(a.current_el, 3);
+    assert_eq!(a.esr_el3 >> 26, 0x01);
+    assert_eq!(a.esr_el3 & 0x3, 0b01);
+    assert_eq!(a.elr_el3, BASE);
+}
+
+#[test]
+fn wfe_with_hcr_twe_and_scr_twe_goes_to_el2_first() {
+    let (mut a, mut m) = wfx_setup(1);
+    a.hcr_el2 = HCR_TWE;
+    a.scr_el3 = SCR_TWE;
+    step(&mut a, &mut m, WFE);
+    assert_eq!(a.current_el, 2);
+}
+
+#[test]
+fn wfe_untrapped_completes_instead_of_waiting_for_an_interrupt() {
+    // WFI at EL1 returns WaitForInterrupt; WFE must not, or a core waiting on
+    // SEV would sleep forever (#317). It is also not a trap at EL2 with TWE set.
+    let (mut a, mut m) = wfx_setup(2);
+    a.hcr_el2 = HCR_TWE;
+    step(&mut a, &mut m, WFE);
+    assert_eq!(a.current_el, 2);
+    assert_eq!(a.pc, BASE + 4);
+}
+
+#[test]
+fn sev_sevl_and_yield_are_nops() {
+    for raw in [0xD503_209Fu32, 0xD503_20BF, 0xD503_203F] {
+        let (mut a, mut m) = wfx_setup(1);
+        a.hcr_el2 = HCR_TWE;
+        a.scr_el3 = SCR_TWE;
+        step(&mut a, &mut m, raw);
+        assert_eq!(a.current_el, 1);
+        assert_eq!(a.pc, BASE + 4);
+    }
+}
