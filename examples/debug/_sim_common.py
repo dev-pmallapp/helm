@@ -96,8 +96,8 @@ def add_fs_sim_args(parser, *, default_mem_mib: int = 1024,
         help=f"GIC version (default {default_gic})",
     )
     parser.add_argument(
-        "--cpu", default="cortex-a55",
-        help="ARM core model (default cortex-a55)",
+        "--cpu", default="neoverse-v1",
+        help="ARM core model (default neoverse-v1)",
     )
     parser.add_argument(
         "--jit", action="store_true",

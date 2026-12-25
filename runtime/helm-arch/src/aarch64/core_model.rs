@@ -180,6 +180,14 @@ pub enum ArmCoreModel {
     CortexA510,
     /// Cortex-A710 — ARMv9.0 (treated as v8.5 for simulation).
     CortexA710,
+    /// Neoverse V1 — ARMv8.4, pointer authentication (issue #301).
+    NeoverseV1,
+    /// Neoverse N2 — ARMv9.0, pointer authentication (issue #301).
+    NeoverseN2,
+    /// Cortex-A76 — ARMv8.2 (issue #301).
+    CortexA76,
+    /// Cortex-A720 — ARMv9.2, pointer authentication level 5 (issue #301).
+    CortexA720,
 }
 
 impl ArmCoreModel {
@@ -197,6 +205,10 @@ impl ArmCoreModel {
             "cortex-x1" | "cortexx1" | "x1" => Some(Self::CortexX1),
             "cortex-a510" | "cortexa510" | "a510" => Some(Self::CortexA510),
             "cortex-a710" | "cortexa710" | "a710" => Some(Self::CortexA710),
+            "neoverse-v1" | "neoversev1" | "v1" => Some(Self::NeoverseV1),
+            "neoverse-n2" | "neoversen2" | "n2" => Some(Self::NeoverseN2),
+            "cortex-a76" | "cortexa76" | "a76" => Some(Self::CortexA76),
+            "cortex-a720" | "cortexa720" | "a720" => Some(Self::CortexA720),
             _ => None,
         }
     }
@@ -213,6 +225,10 @@ impl ArmCoreModel {
             Self::CortexX1 => "cortex-x1",
             Self::CortexA510 => "cortex-a510",
             Self::CortexA710 => "cortex-a710",
+            Self::NeoverseV1 => "neoverse-v1",
+            Self::NeoverseN2 => "neoverse-n2",
+            Self::CortexA76 => "cortex-a76",
+            Self::CortexA720 => "cortex-a720",
         }
     }
 
@@ -228,6 +244,10 @@ impl ArmCoreModel {
             Self::CortexX1 => "Cortex-X1 high-perf OoO (ARMv8.2)",
             Self::CortexA510 => "Cortex-A510 in-order (ARMv9.0)",
             Self::CortexA710 => "Cortex-A710 OoO (ARMv9.0)",
+            Self::NeoverseV1 => "Neoverse V1 server-class OoO (ARMv8.4, PAuth)",
+            Self::NeoverseN2 => "Neoverse N2 server-class OoO (ARMv9.0, PAuth)",
+            Self::CortexA76 => "Cortex-A76 OoO (ARMv8.2)",
+            Self::CortexA720 => "Cortex-A720 OoO (ARMv9.2, PAuth2+FPAC+FPACCOMBINE)",
         }
     }
 
@@ -243,6 +263,10 @@ impl ArmCoreModel {
             Self::CortexX1,
             Self::CortexA510,
             Self::CortexA710,
+            Self::NeoverseV1,
+            Self::NeoverseN2,
+            Self::CortexA76,
+            Self::CortexA720,
         ]
         .iter()
         .map(|m| (m.name(), m.description()))
@@ -253,10 +277,14 @@ impl ArmCoreModel {
     pub fn arch_version(&self) -> ArmArchVersion {
         match self {
             Self::Generic | Self::CortexA53 | Self::CortexA73 => ArmArchVersion::V8_0,
-            Self::CortexA55 | Self::NeoverseN1 | Self::CortexA78 | Self::CortexX1 => {
-                ArmArchVersion::V8_2
-            }
-            Self::CortexA510 | Self::CortexA710 => ArmArchVersion::V9_0,
+            Self::CortexA55
+            | Self::NeoverseN1
+            | Self::CortexA78
+            | Self::CortexX1
+            | Self::CortexA76 => ArmArchVersion::V8_2,
+            Self::NeoverseV1 => ArmArchVersion::V8_4,
+            Self::CortexA510 | Self::CortexA710 | Self::NeoverseN2 => ArmArchVersion::V9_0,
+            Self::CortexA720 => ArmArchVersion::V9_2,
         }
     }
 
@@ -371,6 +399,29 @@ impl ArmCoreModel {
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 a.id_aa64pfr1_el1 = 0x0000_0000_0000_0012; // BT=2 (BTI-c), SSBS=1
+                a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
+            }
+            Self::NeoverseV1 | Self::NeoverseN2 | Self::CortexA76 | Self::CortexA720 => {
+                // Issue #301: the models added for a PAuth default (cortex-a76 is
+                // v8.2 and advertises none). Non-ARM implementer so
+                // Linux doesn't match the MIDR against its Spectre-BHB table.
+                a.midr_el1 = match self {
+                    Self::NeoverseV1 => 0x4800_D400,
+                    Self::NeoverseN2 => 0x4800_D490,
+                    Self::CortexA76 => 0x4800_D0B0,
+                    Self::CortexA720 => 0x4800_D810,
+                    _ => unreachable!(),
+                };
+                a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
+                // DPB=2; JSCVT/FCMA clear, see A55. The PAuth fields are
+                // filled in by `apply_with` from the model's version.
+                a.id_aa64isar1_el1 = 0x0000_0000_0000_0002;
+                // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
+                a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
+                // BT=0: helm does not enforce BTI (#303). SSBS=0: helm does
+                // not implement PSTATE.SSBS / MSR SSBS.
+                a.id_aa64pfr1_el1 = 0;
+                // PARange=5, TGran4=0, TGran16=6
                 a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
             }
         }
@@ -554,5 +605,96 @@ mod tests {
             ArmCoreModel::CortexA510.arch_version(),
             ArmArchVersion::V9_0
         );
+    }
+
+    // Issue #301: every model was Armv8.0, v8.2 or v9.0 with no PAuth after
+    // #296, so the default core advertised no pointer authentication. These
+    // four models fill the gap; each row is (name, version, MIDR, PAuth fields).
+    fn new_models() -> [(
+        &'static str,
+        ArmArchVersion,
+        u64,
+        (u64, u64, u64, u64, u64, u64),
+    ); 4] {
+        [
+            (
+                "neoverse-v1",
+                ArmArchVersion::V8_4,
+                0x4800_D400,
+                (1, 0, 1, 0, 0, 0),
+            ),
+            (
+                "neoverse-n2",
+                ArmArchVersion::V9_0,
+                0x4800_D490,
+                (1, 0, 1, 0, 0, 0),
+            ),
+            (
+                "cortex-a76",
+                ArmArchVersion::V8_2,
+                0x4800_D0B0,
+                (0, 0, 0, 0, 0, 0),
+            ),
+            (
+                "cortex-a720",
+                ArmArchVersion::V9_2,
+                0x4800_D810,
+                (5, 0, 1, 0, 0, 0),
+            ),
+        ]
+    }
+
+    fn new_model(name: &str) -> ArmCoreModel {
+        ArmCoreModel::from_name(name).unwrap_or_else(|| panic!("{name} is not a model (#301)"))
+    }
+
+    #[test]
+    fn the_new_core_models_parse_and_round_trip_their_names() {
+        for (name, ..) in new_models() {
+            assert_eq!(new_model(name).name(), name);
+        }
+    }
+
+    #[test]
+    fn the_new_core_models_are_listed_with_their_arm_version() {
+        let list = ArmCoreModel::list_models();
+        for (name, ..) in new_models() {
+            let (_, desc) = list
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("{name} is not listed (#301)"));
+            assert!(!desc.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_new_core_models_have_their_arch_version_midr_and_pauth_level() {
+        for (name, v, midr, pauth) in new_models() {
+            let m = new_model(name);
+            assert_eq!(m.arch_version(), v, "{name}");
+            let mut a = Aarch64ArchState::new();
+            m.apply(&mut a);
+            assert_eq!(a.midr_el1, midr, "{name} MIDR");
+            assert_eq!(pauth_fields(&a), pauth, "{name} PAuth");
+            assert_eq!(nibble(a.id_aa64pfr1_el1, 0), 0, "{name} BT");
+        }
+    }
+
+    #[test]
+    fn neoverse_v1_is_an_armv8_4_core_with_qarma5_pauth() {
+        let m = new_model("neoverse-v1");
+        assert_eq!(m.arch_version(), ArmArchVersion::V8_4);
+        let mut a = Aarch64ArchState::new();
+        m.apply(&mut a);
+        assert_eq!(pauth_fields(&a), (1, 0, 1, 0, 0, 0));
+    }
+
+    // Neighbour: adding models must not give the A55 a PAuth or a new MIDR.
+    #[test]
+    fn cortex_a55_still_advertises_no_pauth_and_keeps_its_midr() {
+        let mut a = Aarch64ArchState::new();
+        ArmCoreModel::CortexA55.apply(&mut a);
+        assert_eq!(a.midr_el1, 0x4810_D050);
+        assert_eq!(pauth_fields(&a), (0, 0, 0, 0, 0, 0));
     }
 }

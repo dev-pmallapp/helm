@@ -214,8 +214,8 @@ def parse_args():
                    help="QEMU-like arm-virt override: start the direct kernel payload at EL2")
     p.add_argument("--secure", action="store_true",
                    help="QEMU-like arm-virt override: start the direct kernel payload at EL3")
-    p.add_argument("--cpu", default="cortex-a55",
-                   help="ARM core model (use --cpu help to list). Default: cortex-a55")
+    p.add_argument("--cpu", default="neoverse-v1",
+                   help="ARM core model (use --cpu help to list). Default: neoverse-v1")
     p.add_argument("--arch-version", default=None, metavar="VER",
                    help="Arm architecture version for the CPU model, v8.0 .. v9.5 "
                         "(default: the model's own). Pointer authentication is "

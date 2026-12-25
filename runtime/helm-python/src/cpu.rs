@@ -61,7 +61,7 @@ pub struct Cpu {
 #[pymethods]
 impl Cpu {
     #[new]
-    #[pyo3(signature = (name, *, isa="aarch64", model="cortex-a55",
+    #[pyo3(signature = (name, *, isa="aarch64", model="neoverse-v1",
                         width=4, rob_size=128, iq_size=64, lq_size=32, sq_size=32))]
     fn new(
         name: &str,
