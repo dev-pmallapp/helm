@@ -17,7 +17,12 @@ pub(super) fn decode_ldst(raw: u32, i: &mut Instruction) {
         i.imm = sext((imm19 << 2) as u64, 21);
         i.sf = size == 1; // 0b01 → 64-bit Xt
         if v == 1 {
-            i.opcode = Opcode::LdrSimd; // FP/SIMD literal
+            // LDR (literal, SIMD&FP): opc 00=S, 01=D, 10=Q; 11 is unallocated.
+            i.opcode = if size == 0b11 {
+                Opcode::Undefined
+            } else {
+                Opcode::LdrSimd
+            };
             i.ftype = size; // 0=S,1=D,2=Q
         } else {
             i.opcode = match size {
@@ -66,9 +71,20 @@ pub(super) fn decode_ldst(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // ── PRFM (prefetch memory): pre/post/unscaled/register-offset forms ────
+    // ── PRFM (prefetch memory): unscaled / register-offset forms ───────────
+    // Only PRFUM (bit21=0, bits[11:10]=00) and the register-offset PRFM
+    // (bit21=1, bits[11:10]=10, option<1>=1) exist. The pre/post-index and
+    // unprivileged forms (bit21=0, bits[11:10] != 00) are unallocated, and so
+    // are register-offset forms with option<1>=0. bit21=1 with bits[11:10]
+    // odd is the PAC-load space (LDRAA/LDRAB), left as it was. Issue #179.
     if size == 0b11 && v == 0 && opc == 0b10 && bit(raw, 24) == 0 {
-        i.opcode = Opcode::Prfm;
+        let unallocated = (bit(raw, 21) == 0 && bits(raw, 11, 10) != 0b00)
+            || (bit(raw, 21) == 1 && bits(raw, 11, 10) == 0b10 && bit(raw, 14) == 0);
+        i.opcode = if unallocated {
+            Opcode::Undefined
+        } else {
+            Opcode::Prfm
+        };
         return;
     }
 
@@ -182,10 +198,13 @@ fn decode_ldst_size_opcode(
         (2, true, false, true) => Opcode::Stur,
         (2, false, false, false) => Opcode::Ldr,
         (2, false, false, true) => Opcode::Ldur,
-        (2, false, true, false) => Opcode::Ldrsw,
-        (2, false, true, true) => Opcode::Ldursw,
+        // opc=10 is LDRSW (store=true, signed=true here); opc=11 is
+        // unallocated for a word access. Issue #179.
         (2, true, true, _) => Opcode::Ldrsw,
-        // Doubleword
+        (2, false, true, _) => Opcode::Undefined,
+        // Doubleword: opc=1x is unallocated (PRFM, the only opc=10 form, is
+        // decoded before this is reached). Issue #179.
+        (3, _, true, _) => Opcode::Undefined,
         (3, true, _, _) => {
             if unscaled {
                 Opcode::Stur
@@ -218,6 +237,10 @@ fn decode_ldst_reg_offset(raw: u32, i: &mut Instruction) {
     let signed = opc & 2 != 0;
     decode_ldst_size_opcode(size, store, signed, false, i);
     set_ldst_sf(i, size, opc, signed);
+    // option<1> = 0 (UXTB/UXTH/reserved) is unallocated. Issue #179.
+    if option & 0b010 == 0 {
+        i.opcode = Opcode::Undefined;
+    }
 }
 
 fn decode_ldst_pair(raw: u32, i: &mut Instruction, v: u32) {
@@ -231,6 +254,13 @@ fn decode_ldst_pair(raw: u32, i: &mut Instruction, v: u32) {
     i.rd = rt;
     i.pair_second = rt2;
     i.rn = rn;
+
+    // opc=11 is unallocated, and there is no store form of LDPSW
+    // (opc=01, L=0, V=0). Issue #179.
+    if opc == 0b11 || (v == 0 && opc == 0b01 && l == 0) {
+        i.opcode = Opcode::Undefined;
+        return;
+    }
 
     if v == 1 {
         let scale = match opc {
@@ -391,6 +421,13 @@ fn decode_ldst_simd(raw: u32, i: &mut Instruction) {
     let is_128 = size == 0b00 && (opc & 0b10) != 0;
     i.ftype = if is_128 { 4 } else { size };
 
+    // Only the 128-bit access uses opc=1x; for B/H/S/D it is unallocated.
+    // Issue #179.
+    if bits(raw, 29, 27) == 0b111 && size != 0b00 && (opc & 0b10) != 0 {
+        i.opcode = Opcode::Undefined;
+        return;
+    }
+
     let is_load = (opc & 1) != 0;
 
     if bit(raw, 24) == 1 {
@@ -409,6 +446,11 @@ fn decode_ldst_simd(raw: u32, i: &mut Instruction) {
         i.rm = bits(raw, 20, 16);
         let option = bits(raw, 15, 13);
         let s_bit = bit(raw, 12);
+        // option<1> = 0 is unallocated for register offset. Issue #179.
+        if option & 0b010 == 0 {
+            i.opcode = Opcode::Undefined;
+            return;
+        }
         i.extend_type = option;
         i.extend_amt = if s_bit != 0 {
             if is_128 {

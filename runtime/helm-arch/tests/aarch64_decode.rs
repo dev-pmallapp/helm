@@ -572,3 +572,123 @@ fn dp_3src_allocated_forms_still_decode() {
     assert_eq!(opcode_of(0x9B42_7C20), Opcode::Smulh);
     assert_eq!(opcode_of(0x9BC2_7C20), Opcode::Umulh);
 }
+
+// ── Load/store: unallocated encodings ────────────────────────────────────────
+//
+// The load/store decoder ignored size/opc combinations, the register-offset
+// `option` field and the pair opc field that the Arm ARM leaves unallocated,
+// and ran them as a neighbouring LDRSW/LDR/PRFM/LDP instead of raising an
+// illegal instruction. Issue #179 (the load/store half of #101).
+//
+// Not covered, deliberately: exclusive (o2/o1/o0/size combinations), LSE
+// atomics (o3=1) and AdvSIMD structure forms. Each needs a table lookup
+// that was not re-verified; see the issue.
+
+#[test]
+fn ldrsw_with_opc_bit0_set_is_undefined() {
+    assert_eq!(opcode_of(0xB9C0_0020), Opcode::Undefined); // unsigned offset
+    assert_eq!(opcode_of(0xB8C0_0020), Opcode::Undefined); // unscaled
+    assert_eq!(opcode_of(0xB8C0_0420), Opcode::Undefined); // post-index
+    assert_eq!(opcode_of(0xB8E2_6820), Opcode::Undefined); // register offset
+}
+
+#[test]
+fn ldrsw_and_word_ldr_str_still_decode() {
+    assert_eq!(opcode_of(0xB980_0020), Opcode::Ldrsw); // opc=10
+    assert_eq!(opcode_of(0xB880_0020), Opcode::Ldrsw); // LDURSW
+    assert_eq!(opcode_of(0xB9400020), Opcode::Ldr);
+    assert_eq!(opcode_of(0xB900_0020), Opcode::Str);
+}
+
+#[test]
+fn doubleword_ldr_with_opc_11_is_undefined() {
+    assert_eq!(opcode_of(0xF9C0_0020), Opcode::Undefined); // unsigned offset
+    assert_eq!(opcode_of(0xF8C0_0020), Opcode::Undefined); // unscaled
+    assert_eq!(opcode_of(0xF8C0_0C20), Opcode::Undefined); // pre-index
+}
+
+#[test]
+fn doubleword_ldr_str_still_decode() {
+    assert_eq!(opcode_of(0xF940_0020), Opcode::Ldr);
+    assert_eq!(opcode_of(0xF900_0020), Opcode::Str);
+    assert_eq!(opcode_of(0xF840_0020), Opcode::Ldur);
+}
+
+#[test]
+fn prfm_pre_post_index_and_unprivileged_forms_are_undefined() {
+    assert_eq!(opcode_of(0xF880_0C20), Opcode::Undefined); // pre-index
+    assert_eq!(opcode_of(0xF880_0420), Opcode::Undefined); // post-index
+    assert_eq!(opcode_of(0xF880_0820), Opcode::Undefined); // unprivileged
+}
+
+#[test]
+fn prfm_forms_that_exist_still_decode() {
+    assert_eq!(opcode_of(0xF980_0020), Opcode::Prfm); // unsigned offset
+    assert_eq!(opcode_of(0xF880_0020), Opcode::Prfm); // PRFUM
+    assert_eq!(opcode_of(0xF8A2_6820), Opcode::Prfm); // register offset
+    assert_eq!(opcode_of(0xD800_0020), Opcode::Prfm); // literal
+}
+
+#[test]
+fn register_offset_with_option_bit1_clear_is_undefined() {
+    for option in [0b000u32, 0b001, 0b100, 0b101] {
+        let ldr_x = 0xF862_0820 | (option << 13);
+        assert_eq!(
+            opcode_of(ldr_x),
+            Opcode::Undefined,
+            "LDR X option={option:03b}"
+        );
+        let ldr_d = 0xFC62_0820 | (option << 13);
+        assert_eq!(
+            opcode_of(ldr_d),
+            Opcode::Undefined,
+            "LDR D option={option:03b}"
+        );
+    }
+    // PRFM register offset shares the option rule.
+    assert_eq!(opcode_of(0xF8A2_0820), Opcode::Undefined);
+}
+
+#[test]
+fn register_offset_with_option_bit1_set_still_decodes() {
+    for option in [0b010u32, 0b011, 0b110, 0b111] {
+        assert_eq!(opcode_of(0xF862_0820 | (option << 13)), Opcode::Ldr);
+        assert_eq!(opcode_of(0xFC62_0820 | (option << 13)), Opcode::LdrSimd);
+    }
+}
+
+#[test]
+fn simd_literal_with_opc_11_is_undefined() {
+    assert_eq!(opcode_of(0xDC00_0020), Opcode::Undefined);
+    assert_eq!(opcode_of(0x1C00_0020), Opcode::LdrSimd); // S
+    assert_eq!(opcode_of(0x5C00_0020), Opcode::LdrSimd); // D
+    assert_eq!(opcode_of(0x9C00_0020), Opcode::LdrSimd); // Q
+}
+
+#[test]
+fn pair_with_opc_11_is_undefined() {
+    assert_eq!(opcode_of(0xE940_0440), Opcode::Undefined); // V=0
+    assert_eq!(opcode_of(0xED40_0440), Opcode::Undefined); // V=1
+    assert_eq!(opcode_of(0xA940_0440), Opcode::Ldp); // LDP X
+    assert_eq!(opcode_of(0x2940_0440), Opcode::Ldp); // LDP W
+    assert_eq!(opcode_of(0xAD40_0440), Opcode::LdpSimd); // LDP Q
+}
+
+#[test]
+fn stpsw_does_not_exist_but_ldpsw_does() {
+    assert_eq!(opcode_of(0x6900_0440), Opcode::Undefined); // opc=01, L=0, V=0
+    assert_eq!(opcode_of(0x6940_0440), Opcode::Ldp); // LDPSW
+    assert!(dec(0x6940_0440).signed_load);
+    assert_eq!(opcode_of(0x6D00_0440), Opcode::StpSimd); // STP D (V=1) is real
+}
+
+#[test]
+fn simd_scalar_with_opc_1x_is_only_allocated_for_the_128_bit_size() {
+    assert_eq!(opcode_of(0x7DC0_0020), Opcode::Undefined); // H, opc=11
+    assert_eq!(opcode_of(0xBD80_0020), Opcode::Undefined); // S, opc=10
+    assert_eq!(opcode_of(0xFDC0_0020), Opcode::Undefined); // D, opc=11
+    assert_eq!(opcode_of(0x3DC0_0020), Opcode::LdrSimd); // Q (size=00, opc=11)
+    assert_eq!(opcode_of(0x3D80_0020), Opcode::StrSimd); // Q (opc=10)
+    assert_eq!(opcode_of(0x7D40_0020), Opcode::LdrSimd); // H
+    assert_eq!(opcode_of(0xFD40_0020), Opcode::LdrSimd); // D
+}
