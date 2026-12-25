@@ -229,9 +229,12 @@ fn pauth1_flips_pac_bit_62_and_epac_zeroes_the_pac_for_a_bad_pointer() {
     a.x[0] = LOW_PTR;
     a.x[1] = MODIFIER;
     step(&mut a, &mut m, pacia(0, 1));
-    // EPAC zeroes PAC<62:39> only; PAC<63:56> still lands in the top byte,
-    // and PAC<63> is 1 (the PAuth2 result above XORs 0xf0 into a zero byte).
-    assert_eq!(a.x[0], 0x8000_002a_bbbb_ccc0, "EPAC: PAC<62:39> = 0");
+    // FEAT_EPAC: AddPAC sets PAC = Zeros(64) for a pointer with bad extension
+    // bits, so nothing of the PAC reaches the top byte either: only bit 55
+    // (0) and ptr<38:0> survive. The first version of this test asserted
+    // 0x8000_002a_bbbb_ccc0, copied from an implementation that cleared only
+    // PAC<62:39> and let PAC<63> through (review of PR #298, #295).
+    assert_eq!(a.x[0], 0x0000_002a_bbbb_ccc0, "EPAC: PAC = Zeros(64)");
 }
 
 // ── Auth and Strip ──
