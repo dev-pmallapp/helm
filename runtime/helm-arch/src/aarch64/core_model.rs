@@ -436,9 +436,10 @@ impl ArmCoreModel {
             & !(ID_AA64PFR0_GIC_MASK | ID_AA64PFR0_EL2_EL3_MASK))
             | existing_gic
             | existing_el2_el3;
-        // CSV2=2, CSV3=1 (PFR0 bits [59:56] and [63:60]): this simulator has
-        // no speculative execution, so Spectre-v2/v3 are impossible.
-        a.id_aa64pfr0_el1 = (a.id_aa64pfr0_el1 & !(0xFFu64 << 56)) | (2u64 << 56) | (1u64 << 60);
+        // CSV2=1, CSV3=1 (PFR0 bits [59:56] and [63:60]): this simulator has
+        // no speculative execution, so Spectre-v2/v3 are impossible. CSV2=2
+        // (FEAT_CSV2_2) would promise SCXTNUM_ELx, which are not modelled (#362).
+        a.id_aa64pfr0_el1 = (a.id_aa64pfr0_el1 & !(0xFFu64 << 56)) | (1u64 << 56) | (1u64 << 60);
         // ECBHB=1 (MMFR1 bits [63:60]): advertise hardware BHB clearing so
         // the kernel skips the software BHB mitigation that patches exception
         // vectors with trampoline branches. Those trampolines compute offsets

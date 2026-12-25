@@ -302,8 +302,9 @@ impl Default for Aarch64ArchState {
             mpidr_el1: 0x8000_0000,
             // EL0/EL1: AArch64-only (no AArch32), EL2/EL3: not impl
             // FP/AdvSIMD: present (no FP16), GIC: 0 (MMIO GICv2 only, no SRE)
-            // CSV2=2 (bits 57:56), CSV3=1 (bit 60): no speculative execution.
-            id_aa64pfr0_el1: 0x1200_0000_0000_0000,
+            // CSV2=1 (bits 59:56), CSV3=1 (bit 60): no speculative execution.
+            // CSV2=2 needs SCXTNUM_ELx, which are not modelled (#362).
+            id_aa64pfr0_el1: 0x1100_0000_0000_0000,
             id_aa64isar0_el1: crate::aarch64::core_model::ID_AA64ISAR0_ADVERTISED,
             // No pointer authentication: the reset state is an Armv8.2 core
             // (A55-like) and FEAT_PAuth arrives with Armv8.3 (#296).
