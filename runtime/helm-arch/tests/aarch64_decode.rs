@@ -825,3 +825,38 @@ fn cas_with_rt2_not_31_is_undefined() {
         Err(_) => {}
     }
 }
+
+// CASP is the o2=0, o1=1, size=0x corner of the load/store-exclusive class.
+// The old decoder keyed only on (o1, L, o0), so CASP{,A,L,AL} came out as
+// STXP/STLXP/LDXP/LDAXP and the real exclusive-pair semantics ran on a
+// compare-and-swap, corrupting any LSE spinlock or lock-free queue (#367).
+#[test]
+fn casp_does_not_decode_as_a_store_exclusive_pair() {
+    // CASP X0, X1, X2, X3, [X4]
+    let i = dec(0x4820_7C82);
+    assert_eq!(i.opcode, Opcode::Casp);
+    assert!(i.sf && !i.acquire && !i.release);
+    assert_eq!((i.rm, i.rd, i.rn), (0, 2, 4));
+    // CASPAL W0, W1, W2, W3, [X4]
+    let i = dec(0x0860_FC82);
+    assert_eq!(i.opcode, Opcode::Casp);
+    assert!(!i.sf && i.acquire && i.release);
+    assert_eq!((i.rm, i.rd, i.rn), (0, 2, 4));
+    // CASPA / CASPL pick up only their own ordering bit.
+    let i = dec(0x4860_7C82);
+    assert!(i.opcode == Opcode::Casp && i.acquire && !i.release);
+    let i = dec(0x4820_FC82);
+    assert!(i.opcode == Opcode::Casp && !i.acquire && i.release);
+
+    // Neighbours that were right must stay right: size=1x is still the
+    // exclusive-pair family.
+    assert_eq!(dec(0xC87F_0480).opcode, Opcode::Ldxp); // LDXP X0, X1, [X4]
+    assert_eq!(dec(0xC825_0480).opcode, Opcode::Stxp); // STXP W5, X0, X1, [X4]
+    assert_eq!(dec(0xC87F_8480).opcode, Opcode::Ldaxp);
+    assert_eq!(dec(0xC825_8480).opcode, Opcode::Stlxp);
+
+    // Odd Rs, odd Rt, and Rt2 != 31 are unallocated for CASP.
+    assert_eq!(dec(0x4821_7C82).opcode, Opcode::Undefined); // Rs = 1
+    assert_eq!(dec(0x4820_7C83).opcode, Opcode::Undefined); // Rt = 3
+    assert_eq!(dec(0x4820_7882).opcode, Opcode::Undefined); // Rt2 = 30
+}

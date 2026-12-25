@@ -630,3 +630,68 @@ fn ldlar_loads_without_writing_memory_and_stllr_stores() {
     assert_eq!(read_u64(&mut m, DATA), 0x1234, "STLLR stores Xt");
     assert_eq!(a.x[1], 0x1234, "STLLR leaves Xt unchanged");
 }
+
+// ── CASP (#367) ───────────────────────────────────────────────────────────────
+// CASP decoded as STXP/LDXP and its executor arm returned illegal_instruction,
+// so no compare-and-swap-pair ever executed. The pair must compare as a unit,
+// always return the old pair in the Rs pair, and leave the Rt pair alone.
+
+const CASP_X: u32 = 0x4820_7C82; // CASP X0, X1, X2, X3, [X4]
+const CASP_W: u32 = 0x0820_7C82; // CASP W0, W1, W2, W3, [X4]
+
+fn casp_setup(old: [u64; 2], expect: [u64; 2], new: [u64; 2]) -> (Aarch64ArchState, TestMem) {
+    let (mut a, mut mem) = setup();
+    a.write_x(4, DATA);
+    write_u64(&mut mem, DATA, old[0]);
+    write_u64(&mut mem, DATA + 8, old[1]);
+    a.write_x(0, expect[0]);
+    a.write_x(1, expect[1]);
+    a.write_x(2, new[0]);
+    a.write_x(3, new[1]);
+    (a, mem)
+}
+
+#[test]
+fn casp_swaps_when_the_pair_matches_and_returns_the_old_pair() {
+    let (mut a, mut mem) = casp_setup([0x11, 0x22], [0x11, 0x22], [0xAA, 0xBB]);
+    step(&mut a, &mut mem, CASP_X);
+    assert_eq!(read_u64(&mut mem, DATA), 0xAA);
+    assert_eq!(read_u64(&mut mem, DATA + 8), 0xBB);
+    assert_eq!((a.read_x(0), a.read_x(1)), (0x11, 0x22));
+    assert_eq!((a.read_x(2), a.read_x(3)), (0xAA, 0xBB));
+
+    // W form: one 64-bit access, low word pairs with W[s], high with W[s+1].
+    let old = 0x2222_2222_1111_1111u64;
+    let (mut a, mut mem) = casp_setup([old, 0], [0x1111_1111, 0x2222_2222], [0xAAAA, 0xBBBB]);
+    // Upper halves of the registers are junk and must be ignored.
+    a.write_x(0, 0xFFFF_FFFF_1111_1111);
+    step(&mut a, &mut mem, CASP_W);
+    assert_eq!(read_u64(&mut mem, DATA), 0x0000_BBBB_0000_AAAA);
+    assert_eq!((a.read_x(0), a.read_x(1)), (0x1111_1111, 0x2222_2222));
+    assert_eq!((a.read_x(2), a.read_x(3)), (0xAAAA, 0xBBBB));
+}
+
+#[test]
+fn casp_leaves_memory_unchanged_when_either_half_differs() {
+    // Mismatch in the high half only: a half-compare would wrongly swap.
+    let (mut a, mut mem) = casp_setup([0x11, 0x22], [0x11, 0x99], [0xAA, 0xBB]);
+    step(&mut a, &mut mem, CASP_X);
+    assert_eq!(read_u64(&mut mem, DATA), 0x11);
+    assert_eq!(read_u64(&mut mem, DATA + 8), 0x22);
+    assert_eq!((a.read_x(0), a.read_x(1)), (0x11, 0x22), "Rs pair gets old");
+    assert_eq!((a.read_x(2), a.read_x(3)), (0xAA, 0xBB), "Rt pair untouched");
+
+    // Mismatch in the low half only.
+    let (mut a, mut mem) = casp_setup([0x11, 0x22], [0x98, 0x22], [0xAA, 0xBB]);
+    step(&mut a, &mut mem, CASP_X);
+    assert_eq!(read_u64(&mut mem, DATA), 0x11);
+    assert_eq!((a.read_x(0), a.read_x(1)), (0x11, 0x22));
+
+    // W form, mismatch in only the high word.
+    let old = 0x2222_2222_1111_1111u64;
+    let (mut a, mut mem) = casp_setup([old, 0], [0x1111_1111, 0x3333_3333], [0xAAAA, 0xBBBB]);
+    step(&mut a, &mut mem, CASP_W);
+    assert_eq!(read_u64(&mut mem, DATA), old);
+    assert_eq!((a.read_x(0), a.read_x(1)), (0x1111_1111, 0x2222_2222));
+    assert_eq!((a.read_x(2), a.read_x(3)), (0xAAAA, 0xBBBB));
+}
