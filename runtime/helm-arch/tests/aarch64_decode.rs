@@ -633,9 +633,17 @@ fn prfm_forms_that_exist_still_decode() {
 fn register_offset_with_option_bit1_clear_is_undefined() {
     for option in [0b000u32, 0b001, 0b100, 0b101] {
         let ldr_x = 0xF862_0820 | (option << 13);
-        assert_eq!(opcode_of(ldr_x), Opcode::Undefined, "LDR X option={option:03b}");
+        assert_eq!(
+            opcode_of(ldr_x),
+            Opcode::Undefined,
+            "LDR X option={option:03b}"
+        );
         let ldr_d = 0xFC62_0820 | (option << 13);
-        assert_eq!(opcode_of(ldr_d), Opcode::Undefined, "LDR D option={option:03b}");
+        assert_eq!(
+            opcode_of(ldr_d),
+            Opcode::Undefined,
+            "LDR D option={option:03b}"
+        );
     }
     // PRFM register offset shares the option rule.
     assert_eq!(opcode_of(0xF8A2_0820), Opcode::Undefined);
