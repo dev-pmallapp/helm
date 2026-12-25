@@ -428,17 +428,19 @@ pub fn exec_dp(
 
         // ── FlagM (v8.4) ────────────────────────────────────────────────────
         Setf8 => {
-            let v = a.read_x(insn.rn) as u8;
-            let n = (v >> 7) as u32;
-            let z = (v == 0) as u32;
-            // C and V are UNPREDICTABLE per spec — we leave them unchanged
-            a.nzcv = (n << 31) | (z << 30) | (a.nzcv & 0x3000_0000);
+            let w = a.read_x(insn.rn) as u32;
+            let n = (w >> 7) & 1;
+            let z = ((w & 0xFF) == 0) as u32;
+            let v = ((w >> 8) ^ (w >> 7)) & 1;
+            // C is unchanged.
+            a.nzcv = (n << 31) | (z << 30) | (a.nzcv & 0x2000_0000) | (v << 28);
         }
         Setf16 => {
-            let v = a.read_x(insn.rn) as u16;
-            let n = (v >> 15) as u32;
-            let z = (v == 0) as u32;
-            a.nzcv = (n << 31) | (z << 30) | (a.nzcv & 0x3000_0000);
+            let w = a.read_x(insn.rn) as u32;
+            let n = (w >> 15) & 1;
+            let z = ((w & 0xFFFF) == 0) as u32;
+            let v = ((w >> 16) ^ (w >> 15)) & 1;
+            a.nzcv = (n << 31) | (z << 30) | (a.nzcv & 0x2000_0000) | (v << 28);
         }
         Cfinv => {
             // Invert the C (carry) flag in NZCV
@@ -449,16 +451,28 @@ pub fn exec_dp(
             let rotation = (insn.imm as u32) & 63;
             let mask = insn.imm2 as u32; // 4-bit: {N,Z,C,V}
             let val = a.read_x(insn.rn).rotate_right(rotation);
-            // bits [63:60] of rotated val → NZCV[3:0] = {N,Z,C,V}
-            let new_nzcv = ((val >> 60) as u32) << 28;
-            // Apply only bits where mask bit is set
+            // tmp<3:0> = {N,Z,C,V}; mask<3:0> selects the same flags.
+            let new_nzcv = ((val & 0xF) as u32) << 28;
             let keep = a.nzcv & !(mask << 28);
             let insert = new_nzcv & (mask << 28);
             a.nzcv = keep | insert;
         }
-        Xaflag | Axflag => {
-            // These flag-transfer hints are architecturally visible but are
-            // not needed for the current Linux/SE execution paths.
+        Axflag => {
+            // Convert from the alternative FP flag format: N'=V'=0.
+            let (z, c, v) = (
+                a.nzcv & 0x4000_0000 != 0,
+                a.nzcv & 0x2000_0000 != 0,
+                a.nzcv & 0x1000_0000 != 0,
+            );
+            a.nzcv = (((z || v) as u32) << 30) | (((c && !v) as u32) << 29);
+        }
+        Xaflag => {
+            // Convert to the alternative FP flag format.
+            let (z, c) = (a.nzcv & 0x4000_0000 != 0, a.nzcv & 0x2000_0000 != 0);
+            a.nzcv = (((!c && !z) as u32) << 31)
+                | (((z && c) as u32) << 30)
+                | (((c || z) as u32) << 29)
+                | (((!c && z) as u32) << 28);
         }
 
         _ => return Err(illegal_instruction(insn)),
