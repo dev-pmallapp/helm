@@ -14,6 +14,7 @@ pub mod exception;
 pub mod execute;
 pub mod insn;
 pub mod mmu;
+pub mod pauth;
 pub mod step;
 pub mod vgic;
 
