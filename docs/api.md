@@ -934,7 +934,7 @@ class Cpu(SimObject):
 | Parameter | Type | Default | Valid Values | Description |
 |---|---|---|---|---|
 | `isa` | `str` | `"aarch64"` | `"aarch64"`, `"arm64"`, `"riscv"`, `"riscv64"`, `"rv64"`, `"aarch32"`, `"arm32"` | Selects the instruction set. |
-| `model` | `str` | `"cortex-a55"` | CPU model names from `list_cpu_models()` | Selects the architectural core model exposed through ID registers. |
+| `model` | `str` | `"neoverse-v1"` | CPU model names from `list_cpu_models()` | Selects the architectural core model exposed through ID registers. |
 | `width` | `int` | `4` | Positive integer | Front-end / issue width hint stored on the Python descriptor. Current runtime execution paths do not consume it. |
 | `rob_size` | `int` | `128` | Positive integer | Reserved reorder-buffer size hint stored on the Python descriptor. Current runtime execution paths do not consume it. |
 | `iq_size` | `int` | `64` | Positive integer | Reserved issue-queue size hint stored on the Python descriptor. Current runtime execution paths do not consume it. |

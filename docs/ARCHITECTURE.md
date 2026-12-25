@@ -316,7 +316,7 @@ class System(SimObject):
 
 class Cpu(SimObject):
     isa: str = "aarch64"
-    model: str = "cortex-a55"
+    model: str = "neoverse-v1"
     width: int = 4
 
 # Usage
