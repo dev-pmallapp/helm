@@ -809,7 +809,7 @@ mod tests {
         regs[REG_JIT_MEM_READ] = helpers::jit_mem_read as *const () as u64;
         regs[REG_JIT_MEM_WRITE] = helpers::jit_mem_write as *const () as u64;
 
-        let mem_ptr = &mut mem as *mut FlatMem as *mut u8;
+        let mem_ptr = &raw mut mem as *mut u8;
         let exit = unsafe { (block.entry)(regs.as_mut_ptr(), mem_ptr) };
 
         assert_eq!(exit, 0, "should return EXIT_END_OF_BLOCK");

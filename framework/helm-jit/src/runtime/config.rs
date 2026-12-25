@@ -105,6 +105,9 @@ pub fn ensure_aarch64_jit_runtime_state(
     policy: Aarch64JitBackendPolicy,
     memory: CodeMemory,
 ) -> io::Result<Aarch64JitBackendMode> {
+    // With no backend compiled in, nothing below touches `backend`.
+    #[cfg(not(any(feature = "backend-dynasm", feature = "backend-stencil")))]
+    let _ = &backend;
     // One arena for every tier, so a chain between any two blocks is always
     // within `jmp rel32` reach, and one flush frees everything.
     if cache.is_none() {

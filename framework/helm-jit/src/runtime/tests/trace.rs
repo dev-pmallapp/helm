@@ -1,5 +1,11 @@
 //! Trace dispatch and recording tests.
 
+// SAFETY: these tests call `dispatch_trace`, an `unsafe fn` whose contract is
+// that the register and memory pointers are valid for the trace's accesses
+// (the arrays and nulls passed here are), and they run JIT-compiled trace
+// entries directly. Neither can be expressed without `unsafe`.
+#![allow(unsafe_code)]
+
 use super::*;
 
 #[test]

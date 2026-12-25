@@ -82,21 +82,19 @@ fn assert_stencil_matches_interpreter(raw: u32, pc: u64, init: &InitState, label
         .unwrap_or_else(|e| panic!("[{label}] decode failed for {raw:#010x}: {e}"));
 
     // Stencil lookup
-    let stencil = match data::lookup_stencil_a64(&insn) {
-        Some(data::StencilLookup::Found(s)) => s,
-        _ => {
-            eprintln!("[{label}] stencil unsupported {:?}, skipping", insn.opcode);
-            return;
-        }
+    let stencil = if let Some(data::StencilLookup::Found(s)) = data::lookup_stencil_a64(&insn) {
+        s
+    } else {
+        eprintln!("[{label}] stencil unsupported {:?}, skipping", insn.opcode);
+        return;
     };
 
     let decoded = fields::extract_fields_a64(&insn, pc);
-    let block = match compiler::compile_block(pc, &[(stencil, decoded)]) {
-        Some(b) => b,
-        None => {
-            eprintln!("[{label}] compile_block returned None, skipping");
-            return;
-        }
+    let block = if let Some(b) = compiler::compile_block(pc, &[(stencil, decoded)]) {
+        b
+    } else {
+        eprintln!("[{label}] compile_block returned None, skipping");
+        return;
     };
 
     // Interpreter path
@@ -169,16 +167,15 @@ fn assert_stencil_matches_interpreter(raw: u32, pc: u64, init: &InitState, label
         ));
     }
 
-    if !mismatches.is_empty() {
-        panic!(
-            "\n\n[{label}] STENCIL vs INTERPRETER MISMATCH\n\
-             Instruction: {raw:#010x} at pc={pc:#x}\n\
-             Opcode: {:?}\n\
-             Mismatched registers:\n{}\n",
-            insn.opcode,
-            mismatches.join("\n")
-        );
-    }
+    assert!(
+        mismatches.is_empty(),
+        "\n\n[{label}] STENCIL vs INTERPRETER MISMATCH\n\
+         Instruction: {raw:#010x} at pc={pc:#x}\n\
+         Opcode: {:?}\n\
+         Mismatched registers:\n{}\n",
+        insn.opcode,
+        mismatches.join("\n")
+    );
 }
 
 fn assert_stencil_matches_interpreter_with_mem<M: MemInterface>(
@@ -191,21 +188,19 @@ fn assert_stencil_matches_interpreter_with_mem<M: MemInterface>(
     let insn = aarch64_decode(raw, pc)
         .unwrap_or_else(|e| panic!("[{label}] decode failed for {raw:#010x}: {e}"));
 
-    let stencil = match data::lookup_stencil_a64(&insn) {
-        Some(data::StencilLookup::Found(s)) => s,
-        _ => {
-            eprintln!("[{label}] stencil unsupported {:?}, skipping", insn.opcode);
-            return;
-        }
+    let stencil = if let Some(data::StencilLookup::Found(s)) = data::lookup_stencil_a64(&insn) {
+        s
+    } else {
+        eprintln!("[{label}] stencil unsupported {:?}, skipping", insn.opcode);
+        return;
     };
 
     let decoded = fields::extract_fields_a64(&insn, pc);
-    let block = match compiler::compile_block(pc, &[(stencil, decoded)]) {
-        Some(b) => b,
-        None => {
-            eprintln!("[{label}] compile_block returned None, skipping");
-            return;
-        }
+    let block = if let Some(b) = compiler::compile_block(pc, &[(stencil, decoded)]) {
+        b
+    } else {
+        eprintln!("[{label}] compile_block returned None, skipping");
+        return;
     };
 
     let mut interp_state = Aarch64ArchState::default();
@@ -419,9 +414,11 @@ fn stencil_vs_interp_cbz_not_taken() {
 
 #[test]
 fn stencil_vs_interp_bcond_eq_taken() {
-    let mut init = InitState::default();
-    init.nzcv = 0x4000_0000; // Z=1
-                             // B.EQ #0x20
+    let init = InitState {
+        nzcv: 0x4000_0000, // Z=1
+        ..InitState::default()
+    };
+    // B.EQ #0x20
     assert_stencil_matches_interpreter(0x54000100, 0x4000, &init, "B.EQ #0x20 (Z=1, taken)");
 }
 
@@ -470,15 +467,19 @@ fn stencil_vs_interp_csel_ls_not_taken() {
 
 #[test]
 fn stencil_vs_interp_bcond_gt_taken() {
-    let mut init = InitState::default();
-    init.nzcv = 0; // Z=0, N=0, V=0 => GT taken
+    let init = InitState {
+        nzcv: 0, // Z=0, N=0, V=0 => GT taken
+        ..InitState::default()
+    };
     assert_stencil_matches_interpreter(0x5400052c, 0x4400, &init, "B.GT");
 }
 
 #[test]
 fn stencil_vs_interp_ldr_sp_base_uses_sp_slot() {
-    let mut init = InitState::default();
-    init.sp = 0x7fff_ffff_f000;
+    let init = InitState {
+        sp: 0x7fff_ffff_f000,
+        ..InitState::default()
+    };
     assert_stencil_matches_interpreter_with_mem(
         0xf9404be0,
         0x4500,
@@ -634,8 +635,10 @@ fn stencil_vs_interp_subs_sweep() {
 #[test]
 fn stencil_vs_interp_ldp_x19_x20_sp_16() {
     // LDP X19, X20, [SP, #16]  raw=0xa94153f3
-    let mut init = InitState::default();
-    init.sp = 0x1000;
+    let init = InitState {
+        sp: 0x1000,
+        ..InitState::default()
+    };
     assert_stencil_matches_interpreter_with_mem(
         0xa94153f3,
         0x2000,
@@ -686,11 +689,6 @@ fn stencil_vs_interp_ldp_x0_x1_x2_0() {
 //
 // The pinned-register path is verified end-to-end by the jit-verify integration
 // test (`l4re_jit_debug.py --kernel ... --gic-version v2 --smp 4`).
-
-fn w_reg_encode(sf0_raw: u32, new_rd: u32, new_rn: u32) -> u32 {
-    // Replace Rd[4:0] and Rn[9:5] in a pre-encoded sf=0 instruction.
-    (sf0_raw & !0x3FF) | ((new_rn & 0x1F) << 5) | (new_rd & 0x1F)
-}
 
 #[test]
 fn stencil_vs_interp_add_imm_w() {
@@ -816,8 +814,10 @@ fn stencil_w_form_sbfm_rejected() {
 fn stencil_vs_interp_csinc_wzr_wzr_eq_z_clear() {
     // 0xffff4000b6d8: CSINC W0, WZR, WZR, EQ  (i.e. CSET W0, NE)
     // With Z=0 the condition is not taken, so W0 = WZR + 1 = 1.
-    let mut init = InitState::default();
-    init.nzcv = 0; // Z=0
+    let mut init = InitState {
+        nzcv: 0, // Z=0
+        ..InitState::default()
+    };
     init.x[0] = 0xDEAD_BEEF; // must be overwritten either way
     assert_stencil_matches_interpreter(0x1a9f07e0, 0x1000, &init, "CSET W0, NE (Z=0)");
 }
@@ -825,8 +825,10 @@ fn stencil_vs_interp_csinc_wzr_wzr_eq_z_clear() {
 #[test]
 fn stencil_vs_interp_csinc_wzr_wzr_eq_z_set() {
     // Same instruction with Z=1: condition taken, so W0 = WZR = 0.
-    let mut init = InitState::default();
-    init.nzcv = 0x4000_0000; // Z=1
+    let mut init = InitState {
+        nzcv: 0x4000_0000, // Z=1
+        ..InitState::default()
+    };
     init.x[0] = 0xDEAD_BEEF;
     assert_stencil_matches_interpreter(0x1a9f07e0, 0x1000, &init, "CSET W0, NE (Z=1)");
 }
@@ -835,8 +837,10 @@ fn stencil_vs_interp_csinc_wzr_wzr_eq_z_set() {
 fn stencil_vs_interp_csinv_w0_w0_wzr_eq() {
     // 0x4101009c: CSINV W0, W0, WZR, EQ -- taken => W0, else ~WZR = 0xFFFFFFFF.
     for (nzcv, label) in [(0u32, "Z=0"), (0x4000_0000, "Z=1")] {
-        let mut init = InitState::default();
-        init.nzcv = nzcv;
+        let mut init = InitState {
+            nzcv,
+            ..InitState::default()
+        };
         init.x[0] = 0;
         assert_stencil_matches_interpreter(
             0x5a9f0000,
@@ -919,8 +923,10 @@ fn stencil_vs_interp_cond_select_all_condition_codes() {
         for cond in 0u32..16 {
             let raw = (base & !(0xF << 12)) | (cond << 12);
             for nzcv in 0u32..16 {
-                let mut init = InitState::default();
-                init.nzcv = nzcv << 28;
+                let mut init = InitState {
+                    nzcv: nzcv << 28,
+                    ..InitState::default()
+                };
                 init.x[0] = 0xDEAD_BEEF;
                 init.x[1] = 0x4102_6535;
                 init.x[2] = 0x4101_3805;
@@ -1313,8 +1319,10 @@ fn stencil_vs_interp_sub_shifted_reg_discards_writes_to_xzr() {
 fn stencil_vs_interp_add_imm_and_ext_still_read_sp() {
     // The other direction: the forms that genuinely do read SP must keep
     // reading it, so the fix cannot over-correct into reading XZR everywhere.
-    let mut init = InitState::default();
-    init.sp = 0x0000_7FFF_FFF0_0000;
+    let mut init = InitState {
+        sp: 0x0000_7FFF_FFF0_0000,
+        ..InitState::default()
+    };
     init.x[1] = 0x20;
     // ADD X0, SP, #16 — immediate form, Rn = 31 is SP.
     assert_stencil_matches_interpreter(0x910043e0, 0x1000, &init, "ADD X0, SP, #16");

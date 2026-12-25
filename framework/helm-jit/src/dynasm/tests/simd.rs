@@ -105,12 +105,7 @@ fn jit_str_q_stores_128_bits() {
     regs[crate::regs::REG_V_BASE + 1] = 0xFEDCBA9876543210; // hi
     regs[crate::regs::REG_JIT_MEM_WRITE] = crate::helpers::jit_mem_write as *const () as u64;
 
-    let exit = unsafe {
-        (block.entry)(
-            regs.as_mut_ptr(),
-            (&mut mem as *mut helm_memory::FlatMem).cast::<u8>(),
-        )
-    };
+    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&raw mut mem).cast::<u8>()) };
     assert_eq!(exit, 0);
     assert_eq!(
         mem.read(0x1000, 8, AccessType::Load).unwrap(),
@@ -149,12 +144,7 @@ fn jit_stp_q_stores_32_bytes() {
     regs[crate::regs::REG_V_BASE + 3] = 0x3333333333333333;
     regs[crate::regs::REG_JIT_MEM_WRITE] = crate::helpers::jit_mem_write as *const () as u64;
 
-    let exit = unsafe {
-        (block.entry)(
-            regs.as_mut_ptr(),
-            (&mut mem as *mut helm_memory::FlatMem).cast::<u8>(),
-        )
-    };
+    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&raw mut mem).cast::<u8>()) };
     assert_eq!(exit, 0);
     assert_eq!(
         mem.read(0x1000, 8, AccessType::Load).unwrap(),

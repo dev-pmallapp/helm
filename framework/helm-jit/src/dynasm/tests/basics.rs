@@ -196,7 +196,7 @@ fn execute_ldrb_reg_offset_reads_guest_byte() {
     regs[crate::regs::REG_JIT_SE_TLB] = tlb.entries.as_mut_ptr() as u64;
     mem.load_bytes(0x1003, &[0xAB]);
 
-    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&mut mem as *mut _) as *mut u8) };
+    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&raw mut mem) as *mut u8) };
     assert_eq!(exit, 0);
     assert_eq!(regs[0], 0xAB);
     assert_eq!(regs[crate::regs::REG_PC], 0x1004);
@@ -214,7 +214,7 @@ fn execute_ldrb_reg_offset_sxtw_reads_guest_byte() {
     regs[crate::regs::REG_JIT_SE_TLB] = tlb.entries.as_mut_ptr() as u64;
     mem.load_bytes(0x2005, &[0x7F]);
 
-    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&mut mem as *mut _) as *mut u8) };
+    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&raw mut mem) as *mut u8) };
     assert_eq!(exit, 0);
     assert_eq!(regs[1], 0x7F);
     assert_eq!(regs[crate::regs::REG_PC], 0x1004);
@@ -232,7 +232,7 @@ fn execute_strb_reg_offset_writes_guest_byte() {
     regs[12] = 0x3000;
     regs[crate::regs::REG_JIT_SE_TLB] = tlb.entries.as_mut_ptr() as u64;
 
-    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&mut mem as *mut _) as *mut u8) };
+    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&raw mut mem) as *mut u8) };
     assert_eq!(exit, 0);
     assert_eq!(
         mem.read(0x3002, 1, helm_core::AccessType::Load)

@@ -346,15 +346,15 @@ impl JitCache {
     }
 
     /// Host addresses a probe of `key` may read: the probe side of its set.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "backend-dynasm"))]
     fn probe_footprint(&self, key: BlockKey) -> std::ops::Range<usize> {
         let set = &self.hot[Self::set_index(key)];
-        let base = set as *const HotSet as usize;
+        let base = std::ptr::from_ref::<HotSet>(set) as usize;
         base..base + std::mem::size_of::<HotSet>()
     }
 
     /// Host addresses the reject lookup of `key` reads.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "backend-dynasm"))]
     fn reject_footprint(&self, key: BlockKey) -> std::ops::Range<usize> {
         let slot = &self.rejects[Self::reject_index(key)];
         let base = std::ptr::from_ref(slot) as usize;
@@ -1403,10 +1403,9 @@ mod tests {
         cache.insert(make_test_block(0x1000));
         let before = Arc::strong_count(&cache.lookup(0x1000).unwrap());
 
-        let hit = cache.lookup_hot(0x1000).unwrap();
+        let _hit = cache.lookup_hot(0x1000).unwrap();
         let during = Arc::strong_count(&cache.lookup(0x1000).unwrap());
         assert_eq!(during, before, "the hit holds a reference to the block");
-        drop(hit);
     }
 
     /// #126 guard: a block evicted from its set is never returned by the hot
@@ -1480,7 +1479,6 @@ mod tests {
         assert_eq!(hit.tier, JitTier::Dynasm);
         assert_eq!(hit.exec_count, 4);
         assert_eq!(hit.insn_count(), 1);
-        drop(hit);
 
         let mut replacement = make_test_block(0x1000);
         replacement.insn_count = 7;

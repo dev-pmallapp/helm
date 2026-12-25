@@ -1,10 +1,15 @@
 //! Tests for the JIT runtime boundary, grouped by topic.
 
 use super::*;
-use crate::arena::{CodeArena, CodeMemory};
+#[cfg(feature = "backend-dynasm")]
+use crate::arena::CodeArena;
+#[cfg(any(feature = "backend-dynasm", feature = "backend-stencil"))]
+use crate::arena::CodeMemory;
 use crate::backend::JitBackend;
 use crate::block::{CompiledBlock, JitBlockFn, EXIT_END_OF_BLOCK};
-use crate::cache::{BlockKey, JitCache, JitTier, PROMOTE_THRESHOLD};
+#[cfg(feature = "backend-dynasm")]
+use crate::cache::BlockKey;
+use crate::cache::{JitCache, JitTier, PROMOTE_THRESHOLD};
 use crate::helpers::{self, JitSeTlb};
 use crate::regs::{REG_JIT_MEM_READ, REG_JIT_MEM_WRITE, REG_JIT_SE_TLB, REG_PC};
 use crate::trace::compiler::EXIT_GUARD_BASE;
@@ -15,18 +20,8 @@ use helm_arch::aarch64::insn::{Instruction, Opcode};
 use helm_arch::Aarch64Insn;
 use helm_memory::FlatMem;
 use helm_stats::JitPerfStats;
+#[cfg(feature = "backend-dynasm")]
 use std::sync::Arc;
-
-/// Assert a `PerfCounter` value — no-op without `stats` feature because
-/// `PerfCounter::get()` always returns 0 in noop mode.
-macro_rules! assert_stat_eq {
-    ($counter:expr, $expected:expr) => {{
-        #[cfg(feature = "stats")]
-        assert_eq!($counter.get(), $expected);
-        #[cfg(not(feature = "stats"))]
-        let _ = $expected;
-    }};
-}
 
 mod config;
 mod dispatch;

@@ -443,8 +443,10 @@ fn difference(
 }
 
 fn assert_same_with_memory(raw: u32, label: &str) {
-    let mut init = Aarch64ArchState::default();
-    init.pc = 0x1000;
+    let mut init = Aarch64ArchState {
+        pc: 0x1000,
+        ..Aarch64ArchState::default()
+    };
     init.x[1] = 0x100;
     init.x[2] = 0xFFFF_FFFF_FFFF_FFF8;
     init.v[0] = 0x0123_4567_89AB_CDEF_1122_3344_5566_7788;

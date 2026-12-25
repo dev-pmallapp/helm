@@ -683,11 +683,11 @@ mod tests {
 
         assert_eq!(
             jit_se_tlb_fill_and_read(
-                (&mut mem as *mut FlatMem).cast::<u8>(),
+                (&raw mut mem).cast::<u8>(),
                 tlb.entries.as_mut_ptr().cast::<u8>(),
                 0x1000,
                 4,
-                &mut out,
+                &raw mut out,
             ),
             0
         );
@@ -705,7 +705,7 @@ mod tests {
 
         assert_eq!(
             jit_se_tlb_fill_and_write(
-                (&mut mem as *mut FlatMem).cast::<u8>(),
+                (&raw mut mem).cast::<u8>(),
                 tlb.entries.as_mut_ptr().cast::<u8>(),
                 0x1000,
                 0xABCD_EF01,
@@ -732,7 +732,7 @@ mod tests {
         a64.spsel = true;
         a64.pc = 0x1000;
         a64.vbar_el1 = 0x8_0000;
-        let code = jit_svc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0x42);
+        let code = jit_svc_entry((&raw mut a64).cast(), 0x42);
         assert_eq!(code, EXIT_EL_CHANGE);
         // SVC from EL1 routes to EL1 (same-EL, SPSel=1 -> offset 0x200).
         assert_eq!(a64.pc, 0x8_0000 + 0x200);
@@ -745,7 +745,7 @@ mod tests {
         let mut a64 = Aarch64ArchState::new();
         a64.current_el = 0;
         a64.pc = 0x2000;
-        let code = jit_svc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        let code = jit_svc_entry((&raw mut a64).cast(), 0);
         assert_eq!(code, EXIT_SYSCALL);
         assert_eq!(a64.pc, 0x2004); // PC advanced past SVC
     }
@@ -757,7 +757,7 @@ mod tests {
         a64.spsel = true;
         a64.pc = 0x3000;
         a64.vbar_el2 = 0x10_0000;
-        let code = jit_hvc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        let code = jit_hvc_entry((&raw mut a64).cast(), 0);
         assert_eq!(code, EXIT_EL_CHANGE);
         // HVC from EL1 with vbar_el2 -> exception entry to EL2.
         assert_eq!(a64.current_el, 2);
@@ -772,7 +772,7 @@ mod tests {
         a64.current_el = 1;
         a64.pc = 0x4000;
         a64.psci_via_engine = true;
-        let code = jit_hvc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        let code = jit_hvc_entry((&raw mut a64).cast(), 0);
         assert_eq!(code, EXIT_PSCI);
         assert_eq!(a64.pc, 0x4004);
     }
@@ -786,7 +786,7 @@ mod tests {
         a64.pc = 0x3000;
         a64.psci_via_engine = true;
         a64.vbar_el2 = 0x10_0000;
-        let code = jit_hvc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        let code = jit_hvc_entry((&raw mut a64).cast(), 0);
         assert_eq!(code, EXIT_EL_CHANGE);
         assert_eq!(a64.current_el, 2);
         assert_eq!(a64.elr_el2, 0x3004);
@@ -801,7 +801,7 @@ mod tests {
         a64.psci_via_engine = true;
         a64.hcr_el2 = HCR_TSC;
         a64.vbar_el2 = 0x10_0000;
-        let code = jit_smc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        let code = jit_smc_entry((&raw mut a64).cast(), 0);
         assert_eq!(code, EXIT_EL_CHANGE);
         assert_eq!(a64.current_el, 2);
         assert_eq!(a64.pc, 0x10_0000 + 0x400);
@@ -814,7 +814,7 @@ mod tests {
         a64.current_el = 1;
         a64.pc = 0x3000;
         a64.psci_via_engine = true;
-        let code = jit_hvc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        let code = jit_hvc_entry((&raw mut a64).cast(), 0);
         assert_eq!(code, EXIT_PSCI);
     }
 
@@ -825,7 +825,7 @@ mod tests {
         a64.pc = 0x3000;
         a64.psci_via_engine = true;
         a64.vbar_el2 = 0x10_0000;
-        let code = jit_smc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        let code = jit_smc_entry((&raw mut a64).cast(), 0);
         assert_eq!(code, EXIT_PSCI);
     }
 
@@ -835,7 +835,7 @@ mod tests {
         a64.current_el = 1;
         a64.pc = 0x5000;
         a64.x[0] = 0x8400_0000; // PSCI_VERSION
-        let code = jit_hvc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        let code = jit_hvc_entry((&raw mut a64).cast(), 0);
         assert_eq!(code, EXIT_EL_CHANGE);
         assert_eq!(a64.x[0], 0x0001_0001); // v1.1
         assert_eq!(a64.pc, 0x5004);
@@ -850,7 +850,7 @@ mod tests {
         a64.elr_el2 = 0x3004;
         // SPSR: EL1h (M[3:0] = 0b0101), NZCV = 0
         a64.spsr_el2 = 0b0101;
-        let code = jit_eret_entry((&mut a64 as *mut Aarch64ArchState).cast());
+        let code = jit_eret_entry((&raw mut a64).cast());
         assert_eq!(code, EXIT_EL_CHANGE);
         assert_eq!(a64.pc, 0x3004);
         assert_eq!(a64.current_el, 1);
@@ -864,7 +864,7 @@ mod tests {
         a64.spsel = true;
         a64.pc = 0x6000;
         a64.vbar_el1 = 0x8_0000;
-        let code = jit_brk_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0x1);
+        let code = jit_brk_entry((&raw mut a64).cast(), 0x1);
         assert_eq!(code, EXIT_EL_CHANGE);
         // BRK from EL1 -> same-EL sync (SPSel=1 -> offset 0x200)
         assert_eq!(a64.pc, 0x8_0000 + 0x200);
@@ -876,14 +876,14 @@ mod tests {
     fn wfi_entry_fs_mode_returns_wfi() {
         let mut a64 = Aarch64ArchState::new();
         a64.current_el = 1;
-        let code = jit_wfi_entry((&a64 as *const Aarch64ArchState).cast::<u8>() as *mut u8);
+        let code = jit_wfi_entry((&raw const a64).cast::<u8>() as *mut u8);
         assert_eq!(code, EXIT_WFI);
     }
 
     #[test]
     fn wfi_entry_se_mode_returns_end_of_block() {
         let a64 = Aarch64ArchState::new(); // current_el = 0
-        let code = jit_wfi_entry((&a64 as *const Aarch64ArchState).cast::<u8>() as *mut u8);
+        let code = jit_wfi_entry((&raw const a64).cast::<u8>() as *mut u8);
         assert_eq!(code, crate::block::EXIT_END_OF_BLOCK);
     }
 
@@ -893,7 +893,7 @@ mod tests {
         a64.current_el = 1;
         a64.pc = 0x7000;
         a64.x[0] = 0x8400_0009; // SYSTEM_RESET
-        let code = jit_smc_entry((&mut a64 as *mut Aarch64ArchState).cast(), 0);
+        let code = jit_smc_entry((&raw mut a64).cast(), 0);
         assert_eq!(code, EXIT_EXIT);
     }
 }
