@@ -476,42 +476,51 @@ mod tests {
         assert_eq!(pauth_fields(&a), (1, 0, 1, 0, 0, 0));
     }
 
+    // Issue #296: user decision recorded on #296 -- from Armv8.6 (and v9.1+)
+    // a core advertises level 5 (FEAT_PAuth2 + FEAT_FPAC + FEAT_FPACCOMBINE),
+    // not 4; v8.3..v8.5 (v9.0 included) stay at FEAT_PAuth (level 1).
     #[test]
-    fn armv8_6_and_armv9_1_advertise_pauth2_with_fpac() {
+    fn armv8_6_and_armv9_1_advertise_pauth2_fpac_and_fpaccombine() {
         for v in [
             ArmArchVersion::V8_6,
             ArmArchVersion::V9_1,
             ArmArchVersion::V9_5,
         ] {
             let a = applied(ArmCoreModel::Generic, v, PacAlgorithm::Qarma5);
-            assert_eq!(pauth_fields(&a), (4, 0, 1, 0, 0, 0), "{v}");
+            assert_eq!(pauth_fields(&a), (5, 0, 1, 0, 0, 0), "{v}");
         }
-        let a = applied(
-            ArmCoreModel::Generic,
-            ArmArchVersion::V8_5,
-            PacAlgorithm::Qarma5,
-        );
-        assert_eq!(pauth_fields(&a), (1, 0, 1, 0, 0, 0));
+        for v in [ArmArchVersion::V8_5, ArmArchVersion::V9_0] {
+            let a = applied(ArmCoreModel::Generic, v, PacAlgorithm::Qarma5);
+            assert_eq!(pauth_fields(&a), (1, 0, 1, 0, 0, 0), "{v}");
+        }
     }
 
+    // Issue #296: user decision recorded on #296 -- QARMA3 is selectable
+    // wherever PAuth is advertised, i.e. from Armv8.3.
     #[test]
-    fn qarma3_moves_the_fields_to_isar2_and_needs_armv8_7() {
+    fn qarma3_moves_the_fields_to_isar2_and_is_allowed_from_armv8_3() {
         let a = applied(
             ArmCoreModel::Generic,
-            ArmArchVersion::V8_7,
+            ArmArchVersion::V8_3,
             PacAlgorithm::Qarma3,
         );
-        assert_eq!(pauth_fields(&a), (0, 0, 0, 0, 4, 1));
+        assert_eq!(pauth_fields(&a), (0, 0, 0, 0, 1, 1));
+        let a = applied(
+            ArmCoreModel::Generic,
+            ArmArchVersion::V8_6,
+            PacAlgorithm::Qarma3,
+        );
+        assert_eq!(pauth_fields(&a), (0, 0, 0, 0, 5, 1));
+        let a = applied(
+            ArmCoreModel::Generic,
+            ArmArchVersion::V9_2,
+            PacAlgorithm::Qarma3,
+        );
+        assert_eq!(pauth_fields(&a), (0, 0, 0, 0, 5, 1));
         let mut a = Aarch64ArchState::new();
         assert!(ArmCoreModel::Generic
-            .apply_with(&mut a, ArmArchVersion::V8_6, PacAlgorithm::Qarma3)
+            .apply_with(&mut a, ArmArchVersion::V8_2, PacAlgorithm::Qarma3)
             .is_err());
-        assert!(ArmCoreModel::Generic
-            .apply_with(&mut a, ArmArchVersion::V9_0, PacAlgorithm::Qarma3)
-            .is_err());
-        assert!(ArmCoreModel::Generic
-            .apply_with(&mut a, ArmArchVersion::V9_2, PacAlgorithm::Qarma3)
-            .is_ok());
     }
 
     #[test]

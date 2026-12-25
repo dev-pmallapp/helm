@@ -663,14 +663,22 @@ fn set_cpu_model_with_an_arch_version_programs_pauth_on_every_vcpu() {
 
     sim.set_cpu_model_with("cortex-a55", Some("v8.6"), None)
         .unwrap();
-    assert_eq!(fields(&mut sim), vec![(4, 1, 0, 0); 2], "QARMA5 FPAC");
+    assert_eq!(
+        fields(&mut sim),
+        vec![(5, 1, 0, 0); 2],
+        "QARMA5 level 5 (#296 user decision)"
+    );
 
     sim.set_cpu_model_with("cortex-a55", Some("v8.7"), Some("qarma3"))
         .unwrap();
-    assert_eq!(fields(&mut sim), vec![(0, 0, 4, 1); 2], "QARMA3 FPAC");
+    assert_eq!(fields(&mut sim), vec![(0, 0, 5, 1); 2], "QARMA3 level 5");
 
+    // QARMA3 is selectable from Armv8.3 (user decision recorded on #296).
+    sim.set_cpu_model_with("cortex-a55", Some("v8.3"), Some("qarma3"))
+        .unwrap();
+    assert_eq!(fields(&mut sim), vec![(0, 0, 1, 1); 2], "QARMA3 at v8.3");
     assert!(sim
-        .set_cpu_model_with("cortex-a55", Some("v8.6"), Some("qarma3"))
+        .set_cpu_model_with("cortex-a55", Some("v8.2"), Some("qarma3"))
         .is_err());
     assert!(sim
         .set_cpu_model_with("cortex-a55", Some("v7.0"), None)
