@@ -163,3 +163,38 @@ fn on_an_armv8_2_core_pacia_is_undefined_and_paciasp_a_nop() {
     run(&mut a, PACIA_X0_X1);
     assert_ne!(a.x[0], 0x1234_5670, "PACIA signs at v8.3");
 }
+
+/// ID_AA64MMFR0_EL1 told the guest it could use 64KB pages (TGran64=0 means
+/// "supported") and mixed-endian data accesses (BigEnd=1). The stage-1
+/// walker never reads TCR.TG0/TG1 (it is 4KB-only) and nothing implements
+/// SCTLR.EE/E0E, so a CONFIG_ARM64_64K_PAGES kernel was walked as 4KB and
+/// got wrong translations. Until those features exist the fields must say
+/// "not supported". Issue #359.
+#[test]
+fn mmfr0_does_not_claim_64k_granule_or_big_endian() {
+    for (name, a) in all_states() {
+        let r = a.id_aa64mmfr0_el1;
+        assert_eq!(
+            field(r, 24),
+            0xF,
+            "{name}: TGran64 must be 0xF (not supported)"
+        );
+        assert_eq!(field(r, 8), 0, "{name}: BigEnd must be 0 (no SCTLR.EE/E0E)");
+        assert_eq!(field(r, 16), 0, "{name}: BigEndEL0 must be 0");
+        // TGran64_2 is either 0 ("as stage 1") or 1 ("as TGran64"), never "supported".
+        assert!(matches!(field(r, 36), 0 | 1), "{name}: TGran64_2");
+    }
+}
+
+/// The neighbouring fields that were right must not move: 48-bit-or-less
+/// PARange, 16-bit ASIDs, and 4KB/16KB granule claims. Issue #359.
+#[test]
+fn mmfr0_still_advertises_asid16_and_the_4k_granule() {
+    for (name, a) in all_states() {
+        let r = a.id_aa64mmfr0_el1;
+        assert_eq!(field(r, 4), 2, "{name}: ASIDBits");
+        assert_eq!(field(r, 28), 0, "{name}: TGran4 (4KB supported)");
+        assert_eq!(field(r, 20), 0, "{name}: TGran16 (not supported)");
+        assert!(matches!(field(r, 0), 4 | 5), "{name}: PARange");
+    }
+}
