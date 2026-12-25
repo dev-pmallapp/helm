@@ -154,7 +154,7 @@ fn unsupported_start_fallback_stops_when_restore_fails() {
     assert_eq!(host.stats.fallback_count.get(), 1);
     assert_eq!(host.stats.fallback_insns.get(), 4);
     assert_eq!(host.stats.unsupported_block_starts.get(), 1);
-    assert!(host.stats.unsupported_opcodes.cardinality() == 0);
+    assert_eq!(host.stats.unsupported_opcodes.cardinality(), 0);
 }
 
 #[test]
@@ -294,7 +294,7 @@ fn resolve_compile_miss_resumes_after_unsupported_start() {
     let CompileMissResolution::Refused(rejected) = result else {
         panic!("expected a refused start");
     };
-    assert_eq!(rejected.opcode.as_deref(), Some("Adrp"));
+    assert_eq!(rejected.opcode, Some("Adrp"));
     assert_eq!(host.prepare_calls, 0);
     assert_eq!(host.last_batch_limit, None);
     assert_eq!(retired, 2);
@@ -304,7 +304,7 @@ fn resolve_compile_miss_resumes_after_unsupported_start() {
         &mut flat_regs,
         &mut retired,
         19,
-        rejected.opcode.as_deref(),
+        rejected.opcode,
         rejected.reason,
         JitRuntimeConfig {
             interp_fallback_batch_insns: 8,
@@ -377,7 +377,7 @@ fn probe_reports_a_refused_block_start_as_rejected_with_its_reason() {
     match probe_block_cache(&mut cache, &stats, 0x8000) {
         BlockCacheProbe::Rejected(rejected) => {
             assert_eq!(rejected.reason, Some("test-reason"));
-            assert_eq!(rejected.opcode.as_deref(), Some("Sys"));
+            assert_eq!(rejected.opcode, Some("Sys"));
         }
         BlockCacheProbe::Hit(_) | BlockCacheProbe::Miss => panic!("expected rejected start"),
     }

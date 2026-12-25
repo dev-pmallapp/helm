@@ -11,12 +11,12 @@ fn prepare_aarch64_dispatch_context_sets_se_helper_slots() {
     let ctx = prepare_aarch64_jit_dispatch_context(
         &mut flat_regs,
         Aarch64JitMemoryMode::Se {
-            mem_ptr: (&mut mem as *mut FlatMem).cast::<u8>(),
+            mem_ptr: (&raw mut mem).cast::<u8>(),
             se_tlb: &mut se_tlb,
         },
     );
 
-    assert_eq!(ctx, (&mut mem as *mut FlatMem).cast::<u8>());
+    assert_eq!(ctx, (&raw mut mem).cast::<u8>());
     assert_eq!(
         flat_regs[REG_JIT_MEM_READ],
         helpers::jit_mem_read as *const () as u64
@@ -277,6 +277,10 @@ fn baseline_and_hot_tier_share_one_arena() {
 /// the runtime's own backend and arena, chain them, and return the byte at
 /// the patched exit (read through the executable view) and the X2 the
 /// chained pair leaves behind.
+// SAFETY (allow below): the helper reads a byte of the patched RX code and
+// calls the JIT-compiled block entry with a valid register array; running
+// generated code is inherently `unsafe`.
+#[allow(unsafe_code)]
 #[cfg(feature = "backend-dynasm")]
 fn chain_two_blocks(memory: CodeMemory) -> (u8, u64) {
     let mut cache = None;

@@ -165,12 +165,7 @@ fn jit_dc_zva_zeros_64_bytes() {
     regs[0] = 0x1010; // unaligned; DC ZVA should align down to 0x1000
     regs[crate::regs::REG_JIT_MEM_WRITE] = crate::helpers::jit_mem_write as *const () as u64;
 
-    let exit = unsafe {
-        (block.entry)(
-            regs.as_mut_ptr(),
-            (&mut mem as *mut helm_memory::FlatMem).cast::<u8>(),
-        )
-    };
+    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&raw mut mem).cast::<u8>()) };
     assert_eq!(exit, 0, "DC ZVA should succeed");
     assert_eq!(regs[crate::regs::REG_PC], pc + 4);
 
@@ -210,12 +205,7 @@ fn jit_dc_zva_aligned_address() {
     regs[0] = 0x1000; // already aligned
     regs[crate::regs::REG_JIT_MEM_WRITE] = crate::helpers::jit_mem_write as *const () as u64;
 
-    let exit = unsafe {
-        (block.entry)(
-            regs.as_mut_ptr(),
-            (&mut mem as *mut helm_memory::FlatMem).cast::<u8>(),
-        )
-    };
+    let exit = unsafe { (block.entry)(regs.as_mut_ptr(), (&raw mut mem).cast::<u8>()) };
     assert_eq!(exit, 0);
     for off in (0..64).step_by(8) {
         assert_eq!(mem.read(0x1000 + off, 8, AccessType::Load).unwrap(), 0);
@@ -240,7 +230,7 @@ fn jit_mrs_tpidr_el0_reads_from_arch_state() {
     arch.tpidr_el0 = 0xCAFE_BABE_1234_5678;
 
     let mut regs = [0u64; crate::regs::REG_COUNT];
-    regs[crate::regs::REG_JIT_ARCH_STATE] = &mut arch as *mut _ as u64;
+    regs[crate::regs::REG_JIT_ARCH_STATE] = &raw mut arch as u64;
 
     let exit = unsafe { (block.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
     assert_eq!(exit, 0);
@@ -261,7 +251,7 @@ fn jit_msr_tpidr_el0_writes_to_arch_state() {
     arch.tpidr_el0 = 0;
 
     let mut regs = [0u64; crate::regs::REG_COUNT];
-    regs[crate::regs::REG_JIT_ARCH_STATE] = &mut arch as *mut _ as u64;
+    regs[crate::regs::REG_JIT_ARCH_STATE] = &raw mut arch as u64;
     regs[1] = 0xDEAD_BEEF_CAFE_F00D; // X1
 
     let exit = unsafe { (block.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
@@ -337,7 +327,7 @@ fn jit_mrs_hcr_el2_reads_from_arch_state() {
     arch.hcr_el2 = 0x8000_0000_0000_003E;
 
     let mut regs = [0u64; crate::regs::REG_COUNT];
-    regs[crate::regs::REG_JIT_ARCH_STATE] = &mut arch as *mut _ as u64;
+    regs[crate::regs::REG_JIT_ARCH_STATE] = &raw mut arch as u64;
 
     let exit = unsafe { (block.entry)(regs.as_mut_ptr(), std::ptr::null_mut()) };
     assert_eq!(exit, 0);

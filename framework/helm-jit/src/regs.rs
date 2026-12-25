@@ -433,9 +433,11 @@ mod tests {
 
     #[test]
     fn round_trip_uses_current_banked_sp() {
-        let mut a64 = Aarch64ArchState::default();
-        a64.current_el = 1;
-        a64.spsel = true;
+        let mut a64 = Aarch64ArchState {
+            current_el: 1,
+            spsel: true,
+            ..Aarch64ArchState::default()
+        };
         a64.sp = 0x1111;
         a64.sp_el1 = 0x2222;
 
