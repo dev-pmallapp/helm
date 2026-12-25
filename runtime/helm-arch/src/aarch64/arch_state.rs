@@ -310,7 +310,7 @@ impl Default for Aarch64ArchState {
             id_aa64isar1_el1: 0,
             id_aa64isar2_el1: 0,
             // PARange=5 (48-bit PA), TGran4=0 (4KB supported), TGran16=6 (16KB)
-            id_aa64mmfr0_el1: 0x0000_0000_0000_1125,
+            id_aa64mmfr0_el1: 0x0000_0000_0F00_1025,
             id_aa64mmfr1_el1: 0,
             daif: 0,
             dit: false,

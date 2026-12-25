@@ -335,7 +335,7 @@ impl ArmCoreModel {
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 a.id_aa64pfr1_el1 = 0;
                 // PARange=5 (48-bit PA) so Linux 48-bit VA kernels work
-                a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
+                a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1025;
             }
             Self::CortexA53 => {
                 // Cortex-A53 feature set (ARMv8.0) — non-ARM implementer
@@ -346,7 +346,7 @@ impl ArmCoreModel {
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 a.id_aa64pfr1_el1 = 0;
                 // PARange=5 (48-bit PA) so Linux 48-bit VA kernels work
-                a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
+                a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1025;
             }
             Self::CortexA55 => {
                 // Cortex-A55 feature set (ARMv8.2 + LRCPC + DotProd) with a
@@ -362,7 +362,7 @@ impl ArmCoreModel {
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 a.id_aa64pfr1_el1 = 0;
                 // PARange=5 (48-bit PA), TGran4=0
-                a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
+                a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1025;
             }
             Self::CortexA73 => {
                 // Cortex-A73 r0p2 — ARMv8.0 + CRC32 + Atomics
@@ -372,7 +372,7 @@ impl ArmCoreModel {
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 a.id_aa64pfr1_el1 = 0;
-                a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1124;
+                a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1024;
             }
             Self::NeoverseN1 | Self::CortexA78 | Self::CortexX1 => {
                 // ARMv8.2
@@ -390,8 +390,8 @@ impl ArmCoreModel {
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 // BT=1 (BTI), SSBS=1
                 a.id_aa64pfr1_el1 = 0x0000_0000_0000_0011;
-                // PARange=5, TGran4=0, TGran16=6
-                a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
+                // PARange=5, ASIDBits=2, BigEnd=0, TGran16=0, TGran64=0xF (the stage-1 walker is 4KB-only; #359), TGran4=0
+                a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1025;
             }
             Self::CortexA510 | Self::CortexA710 => {
                 // ARMv9.0 — simulated as ARMv8.5 feature set
@@ -406,7 +406,7 @@ impl ArmCoreModel {
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
                 a.id_aa64pfr1_el1 = 0x0000_0000_0000_0012; // BT=2 (BTI-c), SSBS=1
-                a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
+                a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1025;
             }
             Self::NeoverseV1 | Self::NeoverseN2 | Self::CortexA76 | Self::CortexA720 => {
                 // Issue #301: the models added for a PAuth default (cortex-a76 is
@@ -428,8 +428,8 @@ impl ArmCoreModel {
                 // BT=0: helm does not enforce BTI (#303). SSBS=0: helm does
                 // not implement PSTATE.SSBS / MSR SSBS.
                 a.id_aa64pfr1_el1 = 0;
-                // PARange=5, TGran4=0, TGran16=6
-                a.id_aa64mmfr0_el1 = 0x0000_0000_0000_1125;
+                // PARange=5, ASIDBits=2, BigEnd=0, TGran16=0, TGran64=0xF (the stage-1 walker is 4KB-only; #359), TGran4=0
+                a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1025;
             }
         }
         a.id_aa64pfr0_el1 = (a.id_aa64pfr0_el1
