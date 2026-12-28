@@ -499,6 +499,37 @@ mod tests {
         }
     }
 
+    // Issue #322: every model shared one ISAR0 constant, so none advertised
+    // FEAT_DotProd (DP, bits [47:44]), mandatory from Armv8.4 and implemented
+    // by the v8.2 cores listed here according to their TRMs.
+    #[test]
+    fn dotprod_is_advertised_by_v8_4_models_and_the_v8_2_cores_that_have_it() {
+        const V8_2_WITH_DOTPROD: [&str; 5] = [
+            "cortex-a55",
+            "cortex-a76",
+            "neoverse-n1",
+            "cortex-a78",
+            "cortex-x1",
+        ];
+        for (name, _) in ArmCoreModel::list_models() {
+            let m = ArmCoreModel::from_name(name).unwrap();
+            let mut a = Aarch64ArchState::new();
+            m.apply(&mut a);
+            let want = m.arch_version().v8_level() >= 4 || V8_2_WITH_DOTPROD.contains(&name);
+            assert_eq!(
+                nibble(a.id_aa64isar0_el1, 44),
+                u64::from(want),
+                "{name}: ISAR0.DP"
+            );
+            // Setting DP leaves the other ISAR0 fields as they were.
+            assert_eq!(
+                a.id_aa64isar0_el1 & !(0xF << 44),
+                ID_AA64ISAR0_ADVERTISED,
+                "{name}: ISAR0"
+            );
+        }
+    }
+
     use crate::aarch64::pauth::PacAlgorithm;
 
     /// (APA, API, GPA, GPI) from ISAR1 and (APA3, GPA3) from ISAR2.
