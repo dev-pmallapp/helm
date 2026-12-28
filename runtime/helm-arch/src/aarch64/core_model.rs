@@ -426,8 +426,9 @@ impl ArmCoreModel {
                 a.id_aa64isar1_el1 = 0x0000_0000_0000_0002;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
-                // BT=0: helm does not enforce BTI (#303). SSBS=0: helm does
-                // not implement PSTATE.SSBS / MSR SSBS.
+                // BT=0: helm does not enforce BTI (#303, #386). SSBS=0 is
+                // unchanged from before #361, which modelled PSTATE.SSBS; matching
+                // these cores' TRM value belongs to story #300.
                 a.id_aa64pfr1_el1 = 0;
                 // PARange=5, ASIDBits=2, BigEnd=0, TGran16=0, TGran64=0xF (the stage-1 walker is 4KB-only; #359), TGran4=0
                 a.id_aa64mmfr0_el1 = 0x0000_0000_0F00_1025;

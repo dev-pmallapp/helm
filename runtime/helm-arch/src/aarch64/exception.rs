@@ -86,13 +86,31 @@ fn source_mode(a: &Aarch64ArchState) -> u32 {
 }
 
 fn save_pstate(a: &Aarch64ArchState) -> u32 {
-    a.nzcv | (u32::from(a.dit) << 24) | ((a.daif & 0xF) << 6) | source_mode(a)
+    a.nzcv
+        | (u32::from(a.dit) << 24)
+        | (u32::from(a.ssbs) << 12)
+        | ((a.daif & 0xF) << 6)
+        | source_mode(a)
+}
+
+/// SCTLR_ELx.DSSBS (bit 44): the PSTATE.SSBS value loaded on entry to ELx.
+const SCTLR_DSSBS: u64 = 1 << 44;
+
+/// On exception entry PSTATE.SSBS = SCTLR_ELx.DSSBS of the target regime (#361).
+fn load_ssbs_on_entry(a: &mut Aarch64ArchState, target_el: u8) {
+    let sctlr = match target_el {
+        2 => a.sctlr_el2,
+        3 => a.sctlr_el3,
+        _ => a.sctlr_el1,
+    };
+    a.ssbs = sctlr & SCTLR_DSSBS != 0;
 }
 
 fn restore_pstate(a: &mut Aarch64ArchState, spsr: u32) {
     a.nzcv = spsr & 0xF000_0000;
     a.daif = (spsr >> 6) & 0xF;
     a.dit = (spsr >> 24) & 1 != 0;
+    a.ssbs = (spsr >> 12) & 1 != 0;
     a.current_el = ((spsr >> 2) & 0x3) as u8;
     a.spsel = (spsr & 1) != 0;
 }
@@ -277,6 +295,7 @@ fn exception_entry_with_offset_kind(
         1
     };
     a.spsel = true;
+    load_ssbs_on_entry(a, target_el);
 
     a.pending_exception_event = Some(ExceptionEvent {
         cause,
@@ -306,6 +325,7 @@ pub fn exception_entry_el1(a: &mut Aarch64ArchState, vector_offset: u64, syndrom
     a.daif = 0xF;
     a.current_el = 1;
     a.spsel = true;
+    load_ssbs_on_entry(a, 1);
     a.pc = a.vbar_el1.wrapping_add(vector_offset);
 
     a.pending_exception_event = Some(ExceptionEvent {
