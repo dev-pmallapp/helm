@@ -385,6 +385,8 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
         | O::SimdFdiv
         | O::Sdot
         | O::Udot
+        | O::SdotElem
+        | O::UdotElem
         | O::SimdZip1
         | O::SimdZip2
         | O::SimdUzp1
@@ -679,7 +681,9 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::Fcadd
         | O::Fcmla
         | O::Sdot
-        | O::Udot => {
+        | O::Udot
+        | O::SdotElem
+        | O::UdotElem => {
             push_timing_dst_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rd));
         }
 

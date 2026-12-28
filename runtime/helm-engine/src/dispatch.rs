@@ -340,6 +340,8 @@ const fn build_table() -> [ExecFn; 384] {
     table[SimdNeg as usize] = exec_simd;
     table[Sdot as usize] = exec_simd;
     table[Udot as usize] = exec_simd;
+    table[SdotElem as usize] = exec_simd;
+    table[UdotElem as usize] = exec_simd;
     table[Fcadd as usize] = exec_simd;
     table[Fcmla as usize] = exec_simd;
     table[Sha3 as usize] = exec_simd;

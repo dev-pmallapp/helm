@@ -13,14 +13,16 @@
 use super::arch_state::Aarch64ArchState;
 use super::pauth::PacAlgorithm;
 
-/// ID_AA64ISAR0_EL1 for every model: advertise only what the interpreter
-/// executes. That is CRC32 (field 1) and nothing else: AES, PMULL, SHA1/2/3,
+/// ID_AA64ISAR0_EL1 baseline for every model: advertise only what the
+/// interpreter executes. Beyond the per-model DP field (see
+/// [`ArmCoreModel::has_dotprod`]) that is CRC32 (field 1) and nothing else: AES, PMULL, SHA1/2/3,
 /// SM3/4 and RDM all fault as illegal instructions, and a feature the guest
 /// believes in but cannot run crashes it (issue #43). Atomic stays 0 on
 /// purpose: Linux ignores the present value 1, and reporting 2 would change
 /// which code Linux runs, which is a separate decision.
 pub const ID_AA64ISAR0_ADVERTISED: u64 = 0x0000_0000_0001_0000;
 
+const ID_AA64ISAR0_DP_SHIFT: u64 = 44;
 const ID_AA64PFR0_GIC_SHIFT: u64 = 24;
 const ID_AA64PFR0_GIC_MASK: u64 = 0xF << ID_AA64PFR0_GIC_SHIFT;
 const ID_AA64PFR0_DIT_SHIFT: u64 = 48;
@@ -290,6 +292,21 @@ impl ArmCoreModel {
         }
     }
 
+    /// Whether the model advertises FEAT_DotProd (ID_AA64ISAR0_EL1.DP) at
+    /// `version`: mandatory from Armv8.4, and implemented by these Armv8.2
+    /// cores according to their TRMs (#322).
+    fn has_dotprod(&self, version: ArmArchVersion) -> bool {
+        version.v8_level() >= 4
+            || matches!(
+                self,
+                Self::CortexA55
+                    | Self::CortexA76
+                    | Self::NeoverseN1
+                    | Self::CortexA78
+                    | Self::CortexX1
+            )
+    }
+
     /// Apply the model's ID registers as [`apply`](Self::apply) does, but with
     /// the pointer-authentication fields of `version` and `alg`.
     pub fn apply_with(
@@ -300,6 +317,9 @@ impl ArmCoreModel {
     ) -> Result<(), String> {
         check_pauth_algorithm(version, alg)?;
         self.apply_base(a);
+        if self.has_dotprod(version) {
+            a.id_aa64isar0_el1 |= 1 << ID_AA64ISAR0_DP_SHIFT;
+        }
         let (isar1, isar2) = pauth_id_fields(version, alg);
         a.id_aa64isar1_el1 = (a.id_aa64isar1_el1 & !ID_AA64ISAR1_PAUTH_MASK) | isar1;
         a.id_aa64isar2_el1 = (a.id_aa64isar2_el1 & !ID_AA64ISAR2_PAUTH_MASK) | isar2;

@@ -1071,15 +1071,22 @@ pub fn exec_simd(
             a.v[insn.rd as usize] = lo.wrapping_add(hi) as u128;
         }
 
-        // ── v8.4 Dot Product (SDOT / UDOT) ─────────────────────────────────
-        Sdot | Udot => {
+        // ── v8.4 Dot Product (SDOT / UDOT), vector and by element ──────────
+        Sdot | Udot | SdotElem | UdotElem => {
             // Each 128-bit (sf=true, 4 lanes) or 64-bit (sf=false, 2 lanes) vector:
             // For each 32-bit accumulator lane i, sum 4 signed/unsigned byte products.
             let vn = a.v[insn.rn as usize];
-            let vm = a.v[insn.rm as usize];
+            let mut vm = a.v[insn.rm as usize];
+            // By element: every lane uses the same 32-bit group of Vm, so
+            // replicate it and share the vector loop. `vm` is a copy, so an
+            // aliased Vd cannot change it part-way.
+            if matches!(insn.opcode, SdotElem | UdotElem) {
+                let group = (vm >> (insn.imm * 32)) & 0xFFFF_FFFF;
+                vm = group * 0x0000_0001_0000_0001_0000_0001_0000_0001;
+            }
             let mut vd = a.v[insn.rd as usize];
             let lanes: usize = if insn.sf { 4 } else { 2 };
-            let signed = matches!(insn.opcode, Sdot);
+            let signed = matches!(insn.opcode, Sdot | SdotElem);
             for lane in 0..lanes {
                 let bit_off = lane * 32;
                 let mut acc = ((vd >> bit_off) & 0xFFFF_FFFF) as u32;

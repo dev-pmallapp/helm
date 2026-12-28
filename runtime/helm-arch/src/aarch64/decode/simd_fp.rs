@@ -394,6 +394,23 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
+    // SDOT/UDOT by element: 0 Q U 01111 10 L M Rm 1110 H 0 Rn Rd. The index is
+    // H:L and Vm is M:Rm, which `rm` (bits[20:16]) already holds. Other sizes
+    // are unallocated (issue #322).
+    if bits(raw, 28, 24) == 0b01111
+        && bit(raw, 31) == 0
+        && bit(raw, 10) == 0
+        && bits(raw, 15, 12) == 0b1110
+    {
+        i.imm = ((bit(raw, 11) << 1) | bit(raw, 21)) as i64;
+        i.opcode = match (bits(raw, 23, 22), u) {
+            (0b10, 0) => Opcode::SdotElem,
+            (0b10, _) => Opcode::UdotElem,
+            _ => Opcode::Undefined,
+        };
+        return;
+    }
+
     // Vector by element (MLA, MUL, FMLA, ...: bits[28:24] = 01111, bit10 = 0)
     // is not implemented. It must fault rather than run as a shift (issue #45).
     i.opcode = Opcode::SimdOther;
