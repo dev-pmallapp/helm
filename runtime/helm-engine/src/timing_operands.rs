@@ -277,10 +277,16 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
         | O::Fccmp
         | O::Fccmpe
         | O::Fnmul
-        | O::Fcadd
-        | O::Fcmla => {
+        | O::Fcadd => {
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rm));
+        }
+
+        // FCMLA accumulates into Vd.
+        O::Fcmla | O::FcmlaElem => {
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rm));
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rd));
         }
 
         O::Fmadd | O::Fmsub | O::Fnmadd | O::Fnmsub => {
@@ -680,6 +686,7 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::ScalarAddp
         | O::Fcadd
         | O::Fcmla
+        | O::FcmlaElem
         | O::Sdot
         | O::Udot
         | O::SdotElem

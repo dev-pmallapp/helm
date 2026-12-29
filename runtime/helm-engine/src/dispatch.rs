@@ -344,6 +344,7 @@ const fn build_table() -> [ExecFn; 384] {
     table[UdotElem as usize] = exec_simd;
     table[Fcadd as usize] = exec_simd;
     table[Fcmla as usize] = exec_simd;
+    table[FcmlaElem as usize] = exec_simd;
     table[Sha3 as usize] = exec_simd;
     table[Sha512 as usize] = exec_simd;
     table[Sm3 as usize] = exec_simd;

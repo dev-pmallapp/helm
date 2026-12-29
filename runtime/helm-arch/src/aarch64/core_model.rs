@@ -27,6 +27,7 @@ const ID_AA64PFR0_GIC_SHIFT: u64 = 24;
 const ID_AA64PFR0_GIC_MASK: u64 = 0xF << ID_AA64PFR0_GIC_SHIFT;
 const ID_AA64PFR0_DIT_SHIFT: u64 = 48;
 const ID_AA64PFR0_DIT_MASK: u64 = 0xF << ID_AA64PFR0_DIT_SHIFT;
+const ID_AA64ISAR1_FCMA_SHIFT: u64 = 16;
 const ID_AA64PFR0_EL2_EL3_MASK: u64 = 0xFF00;
 
 // Pointer-authentication ID fields: ID_AA64ISAR1_EL1 APA/API/GPA/GPI and
@@ -324,6 +325,12 @@ impl ArmCoreModel {
         let (isar1, isar2) = pauth_id_fields(version, alg);
         a.id_aa64isar1_el1 = (a.id_aa64isar1_el1 & !ID_AA64ISAR1_PAUTH_MASK) | isar1;
         a.id_aa64isar2_el1 = (a.id_aa64isar2_el1 & !ID_AA64ISAR2_PAUTH_MASK) | isar2;
+        // FEAT_FCMA is mandatory from Armv8.3 with FP/AdvSIMD (#320):
+        // ISAR1.FCMA, bits [19:16].
+        a.id_aa64isar1_el1 &= !(0xF << ID_AA64ISAR1_FCMA_SHIFT);
+        if version.v8_level() >= 3 {
+            a.id_aa64isar1_el1 |= 1 << ID_AA64ISAR1_FCMA_SHIFT;
+        }
         // FEAT_DIT is mandatory from Armv8.4 (#315): PFR0.DIT, bits [51:48].
         a.id_aa64pfr0_el1 &= !ID_AA64PFR0_DIT_MASK;
         if version.v8_level() >= 4 {
@@ -376,8 +383,8 @@ impl ArmCoreModel {
                 // speculative execution and cannot suffer BHB attacks.
                 a.midr_el1 = 0x4810_D050; // implementer=0x48 ('H'), part=A55
                 a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
-                // DPB=1 (DC CVAP is a no-op). JSCVT and FCMA stay clear:
-                // FJCVTZS is inexact and FCADD/FCMLA fault (issue #43).
+                // DPB=1 (DC CVAP is a no-op). JSCVT stays clear (issue #321);
+                // FCMA is set by `apply_with` from Armv8.3.
                 a.id_aa64isar1_el1 = 0x0000_0000_0000_0001;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
@@ -405,7 +412,7 @@ impl ArmCoreModel {
                 };
                 a.midr_el1 = midr;
                 a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
-                // DPB=2 (DC CVAP/CVADP are no-ops); JSCVT/FCMA clear, see A55.
+                // DPB=2 (DC CVAP/CVADP are no-ops); JSCVT/FCMA, see A55.
                 a.id_aa64isar1_el1 = 0x0000_0000_0000_0002;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)
                 a.id_aa64pfr0_el1 = 0x0000_0000_0100_0011;
@@ -442,7 +449,7 @@ impl ArmCoreModel {
                     _ => unreachable!(),
                 };
                 a.id_aa64isar0_el1 = ID_AA64ISAR0_ADVERTISED;
-                // DPB=2; JSCVT/FCMA clear, see A55. The PAuth fields are
+                // DPB=2; JSCVT/FCMA, see A55. The PAuth fields are
                 // filled in by `apply_with` from the model's version.
                 a.id_aa64isar1_el1 = 0x0000_0000_0000_0002;
                 // EL0=AArch64, EL1=AArch64, EL2/EL3=not impl, FP+AdvSIMD=present, GIC=1 (GICv3 sysreg)

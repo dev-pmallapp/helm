@@ -59,13 +59,12 @@ fn every_model_still_advertises_crc32_and_a_legal_atomic_value() {
 }
 
 /// FJCVTZS saturates through i64 and sets Z when the result is zero rather
-/// than when the conversion is exact; FCADD/FCMLA raise illegal instruction.
-/// JSCVT and FCMA must not be advertised. Issue #43.
+/// than when the conversion is exact, so JSCVT must not be advertised. Issue
+/// #43. FCADD/FCMLA now execute and FCMA is advertised from v8.3 (#320).
 #[test]
-fn no_model_advertises_jscvt_or_fcma() {
+fn no_model_advertises_jscvt() {
     for (name, a) in all_states() {
         assert_eq!(field(a.id_aa64isar1_el1, 12), 0, "{name}: JSCVT");
-        assert_eq!(field(a.id_aa64isar1_el1, 16), 0, "{name}: FCMA");
     }
 }
 
@@ -79,8 +78,6 @@ fn instructions_behind_cleared_features_raise_illegal_instruction() {
         ("sha1h", 0x5e28_0820),
         ("sha256h", 0x5e02_4020),
         ("sqrdmlah", 0x6e82_8420),
-        ("fcadd", 0x6e82_e420),
-        ("fcmla", 0x6e82_c420),
     ];
     for (name, raw) in cases {
         let mut a = Aarch64ArchState::new();

@@ -309,8 +309,11 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
             } else {
                 Opcode::Udot
             }
-        } else if u == 1 && (bits(raw, 23, 22) == 0b00 || (q == 0 && bits(raw, 23, 22) == 0b11)) {
-            // FCMLA/FCADD: size 00 is reserved, and D lanes need Q=1.
+        } else if u == 1
+            && (matches!(bits(raw, 23, 22), 0b00 | 0b01) || (q == 0 && bits(raw, 23, 22) == 0b11))
+        {
+            // FCMLA/FCADD: size 00 is reserved, and D lanes need Q=1. Size 01
+            // is half precision, refused until FEAT_FP16 (issue #323).
             Opcode::SimdOther
         } else if u == 1 && opcode4 >> 2 == 0b10 {
             i.imm = bits(raw, 12, 11) as i64;
@@ -406,6 +409,26 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         i.opcode = match (bits(raw, 23, 22), u) {
             (0b10, 0) => Opcode::SdotElem,
             (0b10, _) => Opcode::UdotElem,
+            _ => Opcode::Undefined,
+        };
+        return;
+    }
+
+    // FCMLA by element: 0 Q 1 01111 size L M Rm 0 rot 1 H 0 Rn Rd. Only the
+    // .4S arrangement exists for S lanes, indexed by H, with Vm = M:Rm in
+    // `rm`. `imm` carries index:rot. Size 01 is half precision, refused until
+    // FEAT_FP16 (issue #323); sizes 00 and 11 are unallocated (issue #320).
+    if bits(raw, 28, 24) == 0b01111
+        && bit(raw, 31) == 0
+        && u == 1
+        && bit(raw, 10) == 0
+        && bit(raw, 15) == 0
+        && bit(raw, 12) == 1
+    {
+        i.imm = ((bit(raw, 11) << 2) | bits(raw, 14, 13)) as i64;
+        i.opcode = match bits(raw, 23, 22) {
+            0b10 if bit(raw, 21) == 0 && q == 1 => Opcode::FcmlaElem,
+            0b01 => Opcode::SimdOther,
             _ => Opcode::Undefined,
         };
         return;

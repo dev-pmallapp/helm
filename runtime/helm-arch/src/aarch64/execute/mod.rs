@@ -16,6 +16,7 @@ pub mod ldst;
 pub mod mul_div;
 pub mod pauth;
 pub mod simd;
+mod simd_fcma;
 mod simd_long;
 mod simd_misc;
 pub mod sysreg;
@@ -74,18 +75,17 @@ pub fn execute(
         | SimdMovi | SimdAdd | SimdSub | SimdMul | SimdCmgt0 | SimdCmeq0 | SimdCmlt0
         | SimdCmge0 | SimdCmle0 | SimdCmeq | SimdUmaxv | SimdUminv | SimdCmgt | SimdCmge
         | SimdCmhi | SimdCmhs | SimdAnd | SimdOrr | SimdEor | SimdBic | SimdNot | SimdAbs
-        | SimdNeg | Sdot | Udot | SdotElem | UdotElem | Fcadd | Fcmla | Sha3 | Sha512 | Sm3
-        | Sm4 | ScalarAddp | SimdFmov | SimdFadd | SimdFsub | SimdFmul | SimdFdiv | SimdFabs
-        | SimdFneg | SimdFsqrt | SimdFcmeq | SimdFcmgt | SimdFcmge | SimdFcvtzs | SimdFcvtzu
-        | SimdScvtf | SimdUcvtf | SimdFrintm | SimdFrintn | SimdFrintp | SimdFrintz | SimdLd1
-        | SimdSt1 | SimdLd2 | SimdSt2 | SimdLd3 | SimdSt3 | SimdLd4 | SimdSt4 | SimdLd1r
-        | SimdOther | SimdMvni | SimdOrrImm | SimdBif | SimdBit | SimdBsl | SimdCmtst
-        | SimdSshl | SimdUshl | SimdSshr | SimdUshr | SimdShl | SimdSli | SimdTbl | SimdTbx
-        | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2 | SimdExt | SimdRev64
-        | SimdRev32 | SimdRev16 | SimdRbit | SimdSmaxv | SimdSxtl | SimdUxtl | SimdCnt
-        | SimdClz | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdAddp | SimdAddv => {
-            simd::exec_simd(insn, a, mem)
-        }
+        | SimdNeg | Sdot | Udot | SdotElem | UdotElem | Fcadd | Fcmla | FcmlaElem | Sha3
+        | Sha512 | Sm3 | Sm4 | ScalarAddp | SimdFmov | SimdFadd | SimdFsub | SimdFmul
+        | SimdFdiv | SimdFabs | SimdFneg | SimdFsqrt | SimdFcmeq | SimdFcmgt | SimdFcmge
+        | SimdFcvtzs | SimdFcvtzu | SimdScvtf | SimdUcvtf | SimdFrintm | SimdFrintn
+        | SimdFrintp | SimdFrintz | SimdLd1 | SimdSt1 | SimdLd2 | SimdSt2 | SimdLd3 | SimdSt3
+        | SimdLd4 | SimdSt4 | SimdLd1r | SimdOther | SimdMvni | SimdOrrImm | SimdBif | SimdBit
+        | SimdBsl | SimdCmtst | SimdSshl | SimdUshl | SimdSshr | SimdUshr | SimdShl | SimdSli
+        | SimdTbl | SimdTbx | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2
+        | SimdExt | SimdRev64 | SimdRev32 | SimdRev16 | SimdRbit | SimdSmaxv | SimdSxtl
+        | SimdUxtl | SimdCnt | SimdClz | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdAddp
+        | SimdAddv => simd::exec_simd(insn, a, mem),
         SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp | SimdXtn | SimdOrn | SimdBicImm
         | SimdShrn | SimdLongDiff | SimdLongElem | SimdSri | ScalarFabd | ScalarUqsub => {
             simd::exec_simd(insn, a, mem)
