@@ -550,6 +550,30 @@ mod tests {
         }
     }
 
+    // #322 review: the five Armv8.2 DotProd cores were matched by name
+    // alone, so a version override below v8.2 still advertised DP even
+    // though FEAT_DotProd does not exist before Armv8.2. The other version-
+    // gated fields (PAuth, DIT) follow the override, and DP must too.
+    #[test]
+    fn dotprod_is_not_advertised_when_a_v8_2_core_is_forced_below_v8_2() {
+        use crate::aarch64::pauth::PacAlgorithm;
+        let a55 = ArmCoreModel::from_name("cortex-a55").unwrap();
+        for (version, want) in [
+            (ArmArchVersion::V8_0, 0),
+            (ArmArchVersion::V8_1, 0),
+            (ArmArchVersion::V8_2, 1),
+        ] {
+            let mut a = Aarch64ArchState::new();
+            a55.apply_with(&mut a, version, PacAlgorithm::Qarma5)
+                .expect("valid version");
+            assert_eq!(
+                nibble(a.id_aa64isar0_el1, 44),
+                want,
+                "cortex-a55 at {version}: DP"
+            );
+        }
+    }
+
     use crate::aarch64::pauth::PacAlgorithm;
 
     /// (APA, API, GPA, GPI) from ISAR1 and (APA3, GPA3) from ISAR2.
