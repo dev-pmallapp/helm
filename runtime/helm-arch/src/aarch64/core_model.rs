@@ -575,6 +575,32 @@ mod tests {
         }
     }
 
+    // Issue #320: ISAR1.FCMA (bits [19:16]) was hard-cleared for every model
+    // because FCADD/FCMLA faulted. FEAT_FCMA is mandatory from Armv8.3, so it
+    // follows the applied version, override included. JSCVT (bits [15:12]) is
+    // still unimplemented (#321) and stays clear.
+    #[test]
+    fn fcma_is_advertised_from_armv8_3_and_follows_a_version_override() {
+        for (name, _) in ArmCoreModel::list_models() {
+            let m = ArmCoreModel::from_name(name).unwrap();
+            for v in ArmArchVersion::ALL {
+                let mut a = Aarch64ArchState::new();
+                m.apply_with(&mut a, v, PacAlgorithm::Qarma5)
+                    .expect("valid version");
+                assert_eq!(
+                    nibble(a.id_aa64isar1_el1, 16),
+                    u64::from(v.v8_level() >= 3),
+                    "{name} at {v}: ISAR1.FCMA"
+                );
+                assert_eq!(
+                    nibble(a.id_aa64isar1_el1, 12),
+                    0,
+                    "{name} at {v}: ISAR1.JSCVT"
+                );
+            }
+        }
+    }
+
     use crate::aarch64::pauth::PacAlgorithm;
 
     /// (APA, API, GPA, GPI) from ISAR1 and (APA3, GPA3) from ISAR2.
