@@ -410,6 +410,9 @@ pub enum Opcode {
     // ── v8.4 — DotProduct ────────────────────────────────────────────────────
     Sdot, // SDOT: signed 8-bit dot product accumulate
     Udot, // UDOT: unsigned 8-bit dot product accumulate
+    // By-element forms: `rm` is the 5-bit Vm, `imm` the 32-bit group index.
+    SdotElem, // SDOT (by element)
+    UdotElem, // UDOT (by element)
 
     // ── v8.4 — FlagM ─────────────────────────────────────────────────────────
     Setf8,  // SETF8:  set NZCV from byte value

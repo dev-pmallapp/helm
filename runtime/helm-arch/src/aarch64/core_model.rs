@@ -13,14 +13,16 @@
 use super::arch_state::Aarch64ArchState;
 use super::pauth::PacAlgorithm;
 
-/// ID_AA64ISAR0_EL1 for every model: advertise only what the interpreter
-/// executes. That is CRC32 (field 1) and nothing else: AES, PMULL, SHA1/2/3,
+/// ID_AA64ISAR0_EL1 baseline for every model: advertise only what the
+/// interpreter executes. Beyond the per-model DP field (see
+/// [`ArmCoreModel::has_dotprod`]) that is CRC32 (field 1) and nothing else: AES, PMULL, SHA1/2/3,
 /// SM3/4 and RDM all fault as illegal instructions, and a feature the guest
 /// believes in but cannot run crashes it (issue #43). Atomic stays 0 on
 /// purpose: Linux ignores the present value 1, and reporting 2 would change
 /// which code Linux runs, which is a separate decision.
 pub const ID_AA64ISAR0_ADVERTISED: u64 = 0x0000_0000_0001_0000;
 
+const ID_AA64ISAR0_DP_SHIFT: u64 = 44;
 const ID_AA64PFR0_GIC_SHIFT: u64 = 24;
 const ID_AA64PFR0_GIC_MASK: u64 = 0xF << ID_AA64PFR0_GIC_SHIFT;
 const ID_AA64PFR0_DIT_SHIFT: u64 = 48;
@@ -290,6 +292,22 @@ impl ArmCoreModel {
         }
     }
 
+    /// Whether the model advertises FEAT_DotProd (ID_AA64ISAR0_EL1.DP) at
+    /// `version`: mandatory from Armv8.4, and implemented by these Armv8.2
+    /// cores according to their TRMs (#322).
+    fn has_dotprod(&self, version: ArmArchVersion) -> bool {
+        version.v8_level() >= 4
+            || version.v8_level() >= 2
+                && matches!(
+                    self,
+                    Self::CortexA55
+                        | Self::CortexA76
+                        | Self::NeoverseN1
+                        | Self::CortexA78
+                        | Self::CortexX1
+                )
+    }
+
     /// Apply the model's ID registers as [`apply`](Self::apply) does, but with
     /// the pointer-authentication fields of `version` and `alg`.
     pub fn apply_with(
@@ -300,6 +318,9 @@ impl ArmCoreModel {
     ) -> Result<(), String> {
         check_pauth_algorithm(version, alg)?;
         self.apply_base(a);
+        if self.has_dotprod(version) {
+            a.id_aa64isar0_el1 |= 1 << ID_AA64ISAR0_DP_SHIFT;
+        }
         let (isar1, isar2) = pauth_id_fields(version, alg);
         a.id_aa64isar1_el1 = (a.id_aa64isar1_el1 & !ID_AA64ISAR1_PAUTH_MASK) | isar1;
         a.id_aa64isar2_el1 = (a.id_aa64isar2_el1 & !ID_AA64ISAR2_PAUTH_MASK) | isar2;
@@ -495,6 +516,61 @@ mod tests {
                 "{}: PFR0.DIT at {}",
                 m.name(),
                 m.arch_version()
+            );
+        }
+    }
+
+    // Issue #322: every model shared one ISAR0 constant, so none advertised
+    // FEAT_DotProd (DP, bits [47:44]), mandatory from Armv8.4 and implemented
+    // by the v8.2 cores listed here according to their TRMs.
+    #[test]
+    fn dotprod_is_advertised_by_v8_4_models_and_the_v8_2_cores_that_have_it() {
+        const V8_2_WITH_DOTPROD: [&str; 5] = [
+            "cortex-a55",
+            "cortex-a76",
+            "neoverse-n1",
+            "cortex-a78",
+            "cortex-x1",
+        ];
+        for (name, _) in ArmCoreModel::list_models() {
+            let m = ArmCoreModel::from_name(name).unwrap();
+            let mut a = Aarch64ArchState::new();
+            m.apply(&mut a);
+            let want = m.arch_version().v8_level() >= 4 || V8_2_WITH_DOTPROD.contains(&name);
+            assert_eq!(
+                nibble(a.id_aa64isar0_el1, 44),
+                u64::from(want),
+                "{name}: ISAR0.DP"
+            );
+            // Setting DP leaves the other ISAR0 fields as they were.
+            assert_eq!(
+                a.id_aa64isar0_el1 & !(0xF << 44),
+                ID_AA64ISAR0_ADVERTISED,
+                "{name}: ISAR0"
+            );
+        }
+    }
+
+    // #322 review: the five Armv8.2 DotProd cores were matched by name
+    // alone, so a version override below v8.2 still advertised DP even
+    // though FEAT_DotProd does not exist before Armv8.2. The other version-
+    // gated fields (PAuth, DIT) follow the override, and DP must too.
+    #[test]
+    fn dotprod_is_not_advertised_when_a_v8_2_core_is_forced_below_v8_2() {
+        use crate::aarch64::pauth::PacAlgorithm;
+        let a55 = ArmCoreModel::from_name("cortex-a55").unwrap();
+        for (version, want) in [
+            (ArmArchVersion::V8_0, 0),
+            (ArmArchVersion::V8_1, 0),
+            (ArmArchVersion::V8_2, 1),
+        ] {
+            let mut a = Aarch64ArchState::new();
+            a55.apply_with(&mut a, version, PacAlgorithm::Qarma5)
+                .expect("valid version");
+            assert_eq!(
+                nibble(a.id_aa64isar0_el1, 44),
+                want,
+                "cortex-a55 at {version}: DP"
             );
         }
     }
