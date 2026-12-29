@@ -111,7 +111,7 @@ pub(crate) fn classify_aarch64_opcode(
         }
         StlurB | StlurH | Stlur => (InsnClass::Store, "StlurRcpc2", false),
         Fjcvtzs => (InsnClass::FpAlu, "Fjcvtzs", false),
-        Fcadd | Fcmla => (InsnClass::SimdAlu, "FcmaComplex", false),
+        Fcadd | Fcmla | FcmlaElem => (InsnClass::SimdAlu, "FcmaComplex", false),
         Sdot | Udot | SdotElem | UdotElem => (InsnClass::SimdAlu, "DotProduct", false),
         Setf8 | Setf16 | Cfinv | Rmif | Xaflag | Axflag => (InsnClass::IntAlu, "FlagM", false),
         Bti => (InsnClass::System, "Bti", false),

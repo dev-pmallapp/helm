@@ -1111,13 +1111,8 @@ pub fn exec_simd(
             a.v[insn.rd as usize] = vd;
         }
 
-        // ── v8.3 FCMA: FCADD (complex FP add with rotation) ─────────────────
-        Fcadd | Fcmla => {
-            return Err(HartException::IllegalInstruction {
-                pc: a.pc,
-                raw: insn.raw,
-            });
-        }
+        // ── v8.3 FCMA: complex FP add and multiply-accumulate ───────────────
+        Fcadd | Fcmla | FcmlaElem => super::simd_fcma::exec_fcma(insn, a)?,
 
         // ── Crypto stubs: raise IllegalInstruction ───────────────────────────
         Sha3 | Sha512 | Sm3 | Sm4 => {

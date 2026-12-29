@@ -404,8 +404,9 @@ pub enum Opcode {
     Fjcvtzs, // FJCVTZS: float-to-int per JS ToInt32 spec
 
     // ── v8.3 — FCMA: complex FP ──────────────────────────────────────────────
-    Fcadd, // FCADD: complex FP add with 90/270 degree rotation
-    Fcmla, // FCMLA: complex FP multiply-accumulate
+    Fcadd,     // FCADD: complex FP add with 90/270 degree rotation
+    Fcmla,     // FCMLA: complex FP multiply-accumulate
+    FcmlaElem, // FCMLA (by element): `imm` = index<<2 | rot, `rm` is the 5-bit Vm
 
     // ── v8.4 — DotProduct ────────────────────────────────────────────────────
     Sdot, // SDOT: signed 8-bit dot product accumulate
