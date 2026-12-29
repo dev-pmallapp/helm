@@ -297,14 +297,15 @@ impl ArmCoreModel {
     /// cores according to their TRMs (#322).
     fn has_dotprod(&self, version: ArmArchVersion) -> bool {
         version.v8_level() >= 4
-            || matches!(
-                self,
-                Self::CortexA55
-                    | Self::CortexA76
-                    | Self::NeoverseN1
-                    | Self::CortexA78
-                    | Self::CortexX1
-            )
+            || version.v8_level() >= 2
+                && matches!(
+                    self,
+                    Self::CortexA55
+                        | Self::CortexA76
+                        | Self::NeoverseN1
+                        | Self::CortexA78
+                        | Self::CortexX1
+                )
     }
 
     /// Apply the model's ID registers as [`apply`](Self::apply) does, but with
