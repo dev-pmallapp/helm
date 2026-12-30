@@ -1111,6 +1111,9 @@ pub fn exec_simd(
             a.v[insn.rd as usize] = vd;
         }
 
+        // ── FP precision conversion, lane-wise (issue #398) ─────────────────
+        SimdFcvtl | SimdFcvtn => super::fp_half::exec_fcvt_vec(insn, a),
+
         // ── v8.3 FCMA: complex FP add and multiply-accumulate ───────────────
         Fcadd | Fcmla | FcmlaElem => super::simd_fcma::exec_fcma(insn, a)?,
 

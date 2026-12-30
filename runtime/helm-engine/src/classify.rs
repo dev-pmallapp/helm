@@ -90,7 +90,9 @@ pub(crate) fn classify_aarch64_opcode(
         SimdSmin | SimdUmin | SimdSmax | SimdUmax => (InsnClass::SimdAlu, "SimdMinMax", true),
         SimdFadd | SimdFsub | SimdFmul | SimdFdiv | SimdFabs | SimdFneg | SimdFsqrt | SimdFcmeq
         | SimdFcmgt | SimdFcmge | SimdFcvtzs | SimdFcvtzu | SimdScvtf | SimdUcvtf | SimdFrintm
-        | SimdFrintn | SimdFrintp | SimdFrintz => (InsnClass::SimdAlu, "SimdFp", true),
+        | SimdFrintn | SimdFrintp | SimdFrintz | SimdFcvtl | SimdFcvtn => {
+            (InsnClass::SimdAlu, "SimdFp", true)
+        }
         SimdMvni | SimdFmov => (InsnClass::SimdAlu, "SimdMov", true),
         SimdLd1 | SimdSt1 => (InsnClass::Load, "SimdLd1St1", false),
         SimdXtn => (InsnClass::SimdAlu, "SimdXtn", false),

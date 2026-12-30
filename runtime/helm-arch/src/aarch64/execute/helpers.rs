@@ -7,6 +7,7 @@ use helm_core::{AccessType, HartException, MemFault, MemInterface};
 use helm_diag::{sim_stub, sim_warn};
 
 use super::fp_exc;
+use super::fp_half;
 use super::fp_nan::{
     convert_nan_d_to_s, convert_nan_s_to_d, fp_max, fp_max_num, process_nan, F32, F64,
 };
@@ -1236,31 +1237,62 @@ pub(super) fn exec_fcmp(a: &mut Aarch64ArchState, i: &Instruction) {
 }
 
 pub(super) fn exec_fcvt(a: &mut Aarch64ArchState, i: &Instruction) {
-    // FCVT between FP sizes — simplified
-    if i.ftype == 0 && (i.raw >> 15) & 3 == 1 {
-        // SP → DP: exact. A NaN converts by FPConvertNaN, not by the host
-        // (issue #180); a signalling NaN raises IOC (issue #181).
-        let (nb, idc) = fp_round::flush(a.fpcr, F32, u64::from(a.v[i.rn as usize] as u32));
-        let nb = nb as u32;
-        a.fpsr |= idc;
-        a.v[i.rd as usize] = if F32.is_nan(u64::from(nb)) {
-            a.fpsr |= fp_exc::nan_flags1(F32, u64::from(nb));
-            u128::from(convert_nan_s_to_d(a.fpcr, nb))
-        } else {
-            f64::from(f32::from_bits(nb)).to_bits() as u128
-        };
-    } else if i.ftype == 1 && (i.raw >> 15) & 3 == 0 {
-        // DP → SP: rounds, so Overflow, Underflow and Inexact apply.
-        let (nb, idc) = fp_round::flush(a.fpcr, F64, a.v[i.rn as usize] as u64);
-        a.fpsr |= idc;
-        a.v[i.rd as usize] = if F64.is_nan(nb) {
-            a.fpsr |= fp_exc::nan_flags1(F64, nb);
-            u128::from(convert_nan_d_to_s(a.fpcr, nb))
-        } else {
-            let (res, flags) = fp_exc::cvt_d_to_s(a.fpcr, a.fpsr, f64::from_bits(nb));
-            a.fpsr |= flags;
-            u128::from(res)
-        };
+    let vn = a.v[i.rn as usize];
+    // `ftype` is the source format, opc (bits 16:15) the destination: 0 S, 1 D,
+    // 3 H. A scalar write clears the rest of Vd.
+    let (res, flags) = match (i.ftype, (i.raw >> 15) & 3) {
+        (0, 1) => {
+            let (res, flags) = fcvt_s_to_d(a.fpcr, vn as u32);
+            (u128::from(res), flags)
+        }
+        (1, 0) => {
+            let (res, flags) = fcvt_d_to_s(a.fpcr, a.fpsr, vn as u64);
+            (u128::from(res), flags)
+        }
+        // To and from half precision (issue #398).
+        (0, 3) => {
+            let (res, flags) = fp_half::to_half(a.fpcr, false, u64::from(vn as u32));
+            (u128::from(res), flags)
+        }
+        (1, 3) => {
+            let (res, flags) = fp_half::to_half(a.fpcr, true, vn as u64);
+            (u128::from(res), flags)
+        }
+        (3, opc @ (0 | 1)) => {
+            let (res, flags) = fp_half::from_half(a.fpcr, vn as u16, opc == 1);
+            (u128::from(res), flags)
+        }
+        // The decoder refuses every other combination.
+        _ => return,
+    };
+    a.v[i.rd as usize] = res;
+    a.fpsr |= flags;
+}
+
+/// `FPConvert` S to D: exact. The result bits and FPSR flags. A NaN converts
+/// by FPConvertNaN, not by the host (issue #180); a signalling NaN raises IOC
+/// (issue #181).
+pub(super) fn fcvt_s_to_d(fpcr: u32, x: u32) -> (u64, u32) {
+    let (nb, idc) = fp_round::flush(fpcr, F32, u64::from(x));
+    let nb = nb as u32;
+    if F32.is_nan(u64::from(nb)) {
+        let flags = idc | fp_exc::nan_flags1(F32, u64::from(nb));
+        (convert_nan_s_to_d(fpcr, nb), flags)
+    } else {
+        (f64::from(f32::from_bits(nb)).to_bits(), idc)
+    }
+}
+
+/// `FPConvert` D to S: rounds, so Overflow, Underflow and Inexact apply. The
+/// result bits and FPSR flags.
+pub(super) fn fcvt_d_to_s(fpcr: u32, fpsr: u32, x: u64) -> (u32, u32) {
+    let (nb, idc) = fp_round::flush(fpcr, F64, x);
+    if F64.is_nan(nb) {
+        let flags = idc | fp_exc::nan_flags1(F64, nb);
+        (convert_nan_d_to_s(fpcr, nb), flags)
+    } else {
+        let (res, flags) = fp_exc::cvt_d_to_s(fpcr, fpsr | idc, f64::from_bits(nb));
+        (res as u32, idc | flags)
     }
 }
 
