@@ -1120,6 +1120,7 @@ pub(super) fn fp_compare(ftype: u32, n_bits: u64, m_bits: u64) -> (bool, bool, b
 /// The format of a scalar S (`ftype` 0) or D (`ftype` 1) operation.
 #[inline]
 fn fmt_of(ftype: u32) -> super::fp_nan::Fmt {
+    debug_assert!(ftype <= 1, "scalar FP ftype {ftype} is neither S nor D");
     if ftype == 1 {
         F64
     } else {
@@ -1130,6 +1131,7 @@ fn fmt_of(ftype: u32) -> super::fp_nan::Fmt {
 /// Scalar `ftype` operand `reg` as raw bits (an S value in the low 32 bits).
 #[inline]
 fn fp_operand(a: &Aarch64ArchState, ftype: u32, reg: u32) -> u64 {
+    debug_assert!(ftype <= 1, "scalar FP ftype {ftype} is neither S nor D");
     let v = a.v[reg as usize] as u64;
     if ftype == 1 {
         v
