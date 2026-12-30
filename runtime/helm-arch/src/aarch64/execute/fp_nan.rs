@@ -16,13 +16,14 @@
 /// FPCR.DN, default NaN mode.
 pub(super) const FPCR_DN: u32 = 1 << 25;
 
-/// An IEEE binary format: S (`F32`) or D (`F64`).
+/// An IEEE binary format: H (`F16`), S (`F32`) or D (`F64`).
 #[derive(Clone, Copy)]
 pub(super) struct Fmt {
     bits: u32,
     frac: u32,
 }
 
+pub(super) const F16: Fmt = Fmt { bits: 16, frac: 10 };
 pub(super) const F32: Fmt = Fmt { bits: 32, frac: 23 };
 pub(super) const F64: Fmt = Fmt { bits: 64, frac: 52 };
 
@@ -109,13 +110,15 @@ impl Fmt {
         x & !self.sign()
     }
 
-    /// The value as an `f64`; exact for every non-NaN S value.
+    /// The value as an `f64`; exact for every non-NaN H, S and D value, and a
+    /// NaN for a NaN.
     #[inline]
-    fn value(self, x: u64) -> f64 {
-        if self.bits == 64 {
-            f64::from_bits(x)
-        } else {
-            f64::from(f32::from_bits(x as u32))
+    pub(super) fn value(self, x: u64) -> f64 {
+        match self.bits {
+            64 => f64::from_bits(x),
+            32 => f64::from(f32::from_bits(x as u32)),
+            // IEEE half: FPCR 0 leaves AHP off.
+            _ => f64::from_bits(super::fp_half::from_half(0, x as u16, true).0),
         }
     }
 }
