@@ -259,10 +259,11 @@ fn ned_fmadd_d0_d0_d30_d31_computes_multiply_add() {
 
 // ── Neighbours that must not change ──────────────────────────────────────
 
-/// Half-precision FMADD is not advertised and must stay illegal. Issue #53.
+/// Half-precision FMADD was illegal (issue #53) until FEAT_FP16 (#399); its
+/// results are covered by `aarch64_fp16_scalar.rs`.
 #[test]
-fn fmadd_half_precision_stays_illegal() {
-    assert_illegal_and_v_unchanged(0x1fc2_0c20);
+fn fmadd_half_precision_decodes_as_fmadd() {
+    assert_eq!(decode(0x1fc2_0c20, 0x1000).unwrap().opcode, Opcode::Fmadd);
 }
 
 /// ftype=10 is unallocated in FP 3-source. Issue #53.

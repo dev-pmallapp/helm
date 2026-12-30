@@ -1,6 +1,7 @@
 //! AArch64 execute — fp group.
 #![allow(unused_imports, unused_variables)]
 use super::fp_exc::{FPSR_IOC, FPSR_IXC};
+use super::fp_f16;
 use super::helpers::*;
 use crate::aarch64::arch_state::Aarch64ArchState;
 use crate::aarch64::exception;
@@ -18,6 +19,32 @@ pub fn exec_fp(
     use Opcode::*;
     let pc_written = false;
     match insn.opcode {
+        // ── Half precision (FEAT_FP16, issue #399) ───────────────────────────
+        // These arms come first: the S/D helpers must never see ftype 3.
+        // FMOV (register) and FCSEL mask with `fp_elem_mask` and need none.
+        Fadd | Fsub | Fmul | Fdiv | Fnmul | Fmax | Fmin | Fmaxnm | Fminnm if insn.ftype == 3 => {
+            fp_f16::exec_binary(a, insn);
+        }
+        Fsqrt | Fabs | Fneg if insn.ftype == 3 => fp_f16::exec_unary(a, insn),
+        Frint if insn.ftype == 3 => fp_f16::exec_frint(a, insn),
+        Fmadd | Fmsub | Fnmadd | Fnmsub if insn.ftype == 3 => fp_f16::exec_fused(a, insn),
+        Fcmp | Fcmpe if insn.ftype == 3 => fp_f16::exec_cmp(a, insn),
+        Fccmp | Fccmpe if insn.ftype == 3 => fp_f16::exec_ccmp(a, insn),
+        FmovImm if insn.ftype == 3 => fp_f16::exec_mov_imm(a, insn),
+        FmovGpr if insn.ftype == 3 => fp_f16::exec_mov_gpr(a, insn),
+        ScvtfGpr | UcvtfGpr | ScvtfFixed | UcvtfFixed if insn.ftype == 3 => {
+            fp_f16::exec_int_to_h(a, insn);
+        }
+        FcvtnsGpr | FcvtnuGpr | FcvtpsGpr | FcvtpuGpr | FcvtmsGpr | FcvtmuGpr | FcvtzsGpr
+        | FcvtzuGpr | FcvtasGpr | FcvtauGpr | FcvtzsFixed | FcvtzuFixed
+            if insn.ftype == 3 =>
+        {
+            fp_f16::exec_h_to_int(a, insn);
+        }
+        ScalarScvtf | ScalarUcvtf | ScalarFcvtzs | ScalarFcvtzu if insn.ftype == 3 => {
+            fp_f16::exec_scalar_convert(a, insn);
+        }
+
         // ── FP ───────────────────────────────────────────────────────────────
         FmovReg => {
             // FMOV between FP registers

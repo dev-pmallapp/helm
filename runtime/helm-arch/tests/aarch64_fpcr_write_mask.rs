@@ -24,9 +24,9 @@ const MSR_FPCR_X0: u32 = 0xd51b_4400;
 const MRS_X1_FPCR: u32 = 0xd53b_4401;
 const FADD_D0_D1_D2: u32 = 0x1e62_2820;
 
-/// AHP(26) | DN(25) | FZ(24) | RMode(23:22): the bits helm implements
-/// (ID_AA64PFR0_EL1.FP = 0, so FZ16 is not one of them).
-const IMPLEMENTED: u64 = 0b1_1111 << 22;
+/// AHP(26) | DN(25) | FZ(24) | RMode(23:22) | FZ16(19): the bits helm
+/// implements (FZ16 since FEAT_FP16, #399).
+const IMPLEMENTED: u64 = 0b1_1111 << 22 | 1 << 19;
 
 fn write_then_read(val: u64) -> u64 {
     let mut a = Aarch64ArchState::new();
@@ -50,7 +50,14 @@ fn fpcr_trap_enable_bits_read_as_zero_after_msr() {
 /// The neighbouring correct case: the implemented bits must still round-trip.
 #[test]
 fn fpcr_implemented_bits_read_back_as_written() {
-    for v in [1u64 << 26, 1 << 25, 1 << 24, 0b11 << 22, IMPLEMENTED] {
+    for v in [
+        1u64 << 26,
+        1 << 25,
+        1 << 24,
+        0b11 << 22,
+        1 << 19, // FZ16, #399
+        IMPLEMENTED,
+    ] {
         assert_eq!(write_then_read(v), v, "{v:#x}");
     }
 }

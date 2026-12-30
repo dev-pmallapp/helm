@@ -9,6 +9,7 @@ pub mod branch;
 pub mod dp;
 pub mod fp;
 mod fp_exc;
+mod fp_f16;
 mod fp_half;
 mod fp_nan;
 mod fp_round;

@@ -162,6 +162,10 @@ pub(super) fn exec_fneg_vec(
 
 /// FABD Sd/Dd: |Vn - Vm| as an FP subtraction followed by clearing the sign.
 pub(super) fn exec_fabd(insn: &Instruction, a: &mut Aarch64ArchState) {
+    // Half precision has its own helpers (#399).
+    if insn.ftype == 3 {
+        return super::fp_f16::exec_fabd(a, insn);
+    }
     let n = a.v[insn.rn as usize];
     let m = a.v[insn.rm as usize];
     // NaN results follow the Arm rules, then FPAbs clears the sign (#180);
