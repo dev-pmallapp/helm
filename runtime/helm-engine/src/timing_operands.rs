@@ -282,6 +282,16 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rm));
         }
 
+        O::SimdFcvtl => {
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
+        }
+
+        // FCVTN2 keeps the low half of Vd.
+        O::SimdFcvtn => {
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rd));
+        }
+
         // FCMLA accumulates into Vd.
         O::Fcmla | O::FcmlaElem => {
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
@@ -679,6 +689,8 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::SimdFcvtzu
         | O::SimdScvtf
         | O::SimdUcvtf
+        | O::SimdFcvtl
+        | O::SimdFcvtn
         | O::SimdFrintm
         | O::SimdFrintn
         | O::SimdFrintp

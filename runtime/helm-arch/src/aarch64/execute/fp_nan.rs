@@ -14,7 +14,7 @@
 //! exception flags are issue #181; rounding modes and FZ are issue #182.
 
 /// FPCR.DN, default NaN mode.
-const FPCR_DN: u32 = 1 << 25;
+pub(super) const FPCR_DN: u32 = 1 << 25;
 
 /// An IEEE binary format: S (`F32`) or D (`F64`).
 #[derive(Clone, Copy)]

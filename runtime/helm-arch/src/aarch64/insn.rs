@@ -341,6 +341,10 @@ pub enum Opcode {
     SimdFcvtzu,
     SimdScvtf,
     SimdUcvtf,
+    /// FCVTL{2}: widen H to S or S to D lanes (base AdvSIMD, issue #398).
+    SimdFcvtl,
+    /// FCVTN{2}: narrow S to H or D to S lanes (base AdvSIMD, issue #398).
+    SimdFcvtn,
     SimdFrintm,
     SimdFrintn,
     SimdFrintp,

@@ -9,6 +9,7 @@ pub mod branch;
 pub mod dp;
 pub mod fp;
 mod fp_exc;
+mod fp_half;
 mod fp_nan;
 mod fp_round;
 pub mod helpers;
@@ -85,7 +86,7 @@ pub fn execute(
         | SimdTbl | SimdTbx | SimdZip1 | SimdZip2 | SimdUzp1 | SimdUzp2 | SimdTrn1 | SimdTrn2
         | SimdExt | SimdRev64 | SimdRev32 | SimdRev16 | SimdRbit | SimdSmaxv | SimdSxtl
         | SimdUxtl | SimdCnt | SimdClz | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdAddp
-        | SimdAddv => simd::exec_simd(insn, a, mem),
+        | SimdAddv | SimdFcvtl | SimdFcvtn => simd::exec_simd(insn, a, mem),
         SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp | SimdXtn | SimdOrn | SimdBicImm
         | SimdShrn | SimdLongDiff | SimdLongElem | SimdSri | ScalarFabd | ScalarUqsub => {
             simd::exec_simd(insn, a, mem)

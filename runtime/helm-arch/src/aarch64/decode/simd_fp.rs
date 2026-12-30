@@ -202,6 +202,9 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
                 (1, 0b01011) => Opcode::SimdNeg,
                 (0, 0b01011) => Opcode::SimdAbs,
                 (0, 0b10010) => Opcode::SimdXtn,
+                // FCVTN/FCVTL: size<1> is 0, size<0> picks H<->S or S<->D.
+                (0, 0b10110) if size < 0b10 => Opcode::SimdFcvtn,
+                (0, 0b10111) if size < 0b10 => Opcode::SimdFcvtl,
                 _ => Opcode::SimdOther,
             },
             0b1000 => match (u, opcode5) {
@@ -461,13 +464,18 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
     // ptype 0b10 is unallocated and 0b11 is half precision (FEAT_FP16, not
     // implemented): both are UNDEFINED, else the arms below run them as single
     // precision (issue #403). The one allocated 0b10 encoding is FMOV between
-    // Xn and Vd.D[1]. FEAT_FP16 (#399) re-enables 0b11 arm by arm, and #398
-    // opens the H forms of FCVT (FCVT Sd, Hn has ptype 0b11 but is base
-    // Armv8.0): each carves its encodings out here.
+    // Xn and Vd.D[1]. FEAT_FP16 (#399) re-enables 0b11 arm by arm, carving
+    // its encodings out here as FCVT from half (base Armv8.0, issue #398)
+    // does.
     // bits[21:17] = 1:rmode:opcode<2:1> = 1:01:11.
     let fmov_top_half =
         i.sf && ptype == 0b10 && bits(raw, 21, 17) == 0b10111 && bits(raw, 15, 10) == 0;
-    if ptype >= 0b10 && !fmov_top_half {
+    // FCVT Sd, Hn and FCVT Dd, Hn: bits[20:15] = 0001:opc with opc 0x.
+    let fcvt_from_half = ptype == 0b11
+        && bit(raw, 21) == 1
+        && bits(raw, 14, 10) == 0b10000
+        && matches!(bits(raw, 20, 15), 0b000100 | 0b000101);
+    if ptype >= 0b10 && !fmov_top_half && !fcvt_from_half {
         i.opcode = Opcode::Undefined;
         return;
     }
@@ -527,9 +535,12 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
             0b000001 => Opcode::Fabs,
             0b000010 => Opcode::Fneg,
             0b000011 => Opcode::Fsqrt,
-            // FCVT between S and D. The H forms are not implemented.
-            0b000100 if ptype == 0b01 => Opcode::Fcvt,
-            0b000101 if ptype == 0b00 => Opcode::Fcvt,
+            // FCVT: ptype is the source and opc = bits[16:15] the destination
+            // (00 S, 01 D, 11 H), which must differ. opc 10 is unallocated
+            // but for BFCVT (FEAT_BF16, not implemented).
+            0b000100 if ptype != 0b00 => Opcode::Fcvt,
+            0b000101 if ptype != 0b01 => Opcode::Fcvt,
+            0b000111 if ptype <= 1 => Opcode::Fcvt,
             // FRINTN/P/M/Z/A/X/I; 0b001101 is unallocated.
             0b001000..=0b001100 | 0b001110 | 0b001111 if ptype <= 1 => {
                 i.imm = opcode1 as i64 & 7;
