@@ -807,11 +807,11 @@ pub fn write_sysreg(a: &mut Aarch64ArchState, encoded: u32, val: u64) {
         0b11_011_0100_0010_000 => a.nzcv = val as u32,
         // FPCR
         0b11_011_0100_0100_000 => {
-            // Keep only AHP, DN, FZ and RMode (bits 26:22). helm has no FP
-            // exception trapping (IOE..IXE, IDE are RAZ/WI) and does not
-            // advertise FEAT_FP16 (ID_AA64PFR0_EL1.FP = 0), so FZ16 and the
-            // rest read as zero. Issue #185.
-            a.fpcr = val as u32 & 0x07c0_0000;
+            // Keep only AHP, DN, FZ, RMode (bits 26:22) and FZ16 (bit 19,
+            // FEAT_FP16 is implemented, #399). helm has no FP exception
+            // trapping, so IOE..IXE and IDE are RAZ/WI, as is the rest.
+            // Issue #185.
+            a.fpcr = val as u32 & 0x07c8_0000;
         }
         // FPSR
         0b11_011_0100_0100_001 => a.fpsr = val as u32,
@@ -1360,9 +1360,9 @@ pub(super) fn exec_fp_gpr_convert(a: &mut Aarch64ArchState, i: &Instruction) {
     }
 }
 
-/// FMADD/FMSUB/FNMADD/FNMSUB with a single rounding. Decode is the only gate
-/// for ftype: H (0b11) and 0b10 are mapped to `SimdOther` there and never
-/// reach this function. Issue #53.
+/// FMADD/FMSUB/FNMADD/FNMSUB with a single rounding. H (ftype 0b11) goes to
+/// `fp_f16` and 0b10 is mapped to `SimdOther` at decode, so neither reaches
+/// this function. Issue #53.
 /// FMADD/FMSUB/FNMADD/FNMSUB on S or D: `FPMulAdd(addend, n, m)` with the
 /// opcode's negations applied to the operands first (`FPNeg` flips a NaN's
 /// sign too), so a NaN result follows the Arm rules (issue #180); the FPSR

@@ -1,5 +1,5 @@
-//! FEAT_FP16 scalar half-precision arithmetic (issue #399): pure functions on
-//! raw bits, an H value in the low 16 bits of a `u64`.
+//! FEAT_FP16 scalar half precision (issue #399): pure arithmetic functions on
+//! raw bits (an H value in the low 16 bits of a `u64`), then their executors.
 //!
 //! Software rounding only. Each operation gets the exact result as an `f64`
 //! plus the sign of what that `f64` lost, and rounds once to half with
@@ -18,7 +18,7 @@
 //!
 //! `FPCR.AHP` is ignored throughout (data processing clears it), and `FPCR.FZ`
 //! never flushes half: `FPCR.FZ16` does.
-// Wired into the executor by the next #399 commit.
+// `from_int` and `to_int` are wired in with the #399 conversions.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::fp_exc::{
@@ -29,6 +29,8 @@ use super::fp_half::round_to_half;
 use super::fp_nan::{fix_nan1, fix_nan2, fix_nan_muladd, fp_max, fp_max_num, process_nan, F16};
 use super::fp_round::exact_zero_sign;
 use super::helpers::round_f64;
+use crate::aarch64::arch_state::Aarch64ArchState;
+use crate::aarch64::insn::{Instruction, Opcode};
 use core::cmp::Ordering;
 
 /// FPCR.FZ16, flush-to-zero for half precision.
@@ -293,6 +295,118 @@ pub(super) fn expand_imm(imm8: u32) -> u64 {
     let cd = (imm8 >> 4) & 3;
     let exp = ((b ^ 1) << 4) | ((b * 3) << 2) | cd;
     u64::from((sign << 15) | (exp << 10) | ((imm8 & 0xF) << 6))
+}
+
+// ── Executors ───────────────────────────────────────────────────────────────
+
+/// The H element of `Vreg`, as raw bits.
+#[inline]
+fn operand(a: &Aarch64ArchState, reg: u32) -> u64 {
+    u64::from(a.v[reg as usize] as u16)
+}
+
+/// Write an H result (bits 127:16 become zero) and accumulate its flags.
+#[inline]
+fn write_h(a: &mut Aarch64ArchState, rd: u32, (res, flags): FpOut) {
+    a.v[rd as usize] = u128::from(res & 0xFFFF);
+    a.fpsr |= flags;
+}
+
+/// FADD/FSUB/FMUL/FDIV/FNMUL/FMAX/FMIN/FMAXNM/FMINNM.
+pub(super) fn exec_binary(a: &mut Aarch64ArchState, i: &Instruction) {
+    let (fpcr, n, m) = (a.fpcr, operand(a, i.rn), operand(a, i.rm));
+    let out = match i.opcode {
+        Opcode::Fadd => addsub(fpcr, n, m, false),
+        Opcode::Fsub => addsub(fpcr, n, m, true),
+        Opcode::Fmul => mul(fpcr, n, m),
+        Opcode::Fdiv => div(fpcr, n, m),
+        // FPNeg of the product, of a NaN too; the flags are the product's.
+        Opcode::Fnmul => {
+            let (res, flags) = mul(fpcr, n, m);
+            (F16.neg(res), flags)
+        }
+        Opcode::Fmax => max(fpcr, n, m, true, false),
+        Opcode::Fmin => max(fpcr, n, m, false, false),
+        Opcode::Fmaxnm => max(fpcr, n, m, true, true),
+        _ => max(fpcr, n, m, false, true),
+    };
+    write_h(a, i.rd, out);
+}
+
+/// FABS/FNEG/FSQRT. FABS and FNEG only touch the sign bit and raise nothing.
+pub(super) fn exec_unary(a: &mut Aarch64ArchState, i: &Instruction) {
+    let n = operand(a, i.rn);
+    let out = match i.opcode {
+        Opcode::Fabs => (F16.abs(n), 0),
+        Opcode::Fneg => (F16.neg(n), 0),
+        _ => sqrt(a.fpcr, n),
+    };
+    write_h(a, i.rd, out);
+}
+
+/// FRINTN/P/M/Z/A/X/I. `insn.imm` is as for the S and D forms: I and X use
+/// FPCR.RMode, and only X (6) raises Inexact.
+pub(super) fn exec_frint(a: &mut Aarch64ArchState, i: &Instruction) {
+    let mode = match i.imm {
+        0..=4 => i.imm as u32,
+        _ => (a.fpcr >> 22) & 3,
+    };
+    let out = frint(a.fpcr, operand(a, i.rn), mode, i.imm == 6);
+    write_h(a, i.rd, out);
+}
+
+/// FMADD/FMSUB/FNMADD/FNMSUB.
+pub(super) fn exec_fused(a: &mut Aarch64ArchState, i: &Instruction) {
+    let (n, m, r) = (operand(a, i.rn), operand(a, i.rm), operand(a, i.ra));
+    let (addend, n) = match i.opcode {
+        Opcode::Fmadd => (r, n),
+        Opcode::Fmsub => (r, F16.neg(n)),
+        Opcode::Fnmadd => (F16.neg(r), F16.neg(n)),
+        _ => (F16.neg(r), n),
+    };
+    let out = muladd(a.fpcr, addend, n, m);
+    write_h(a, i.rd, out);
+}
+
+/// `FPCompare` of `Hn` with `m`, into NZCV.
+fn compare_into_nzcv(a: &mut Aarch64ArchState, i: &Instruction, m: u64, signal_nans: bool) {
+    let ((n, z, c, v), flags) = compare(a.fpcr, operand(a, i.rn), m, signal_nans);
+    a.set_nzcv(n, z, c, v);
+    a.fpsr |= flags;
+}
+
+/// FCMP/FCMPE. The `#0.0` form (`imm` 1) compares with +0.0, not Vm.
+pub(super) fn exec_cmp(a: &mut Aarch64ArchState, i: &Instruction) {
+    let m = if i.imm == 1 { 0 } else { operand(a, i.rm) };
+    compare_into_nzcv(a, i, m, i.opcode == Opcode::Fcmpe);
+}
+
+/// FCCMP/FCCMPE: compare when the condition holds, else load the immediate
+/// flags and raise nothing.
+pub(super) fn exec_ccmp(a: &mut Aarch64ArchState, i: &Instruction) {
+    if a.eval_cond(i.cond) {
+        let m = operand(a, i.rm);
+        compare_into_nzcv(a, i, m, i.opcode == Opcode::Fccmpe);
+    } else {
+        let nz = i.nzcv_imm;
+        a.set_nzcv(nz & 8 != 0, nz & 4 != 0, nz & 2 != 0, nz & 1 != 0);
+    }
+}
+
+/// FMOV Hd, #imm.
+pub(super) fn exec_mov_imm(a: &mut Aarch64ArchState, i: &Instruction) {
+    write_h(a, i.rd, (expand_imm(i.imm as u32), 0));
+}
+
+/// FMOV between a W or X register and Hn: sixteen bits, zero-extended. Opcode
+/// bits 18:16 are 110 to the GPR and 111 from it.
+pub(super) fn exec_mov_gpr(a: &mut Aarch64ArchState, i: &Instruction) {
+    if (i.raw >> 16) & 7 == 0b110 {
+        let v = operand(a, i.rn);
+        a.write_x(i.rd, v);
+    } else {
+        a.v[i.rd as usize] = u128::from(a.read_x(i.rn) as u16);
+    }
 }
 
 #[cfg(test)]

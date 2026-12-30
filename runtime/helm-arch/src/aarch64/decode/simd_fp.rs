@@ -54,15 +54,15 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
     }
 
     // FP data processing (3 source): FMADD/FMSUB/FNMADD/FNMSUB.
-    // bits[31:29] must be 000. ftype 0b11 (FP16) is not advertised and 0b10 is
-    // unallocated, so both stay illegal.
+    // bits[31:29] must be 000. ftype 0b11 is half precision (FEAT_FP16, #399);
+    // 0b10 is unallocated and stays illegal.
     if bits(raw, 28, 24) == 0b11111 && bits(raw, 31, 29) == 0b000 {
         i.rd = bits(raw, 4, 0);
         i.rn = bits(raw, 9, 5);
         i.ra = bits(raw, 14, 10);
         i.rm = bits(raw, 20, 16);
         i.ftype = bits(raw, 23, 22);
-        i.opcode = if i.ftype >= 0b10 {
+        i.opcode = if i.ftype == 0b10 {
             Opcode::SimdOther
         } else {
             match (bit(raw, 21), bit(raw, 15)) {
@@ -461,21 +461,19 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // ptype 0b10 is unallocated and 0b11 is half precision (FEAT_FP16, not
-    // implemented): both are UNDEFINED, else the arms below run them as single
-    // precision (issue #403). The one allocated 0b10 encoding is FMOV between
-    // Xn and Vd.D[1]. FEAT_FP16 (#399) re-enables 0b11 arm by arm, carving
-    // its encodings out here as FCVT from half (base Armv8.0, issue #398)
-    // does.
+    // ptype 0b10 is unallocated: UNDEFINED, else the arms below run it as
+    // single precision (issue #403). Its one allocated encoding is FMOV
+    // between Xn and Vd.D[1]. ptype 0b11 is half precision (FEAT_FP16, #399;
+    // FCVT from half is base Armv8.0, #398) and passes to every arm but two,
+    // which are still UNDEFINED for it: the fixed-point conversions
+    // (bit 21 = 0), and the FP<->integer conversions (bit 21 = 1,
+    // bits[15:10] = 0) other than FMOV (rmode:opcode<2:1> = 00:11).
     // bits[21:17] = 1:rmode:opcode<2:1> = 1:01:11.
     let fmov_top_half =
         i.sf && ptype == 0b10 && bits(raw, 21, 17) == 0b10111 && bits(raw, 15, 10) == 0;
-    // FCVT Sd, Hn and FCVT Dd, Hn: bits[20:15] = 0001:opc with opc 0x.
-    let fcvt_from_half = ptype == 0b11
-        && bit(raw, 21) == 1
-        && bits(raw, 14, 10) == 0b10000
-        && matches!(bits(raw, 20, 15), 0b000100 | 0b000101);
-    if ptype >= 0b10 && !fmov_top_half && !fcvt_from_half {
+    let half_conversion =
+        bit(raw, 21) == 0 || (bits(raw, 15, 10) == 0 && bits(raw, 20, 17) != 0b0011);
+    if (ptype == 0b10 && !fmov_top_half) || (ptype == 0b11 && half_conversion) {
         i.opcode = Opcode::Undefined;
         return;
     }
@@ -512,8 +510,10 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
             (0b00, 0b100) => Opcode::FcvtasGpr,
             (0b00, 0b101) => Opcode::FcvtauGpr,
             // FMOV pairs Wn with Sn and Xn with Dn; the crossed widths are
-            // unallocated (issue #403).
-            (0b00, 0b110) | (0b00, 0b111) if ptype == u32::from(i.sf) => Opcode::FmovGpr,
+            // unallocated (issue #403). Hn pairs with either (#399).
+            (0b00, 0b110) | (0b00, 0b111) if ptype == u32::from(i.sf) || ptype == 0b11 => {
+                Opcode::FmovGpr
+            }
             // FMOV Xd, Vn.D[1] / FMOV Vd.D[1], Xn: sf=1, ftype=10 only.
             (0b01, 0b110) | (0b01, 0b111) if i.sf && ptype == 0b10 => Opcode::FmovGpr,
             (0b01, 0b000) => Opcode::FcvtpsGpr,
@@ -542,7 +542,7 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
             0b000101 if ptype != 0b01 => Opcode::Fcvt,
             0b000111 if ptype <= 1 => Opcode::Fcvt,
             // FRINTN/P/M/Z/A/X/I; 0b001101 is unallocated.
-            0b001000..=0b001100 | 0b001110 | 0b001111 if ptype <= 1 => {
+            0b001000..=0b001100 | 0b001110 | 0b001111 if ptype != 0b10 => {
                 i.imm = opcode1 as i64 & 7;
                 Opcode::Frint
             }
