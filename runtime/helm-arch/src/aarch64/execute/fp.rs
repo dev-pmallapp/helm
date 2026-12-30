@@ -32,6 +32,18 @@ pub fn exec_fp(
         Fccmp | Fccmpe if insn.ftype == 3 => fp_f16::exec_ccmp(a, insn),
         FmovImm if insn.ftype == 3 => fp_f16::exec_mov_imm(a, insn),
         FmovGpr if insn.ftype == 3 => fp_f16::exec_mov_gpr(a, insn),
+        ScvtfGpr | UcvtfGpr | ScvtfFixed | UcvtfFixed if insn.ftype == 3 => {
+            fp_f16::exec_int_to_h(a, insn);
+        }
+        FcvtnsGpr | FcvtnuGpr | FcvtpsGpr | FcvtpuGpr | FcvtmsGpr | FcvtmuGpr | FcvtzsGpr
+        | FcvtzuGpr | FcvtasGpr | FcvtauGpr | FcvtzsFixed | FcvtzuFixed
+            if insn.ftype == 3 =>
+        {
+            fp_f16::exec_h_to_int(a, insn);
+        }
+        ScalarScvtf | ScalarUcvtf | ScalarFcvtzs | ScalarFcvtzu if insn.ftype == 3 => {
+            fp_f16::exec_scalar_convert(a, insn);
+        }
 
         // ── FP ───────────────────────────────────────────────────────────────
         FmovReg => {

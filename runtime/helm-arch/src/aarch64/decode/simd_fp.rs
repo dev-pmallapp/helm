@@ -46,6 +46,8 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
     if bits(raw, 28, 24) == 0b11110 {
         if bits(raw, 30, 29) != 0 {
             i.opcode = decode_scalar_three_same(raw, i)
+                .or_else(|| decode_scalar_three_same_fp16(raw, i))
+                .or_else(|| decode_scalar_two_reg_fp16(raw, i))
                 .unwrap_or_else(|| decode_scalar_fp_int_convert(raw, i));
         } else {
             decode_fp_data(raw, i);
@@ -463,17 +465,12 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
 
     // ptype 0b10 is unallocated: UNDEFINED, else the arms below run it as
     // single precision (issue #403). Its one allocated encoding is FMOV
-    // between Xn and Vd.D[1]. ptype 0b11 is half precision (FEAT_FP16, #399;
-    // FCVT from half is base Armv8.0, #398) and passes to every arm but two,
-    // which are still UNDEFINED for it: the fixed-point conversions
-    // (bit 21 = 0), and the FP<->integer conversions (bit 21 = 1,
-    // bits[15:10] = 0) other than FMOV (rmode:opcode<2:1> = 00:11).
-    // bits[21:17] = 1:rmode:opcode<2:1> = 1:01:11.
+    // between Xn and Vd.D[1]: bits[21:17] = 1:rmode:opcode<2:1> = 1:01:11.
+    // ptype 0b11 is half precision (FEAT_FP16, #399; FCVT from half is base
+    // Armv8.0, #398) and each arm below decides what it allows.
     let fmov_top_half =
         i.sf && ptype == 0b10 && bits(raw, 21, 17) == 0b10111 && bits(raw, 15, 10) == 0;
-    let half_conversion =
-        bit(raw, 21) == 0 || (bits(raw, 15, 10) == 0 && bits(raw, 20, 17) != 0b0011);
-    if (ptype == 0b10 && !fmov_top_half) || (ptype == 0b11 && half_conversion) {
+    if ptype == 0b10 && !fmov_top_half {
         i.opcode = Opcode::Undefined;
         return;
     }
@@ -483,7 +480,7 @@ fn decode_fp_data(raw: u32, i: &mut Instruction) {
     // scale = bits[15:10]; fbits = 64 - scale. sf=0 needs scale >= 32.
     if bit(raw, 21) == 0 {
         i.imm = 64 - bits(raw, 15, 10) as i64;
-        i.opcode = if ptype > 1 || (!i.sf && bit(raw, 15) == 0) {
+        i.opcode = if ptype == 0b10 || (!i.sf && bit(raw, 15) == 0) {
             Opcode::Undefined
         } else {
             match bits(raw, 20, 16) {
@@ -657,6 +654,45 @@ fn decode_scalar_three_same(raw: u32, i: &mut Instruction) -> Option<Opcode> {
         }
         _ => None,
     }
+}
+
+/// Scalar AdvSIMD three-same FP16 (`01 U 11110 a 10 Rm 00 opc 1 Rn Rd`). Only
+/// FABD Hd (U=1, a=1, opc=010) is implemented; `ftype = 3`. Issue #399.
+fn decode_scalar_three_same_fp16(raw: u32, i: &mut Instruction) -> Option<Opcode> {
+    if bits(raw, 31, 30) != 0b01
+        || bits(raw, 22, 21) != 0b10
+        || bits(raw, 15, 14) != 0
+        || bit(raw, 10) != 1
+    {
+        return None;
+    }
+    match (bit(raw, 29), bit(raw, 23), bits(raw, 13, 11)) {
+        (1, 1, 0b010) => {
+            i.sf = false;
+            i.ftype = 3;
+            Some(Opcode::ScalarFabd)
+        }
+        _ => None,
+    }
+}
+
+/// Scalar AdvSIMD two-reg-misc FP16 (`01 U 11110 a 111100 opcode 10 Rn Rd`):
+/// SCVTF/UCVTF Hd, Hn (a=0, opcode 11101) and FCVTZS/FCVTZU Hd, Hn (a=1,
+/// opcode 11011); `ftype = 3`. Issue #399.
+fn decode_scalar_two_reg_fp16(raw: u32, i: &mut Instruction) -> Option<Opcode> {
+    if bits(raw, 31, 30) != 0b01 || bits(raw, 22, 17) != 0b111100 || bits(raw, 11, 10) != 0b10 {
+        return None;
+    }
+    let op = match (bit(raw, 23), bits(raw, 16, 12), bit(raw, 29)) {
+        (0, 0b11101, 0) => Opcode::ScalarScvtf,
+        (0, 0b11101, _) => Opcode::ScalarUcvtf,
+        (1, 0b11011, 0) => Opcode::ScalarFcvtzs,
+        (1, 0b11011, _) => Opcode::ScalarFcvtzu,
+        _ => return None,
+    };
+    i.sf = false;
+    i.ftype = 3;
+    Some(op)
 }
 
 fn decode_scalar_asimd_d(raw: u32, u: u32, ptype: u32, i: &mut Instruction) -> bool {

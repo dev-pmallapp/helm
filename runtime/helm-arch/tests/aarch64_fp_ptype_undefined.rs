@@ -1,5 +1,6 @@
-//! Scalar FP data processing with the unallocated `ptype` 0b10, or a `ptype`
-//! 0b11 (half precision) form not yet implemented, is UNDEFINED (issue #403).
+//! Scalar FP data processing with the unallocated `ptype` 0b10, or an
+//! unallocated `ptype` 0b11 (half precision) encoding, is UNDEFINED (issues
+//! #403, #399).
 //!
 //! Half-precision encodings were checked with
 //! `llvm-mc -triple=aarch64 -mattr=+fullfp16 -show-encoding`. `ptype` 0b10
@@ -81,17 +82,17 @@ fn assert_all_refused(cases: &[(&str, u32)]) {
     );
 }
 
-/// Most `decode_fp_data` arms never looked at `ptype`, and the executor treated
-/// any `ftype` other than 1 as single precision, so an H instruction ran on S
-/// values and wrote a wrong result with no fault (#403). The conversions below
-/// stay refused until #399 opens them.
+/// Before #399 every H encoding was refused (#403), because it would have run
+/// as single precision; now only the unallocated ones must be.
 #[test]
-fn half_precision_scalar_fp_is_undefined_instead_of_running_as_single() {
+fn unallocated_half_precision_encodings_stay_undefined() {
     assert_all_refused(&[
-        ("scvtf h0,w1", 0x1EE2_0020),
-        ("ucvtf h0,x1", 0x9EE3_0020),
-        ("fcvtzs w0,h1", 0x1EF8_0020),
-        ("fcvtns x0,h1", 0x9EE0_0020),
+        // FCVT from half to half: opc names the source format.
+        ("fcvt h0,h1", 0x1EE3_C020),
+        // The top-half FMOV is allocated for ptype 0b10 only.
+        ("fmov x0,v1.d[1] ptype=11", 0x9EEE_0020),
+        ("fmov v0.d[1],x1 ptype=11", 0x9EEF_0020),
+        ("1-source opcode 001101", 0x1EE6_C020),
     ]);
 }
 

@@ -18,8 +18,6 @@
 //!
 //! `FPCR.AHP` is ignored throughout (data processing clears it), and `FPCR.FZ`
 //! never flushes half: `FPCR.FZ16` does.
-// `from_int` and `to_int` are wired in with the #399 conversions.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use super::fp_exc::{
     compare_flags, nan_flags1, nan_flags2, nan_flags_muladd, snan_flags2, FpOut, FPSR_DZC,
@@ -407,6 +405,69 @@ pub(super) fn exec_mov_gpr(a: &mut Aarch64ArchState, i: &Instruction) {
     } else {
         a.v[i.rd as usize] = u128::from(a.read_x(i.rn) as u16);
     }
+}
+
+/// SCVTF/UCVTF Hd, Wn/Xn, and the fixed-point forms with `insn.imm` fraction
+/// bits.
+pub(super) fn exec_int_to_h(a: &mut Aarch64ArchState, i: &Instruction) {
+    let signed = matches!(i.opcode, Opcode::ScvtfGpr | Opcode::ScvtfFixed);
+    let fixed = matches!(i.opcode, Opcode::ScvtfFixed | Opcode::UcvtfFixed);
+    let raw = a.read_x(i.rn);
+    let src = match (signed, i.sf) {
+        (true, true) => i128::from(raw as i64),
+        (true, false) => i128::from(raw as u32 as i32),
+        (false, true) => i128::from(raw),
+        (false, false) => i128::from(raw as u32),
+    };
+    let fbits = if fixed { i.imm as u32 } else { 0 };
+    let out = from_int(a.fpcr, src, fbits);
+    write_h(a, i.rd, out);
+}
+
+/// FCVT{N,P,M,Z,A}{S,U} Wd/Xd, Hn, and the fixed-point FCVTZS/FCVTZU with
+/// `insn.imm` fraction bits.
+pub(super) fn exec_h_to_int(a: &mut Aarch64ArchState, i: &Instruction) {
+    use Opcode::*;
+    let signed = matches!(
+        i.opcode,
+        FcvtnsGpr | FcvtpsGpr | FcvtmsGpr | FcvtzsGpr | FcvtasGpr | FcvtzsFixed
+    );
+    let mode = match i.opcode {
+        FcvtnsGpr | FcvtnuGpr => 0,
+        FcvtpsGpr | FcvtpuGpr => 1,
+        FcvtmsGpr | FcvtmuGpr => 2,
+        FcvtasGpr | FcvtauGpr => 4,
+        _ => 3,
+    };
+    let fbits = if matches!(i.opcode, FcvtzsFixed | FcvtzuFixed) {
+        i.imm as u32
+    } else {
+        0
+    };
+    let width = if i.sf { 64 } else { 32 };
+    let (val, flags) = to_int(a.fpcr, operand(a, i.rn), mode, fbits, signed, width);
+    a.write_x(i.rd, val);
+    a.fpsr |= flags;
+}
+
+/// Scalar AdvSIMD SCVTF/UCVTF/FCVTZS/FCVTZU Hd, Hn: the integer is 16 bits.
+pub(super) fn exec_scalar_convert(a: &mut Aarch64ArchState, i: &Instruction) {
+    let n = operand(a, i.rn);
+    let out = match i.opcode {
+        Opcode::ScalarScvtf => from_int(a.fpcr, i128::from(n as u16 as i16), 0),
+        Opcode::ScalarUcvtf => from_int(a.fpcr, i128::from(n as u16), 0),
+        _ => {
+            let signed = i.opcode == Opcode::ScalarFcvtzs;
+            to_int(a.fpcr, n, 3, 0, signed, 16)
+        }
+    };
+    write_h(a, i.rd, out);
+}
+
+/// FABD Hd: `FPAbs(FPSub(n, m))`, of a NaN too, with the subtraction's flags.
+pub(super) fn exec_fabd(a: &mut Aarch64ArchState, i: &Instruction) {
+    let (res, flags) = addsub(a.fpcr, operand(a, i.rn), operand(a, i.rm), true);
+    write_h(a, i.rd, (F16.abs(res), flags));
 }
 
 #[cfg(test)]
