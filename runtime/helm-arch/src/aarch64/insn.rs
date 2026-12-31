@@ -364,6 +364,9 @@ pub enum Opcode {
     /// S/UMLSL, S/UMULL and their `2` forms. U, `size`, Q and the opcode field
     /// are read from `raw` (issue #49).
     SimdLongDiff,
+    /// The floating-point rows of the vector three-same group on S and D
+    /// lanes (issue #397). The row is re-derived from the raw bits at execute.
+    SimdFpThreeSame,
     /// AdvSIMD vector-by-element long multiply: S/UMLAL, S/UMLSL, S/UMULL and
     /// their `2` forms (issue #49).
     SimdLongElem,

@@ -1,7 +1,7 @@
 //! AArch64 execute — simd group.
 #![allow(unused_imports, unused_variables)]
 use super::helpers::*;
-use super::{simd_long, simd_misc};
+use super::{simd_fp3, simd_long, simd_misc};
 use crate::aarch64::arch_state::Aarch64ArchState;
 use crate::aarch64::exception;
 use crate::aarch64::insn::{Instruction, Opcode};
@@ -1043,6 +1043,7 @@ pub fn exec_simd(
         // ── Widening ops, SRI and the misc forms added for issue #49 ─────────
         SimdLongDiff => simd_long::exec_long_diff(insn, a)?,
         SimdLongElem => simd_long::exec_long_elem(insn, a)?,
+        SimdFpThreeSame => simd_fp3::exec_fp_three_same(insn, a)?,
         SimdSxtl | SimdUxtl => simd_long::exec_shll(insn, a)?,
         SimdSri => simd_misc::exec_sri(insn, a)?,
         SimdClz => simd_misc::exec_clz(insn, a)?,

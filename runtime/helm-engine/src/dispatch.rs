@@ -360,6 +360,7 @@ const fn build_table() -> [ExecFn; 384] {
     table[SimdFabs as usize] = exec_simd;
     table[SimdFneg as usize] = exec_simd;
     table[SimdLongDiff as usize] = exec_simd;
+    table[SimdFpThreeSame as usize] = exec_simd;
     table[SimdLongElem as usize] = exec_simd;
     table[SimdSri as usize] = exec_simd;
     table[ScalarFabd as usize] = exec_simd;

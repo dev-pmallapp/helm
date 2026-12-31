@@ -159,6 +159,7 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
             (0, 0b10101) => Opcode::SimdSminp,
             (1, 0b10101) => Opcode::SimdUminp,
             (0, 0b10111) => Opcode::SimdAddp,
+            (_, 0b11000..=0b11111) => fp_three_same(u, opcode5, size, q),
             _ => Opcode::SimdOther,
         };
         return;
@@ -442,6 +443,30 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
     // Vector by element (MLA, MUL, FMLA, ...: bits[28:24] = 01111, bit10 = 0)
     // is not implemented. It must fault rather than run as a shift (issue #45).
     i.opcode = Opcode::SimdOther;
+}
+
+/// The floating-point rows of the vector three-same group on S and D lanes
+/// (issue #397): opcode 11xxx, with `size` split into `a` (bit 23) and `sz`
+/// (bit 22). The unlisted rows stay refused, among them FEAT_FHM's
+/// FMLAL/FMLSL (#401); a `.1d` arrangement is reserved.
+fn fp_three_same(u: u32, opcode5: u32, size: u32, q: u32) -> Opcode {
+    let (a, sz) = (size >> 1, size & 1);
+    let implemented = matches!(
+        (u, opcode5, a),
+        // FMAXNM/FMINNM, FMLA/FMLS, FADD/FSUB, FMAX/FMIN, FRECPS/FRSQRTS.
+        (0, 0b11000 | 0b11001 | 0b11010 | 0b11110 | 0b11111, _)
+        // FMULX, FCMEQ.
+        | (0, 0b11011 | 0b11100, 0)
+        // FMAXNMP/FMINNMP, FADDP/FABD, FCMGE/FCMGT, FACGE/FACGT, FMAXP/FMINP.
+        | (1, 0b11000 | 0b11010 | 0b11100 | 0b11101 | 0b11110, _)
+        // FMUL, FDIV.
+        | (1, 0b11011 | 0b11111, 0)
+    );
+    match (implemented, sz, q) {
+        (false, ..) => Opcode::SimdOther,
+        (true, 1, 0) => Opcode::Undefined,
+        _ => Opcode::SimdFpThreeSame,
+    }
 }
 
 fn decode_fp_data(raw: u32, i: &mut Instruction) {

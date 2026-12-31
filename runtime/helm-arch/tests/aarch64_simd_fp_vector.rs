@@ -410,6 +410,8 @@ fn nm_forms_prefer_the_number_over_a_quiet_nan() {
     let want = s4([one(5.0), one(1.0), one(5.0), one(1.0)]);
     check(FMAXNM, n, m, RN, want, 0);
     check(FMINNM, n, m, RN, want, 0);
+    // Pairwise: Vn's pairs give 1.0, Vm's give 5.0.
+    let want = s4([one(1.0), one(1.0), one(5.0), one(5.0)]);
     check(FMAXNMP, n, m, RN, want, 0);
 }
 
