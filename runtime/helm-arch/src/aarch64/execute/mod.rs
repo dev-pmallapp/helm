@@ -19,6 +19,7 @@ pub mod mul_div;
 pub mod pauth;
 pub mod simd;
 mod simd_fcma;
+mod simd_fp3;
 mod simd_long;
 mod simd_misc;
 pub mod sysreg;
@@ -89,9 +90,8 @@ pub fn execute(
         | SimdUxtl | SimdCnt | SimdClz | SimdSmin | SimdUmin | SimdSmax | SimdUmax | SimdAddp
         | SimdAddv | SimdFcvtl | SimdFcvtn => simd::exec_simd(insn, a, mem),
         SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp | SimdXtn | SimdOrn | SimdBicImm
-        | SimdShrn | SimdLongDiff | SimdLongElem | SimdSri | ScalarFabd | ScalarUqsub => {
-            simd::exec_simd(insn, a, mem)
-        }
+        | SimdShrn | SimdLongDiff | SimdLongElem | SimdSri | ScalarFabd | ScalarUqsub
+        | SimdFpThreeSame => simd::exec_simd(insn, a, mem),
         // FlagM
         Setf8 | Setf16 | Cfinv | Rmif | Xaflag | Axflag => dp::exec_dp(insn, a, mem),
         Mrs | Msr | Sys => sysreg::exec_sysreg(insn, a, mem),

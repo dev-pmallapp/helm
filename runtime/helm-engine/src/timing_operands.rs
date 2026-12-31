@@ -354,6 +354,15 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
         }
 
+        // FMLA/FMLS (U = 0, opcode 11001) accumulate into Vd.
+        O::SimdFpThreeSame => {
+            if (insn.raw >> 29) & 1 == 0 && (insn.raw >> 11) & 0x1F == 0b11001 {
+                push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rd));
+            }
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
+            push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rm));
+        }
+
         // TBL reads every table register and the index vector; TBX also keeps
         // bytes of Vd, so it reads Vd too. `imm` is the table length minus one.
         O::SimdTbl | O::SimdTbx => {
@@ -696,6 +705,7 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::SimdFrintp
         | O::SimdFrintz
         | O::ScalarAddp
+        | O::SimdFpThreeSame
         | O::Fcadd
         | O::Fcmla
         | O::FcmlaElem
