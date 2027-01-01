@@ -98,6 +98,20 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
+    // Scalar fixed-point conversions (SCVTF/UCVTF/FCVTZS/FCVTZU #fbits), on S
+    // and D, so ahead of the D-only shift block below (issue #409).
+    if bits(raw, 31, 30) == 0b01
+        && bits(raw, 28, 23) == 0b111110
+        && bits(raw, 22, 19) != 0
+        && matches!(bits(raw, 15, 11), 0b11100 | 0b11111)
+        && bit(raw, 10) == 1
+    {
+        i.sf = false;
+        i.imm = bits(raw, 22, 16) as i64;
+        i.opcode = fp_fixed_convert(bits(raw, 22, 19), 1);
+        return;
+    }
+
     // Scalar shift by immediate (D register only): 01 U 111110 immh immb opcode 1
     // Rn Rd with immh = 1xxx. The scalar group sits at bits[28:23] = 111110, one
     // bit away from the vector one below, so it was never reached (issue #49).
@@ -384,6 +398,8 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
             // SSHLL/USHLL (SXTL/UXTL when the shift is 0): immh = 1xxx is reserved.
             (0, 0b10100) if bit(raw, 22) == 0 => Opcode::SimdSxtl,
             (1, 0b10100) if bit(raw, 22) == 0 => Opcode::SimdUxtl,
+            // SCVTF/UCVTF and FCVTZS/FCVTZU #fbits (issue #409).
+            (_, 0b11100 | 0b11111) => fp_fixed_convert(bits(raw, 22, 19), q),
             _ => Opcode::SimdOther,
         };
         return;
@@ -466,6 +482,20 @@ fn fp_three_same(u: u32, opcode5: u32, size: u32, q: u32) -> Opcode {
         (false, ..) => Opcode::SimdOther,
         (true, 1, 0) => Opcode::Undefined,
         _ => Opcode::SimdFpThreeSame,
+    }
+}
+
+/// The AdvSIMD fixed-point conversions by element size, from a non-zero
+/// `immh`: S or D lanes. `q` is 1 for the scalar forms.
+fn fp_fixed_convert(immh: u32, q: u32) -> Opcode {
+    match immh {
+        // D lanes: a `.1d` arrangement is reserved.
+        0b1000.. if q == 0 => Opcode::Undefined,
+        0b0100.. => Opcode::SimdFpFixedConvert,
+        // Half precision (FEAT_FP16), which belongs to issue #400.
+        0b0010.. => Opcode::SimdOther,
+        // There are no byte-sized floating-point lanes.
+        _ => Opcode::Undefined,
     }
 }
 
