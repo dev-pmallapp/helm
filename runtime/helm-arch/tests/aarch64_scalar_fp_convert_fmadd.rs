@@ -272,10 +272,14 @@ fn fmadd_ftype_10_stays_illegal() {
     assert_illegal_and_v_unchanged(0x1f82_0c20);
 }
 
-/// Fixed-point scalar SCVTF is out of scope and stays illegal. Issue #53.
+/// Fixed-point scalar SCVTF (`scvtf d0, d1, #3`) was out of scope for issue
+/// #53 and stayed illegal until issue #409.
 #[test]
-fn scalar_scvtf_fixed_point_stays_illegal() {
-    assert_illegal_and_v_unchanged(0x5f7d_e420);
+fn scalar_scvtf_fixed_point_converts_and_clears_upper_bits() {
+    assert_eq!(
+        run_d(0x5f7d_e420, 1, 0, (-24i64) as u64),
+        (-3.0f64).to_bits() as u128
+    );
 }
 
 /// The GPR conversions and ordinary FP arithmetic keep their decoding.

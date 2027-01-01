@@ -350,7 +350,7 @@ pub(crate) fn aarch64_timing_src_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_SR
             push_aarch64_src_gp(&mut regs, &mut len, insn.rn, false);
         }
 
-        O::SimdDupElem | O::SimdDupScalar => {
+        O::SimdDupElem | O::SimdDupScalar | O::SimdFpFixedConvert => {
             push_timing_reg(&mut regs, &mut len, aarch64_vec_timing_reg(insn.rn));
         }
 
@@ -706,6 +706,7 @@ pub(crate) fn aarch64_timing_dst_regs(insn: &Aarch64Insn) -> ([u8; TIMING_MAX_DS
         | O::SimdFrintz
         | O::ScalarAddp
         | O::SimdFpThreeSame
+        | O::SimdFpFixedConvert
         | O::Fcadd
         | O::Fcmla
         | O::FcmlaElem
