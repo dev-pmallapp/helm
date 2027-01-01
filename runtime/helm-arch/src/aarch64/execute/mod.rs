@@ -92,7 +92,7 @@ pub fn execute(
         | SimdAddv | SimdFcvtl | SimdFcvtn => simd::exec_simd(insn, a, mem),
         SimdUmaxp | SimdSmaxp | SimdUminp | SimdSminp | SimdXtn | SimdOrn | SimdBicImm
         | SimdShrn | SimdLongDiff | SimdLongElem | SimdSri | ScalarFabd | ScalarUqsub
-        | SimdFpThreeSame | SimdFpFixedConvert => simd::exec_simd(insn, a, mem),
+        | SimdFpThreeSame | SimdFpByElement | SimdFpFixedConvert => simd::exec_simd(insn, a, mem),
         // FlagM
         Setf8 | Setf16 | Cfinv | Rmif | Xaflag | Axflag => dp::exec_dp(insn, a, mem),
         Mrs | Msr | Sys => sysreg::exec_sysreg(insn, a, mem),

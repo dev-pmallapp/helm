@@ -407,8 +407,7 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
 
     // Vector by element long multiply (SMLAL, UMLSL, UMULL, ...):
     // 0 Q U 01111 size L M Rm opcode H 0 Rn Rd. Implemented for the 16- and
-    // 32-bit element sizes and opcodes 0010 / 0110 / 1010 (issue #49). The
-    // remaining by-element rows (MLA, MUL, FMLA, ...) stay refused.
+    // 32-bit element sizes and opcodes 0010 / 0110 / 1010 (issue #49).
     if bits(raw, 28, 24) == 0b01111
         && bit(raw, 31) == 0
         && bit(raw, 10) == 0
@@ -456,8 +455,39 @@ pub(super) fn decode_simd_fp(raw: u32, i: &mut Instruction) {
         return;
     }
 
-    // Vector by element (MLA, MUL, FMLA, ...: bits[28:24] = 01111, bit10 = 0)
-    // is not implemented. It must fault rather than run as a shift (issue #45).
+    // FP multiply by element, vector (0 Q U 01111) and scalar (01 U 11111):
+    // size L M Rm opcode H 0 Rn Rd. Vm is M:Rm, which `rm` already holds;
+    // `imm` carries the index, H:L for S lanes and H for D (issue #410).
+    let scalar = bits(raw, 28, 24) == 0b11111 && q == 1;
+    if bit(raw, 31) == 0
+        && bit(raw, 10) == 0
+        && (bits(raw, 28, 24) == 0b01111 || scalar)
+        // FMLA, FMLS, FMUL, FMULX.
+        && matches!((u, bits(raw, 15, 12)), (0, 0b0001 | 0b0101 | 0b1001) | (1, 0b1001))
+    {
+        let (h, l) = (bit(raw, 11), bit(raw, 21));
+        if scalar {
+            i.sf = false;
+        }
+        i.opcode = match bits(raw, 23, 22) {
+            // Half precision (FEAT_FP16), which belongs to issue #400.
+            0b00 => Opcode::SimdOther,
+            0b10 => {
+                i.imm = ((h << 1) | l) as i64;
+                Opcode::SimdFpByElement
+            }
+            // A D index is H alone, and a `.1d` arrangement is reserved.
+            0b11 if l == 0 && (scalar || q == 1) => {
+                i.imm = h as i64;
+                Opcode::SimdFpByElement
+            }
+            _ => Opcode::Undefined,
+        };
+        return;
+    }
+
+    // The other by-element rows (MLA, MUL, SQDMULH, ...: bit10 = 0) are not
+    // implemented. It must fault rather than run as a shift (issue #45).
     i.opcode = Opcode::SimdOther;
 }
 

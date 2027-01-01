@@ -367,6 +367,9 @@ pub enum Opcode {
     /// The floating-point rows of the vector three-same group on S and D
     /// lanes (issue #397). The row is re-derived from the raw bits at execute.
     SimdFpThreeSame,
+    /// Vector and scalar FMLA/FMLS/FMUL/FMULX by element on S and D lanes. The
+    /// row is re-derived from the raw bits at execute (issue #410).
+    SimdFpByElement,
     /// Vector and scalar SCVTF/UCVTF/FCVTZS/FCVTZU `#fbits` on S and D. The
     /// row is re-derived from the raw bits at execute (issue #409).
     SimdFpFixedConvert,

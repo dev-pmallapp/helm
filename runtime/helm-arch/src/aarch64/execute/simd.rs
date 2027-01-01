@@ -1044,6 +1044,7 @@ pub fn exec_simd(
         SimdLongDiff => simd_long::exec_long_diff(insn, a)?,
         SimdLongElem => simd_long::exec_long_elem(insn, a)?,
         SimdFpThreeSame => simd_fp3::exec_fp_three_same(insn, a)?,
+        SimdFpByElement => simd_fp3::exec_fp_by_element(insn, a)?,
         SimdFpFixedConvert => simd_fp_fixed::exec_fp_fixed_convert_simd(insn, a),
         SimdSxtl | SimdUxtl => simd_long::exec_shll(insn, a)?,
         SimdSri => simd_misc::exec_sri(insn, a)?,
