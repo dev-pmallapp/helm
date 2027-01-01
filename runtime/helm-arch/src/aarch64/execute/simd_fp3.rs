@@ -1,5 +1,5 @@
 //! The floating-point rows of the AdvSIMD vector three-same group on S and D
-//! lanes (issue #397).
+//! lanes (issue #397), and FP multiply by element (issue #410).
 //!
 //! Each lane is the scalar operation: the same helpers give the NaN rules, the
 //! FPCR rounding mode and flush-to-zero and the FPSR flags, and the flags of
@@ -217,6 +217,47 @@ pub(super) fn exec_fp_three_same(
             (lane(vn, i), lane(vm, i))
         };
         let (res, raised) = lane_op(op, a.fpcr, a.fpsr | flags, double, lane(vd, i), n, m);
+        out |= (u128::from(res) & mask) << (i * bits);
+        flags |= raised;
+    }
+    a.v[insn.rd as usize] = out;
+    a.fpsr |= flags;
+    Ok(())
+}
+
+/// Execute FMLA/FMLS/FMUL/FMULX by element: vector on .2S, .4S or .2D, scalar
+/// on one S or D lane.
+pub(super) fn exec_fp_by_element(
+    insn: &Instruction,
+    a: &mut Aarch64ArchState,
+) -> Result<(), HartException> {
+    let raw = insn.raw;
+    let op = match ((raw >> 29) & 1, (raw >> 12) & 0xF) {
+        (0, 0b0001) => Op::Mla,
+        (0, 0b0101) => Op::Mls,
+        (0, 0b1001) => Op::Mul,
+        (1, 0b1001) => Op::Mulx,
+        _ => return Err(illegal_instruction(insn)),
+    };
+    let scalar = (raw >> 28) & 1 != 0;
+    let double = (raw >> 22) & 1 != 0;
+    let bits: u32 = if double { 64 } else { 32 };
+    let lanes = match (scalar, insn.sf) {
+        (true, _) => 1,
+        (false, true) => 128 / bits,
+        (false, false) => 64 / bits,
+    };
+    let mask = u128::from(u64::MAX >> (64 - bits));
+    let lane = |v: u128, i: u32| ((v >> (i * bits)) & mask) as u64;
+    // Read before writing: Vd may be a source.
+    let vn = a.v[insn.rn as usize];
+    let element = lane(a.v[insn.rm as usize], insn.imm as u32);
+    let vd = a.v[insn.rd as usize];
+    let mut out = 0u128;
+    let mut flags = 0;
+    for i in 0..lanes {
+        let (d, n) = (lane(vd, i), lane(vn, i));
+        let (res, raised) = lane_op(op, a.fpcr, a.fpsr | flags, double, d, n, element);
         out |= (u128::from(res) & mask) << (i * bits);
         flags |= raised;
     }
